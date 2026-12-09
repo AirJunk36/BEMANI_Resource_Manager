@@ -72,6 +72,23 @@ class SongLayerTests(unittest.TestCase):
             self.assertEqual(renderer.frame_key(60),renderer.frame_key(61))
         finally: renderer.close()
 
+    def test_poor_preview_uses_miss_slot_without_advancing_song(self):
+        package = layer_package()
+        renderer = GameLayerRenderer(package, dict(afp=['00','01']), [0,4], 'cpu', end_time=5)
+        try:
+            self.assertGreater(renderer.poor_duration, 0)
+            scheduled = renderer.cue_at(60)
+            self.assertEqual(renderer.cue_at(60, 0), (-3,0,0))
+            self.assertEqual(renderer.cue_at(60, 1/30), (-3,0,1))
+            self.assertEqual(renderer.cue_at(60, renderer.poor_duration), scheduled)
+            frozen = pixels(renderer.render(60, (64,64)))
+            first = pixels(renderer.render(60, (64,64), poor_seconds=0))
+            second = pixels(renderer.render(60, (64,64), poor_seconds=1/30))
+            self.assertNotEqual(first, frozen)
+            self.assertNotEqual(first, second)
+            self.assertEqual(frozen, pixels(renderer.render(60, (64,64))))
+        finally:renderer.close()
+
     def test_sequence_keeps_running_while_transient_clips_are_idle(self):
         package = layer_package()
         package.animations[0].name = 'seq'

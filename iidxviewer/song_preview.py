@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage, QPainter
 
 from .media_export import FLAGS, layer_renderer, video_metadata, video_source
 from .resources import Asset, IMAGE_EXT, VIDEO_EXT
+from .song_layers import GameLayerRenderer
 
 
 def fit(size, box):
@@ -46,7 +47,7 @@ class VideoFrames:
             self.process.wait()
             self.process = None
 
-    def image(self, seconds):
+    def image(self, seconds, seek=False):
         if seconds < 0:
             return None
         if self.loop and self.duration > 0:
@@ -60,7 +61,8 @@ class VideoFrames:
         if at != self.at:
             previous = self.at
             self.at = at
-            if previous is None or at < previous or at - self.frame > max(4, self.fps / 5):
+            catch_up = 3 if seek else max(6, round(self.fps / 2))
+            if previous is None or at < previous or at - self.frame > catch_up:
                 self.close()
                 self.process = subprocess.Popen(
                     [imageio_ffmpeg.get_ffmpeg_exe(), '-nostdin', '-v', 'error',
@@ -126,6 +128,10 @@ class SongPreview:
             self.close()
             raise
 
+    @property
+    def poor_duration(self):
+        return getattr(self.drawing, 'poor_duration', 0)
+
     def video(self, path, box, loop, hold=False):
         video = VideoFrames(path, box, loop, hold)
         self.resources.callback(video.close)
@@ -152,36 +158,41 @@ class SongPreview:
     def close(self):
         self.resources.close()
 
-    def layer_image(self, seconds):
-        if seconds < 0:
+    def layer_image(self, seconds, poor_seconds=None, live_gauge=None, seek=False):
+        playing_poor = poor_seconds is not None and 0 <= poor_seconds < self.poor_duration
+        if seconds < 0 and not playing_poor:
             return None, None
         if self.drawing:
-            clip = self.drawing.animation
-            index = int(seconds * clip.movie.fps + 1e-7)
-            if index >= clip.length:
+            drawing = self.drawing
+            clip = drawing.animation
+            index = max(0, int(seconds * clip.movie.fps + 1e-7))
+            if index >= clip.length and not playing_poor:
                 if not self.layer_loop or self.chart_end is not None:
                     return None, None
                 index %= clip.length
-            key = (0 if getattr(self.drawing, 'static', False)
-                   else self.drawing.frame_key(index) if hasattr(self.drawing, 'frame_key') else index)
+            extra = {}
+            if isinstance(drawing, GameLayerRenderer):
+                drawing.live_gauge = live_gauge
+                extra['poor_seconds'] = poor_seconds
+            key = 0 if getattr(drawing, 'static', False) else drawing.frame_key(index, **extra) if hasattr(drawing, 'frame_key') else index
             if self.layer_frame is None or key != self.layer_key:
-                self.layer_frame = self.drawing.render(index, self.render_size)
+                self.layer_frame = drawing.render(index, self.render_size, **extra)
                 self.layer_key = key
             return key, self.layer_frame
         if self.chart_end is not None and seconds >= self.chart_end:
             return None, None
         if self.layer:
-            image = self.layer.image(seconds)
+            image = self.layer.image(seconds, seek)
             return self.layer.frame if image is not None else None, image
         return (0, self.still) if self.still is not None else (None, None)
 
-    def render(self, seconds):
+    def render(self, seconds, poor_seconds=None, live_gauge=None, seek=False):
         if not math.isfinite(seconds):
             return None
-        bg = self.bga.image(seconds - self.bga_offset) if self.bga else None
-        layer_key, fg = self.layer_image(seconds - self.layer_offset)
+        bg = self.bga.image(seconds - self.bga_offset, seek) if self.bga else None
+        layer_key, fg = self.layer_image(seconds - self.layer_offset, poor_seconds, live_gauge, seek)
         key = self.bga.frame if bg is not None else None, fg is not None, layer_key
-        if key == self.last_key:
+        if key == self.last_key and not seek:
             return None
         self.last_key = key
         width, height = self.size

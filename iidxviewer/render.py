@@ -99,18 +99,29 @@ class SceneRenderer:
             image,layer=self.layer()
             try:self.draw_masked(layer,replace(draw,blend=0))
             finally:layer.end()
+            if draw.blend == 8:
+                # AFP additive coverage is the brightest premultiplied channel.
+                # With that alpha, Qt's native Plus adds all four channels exactly.
+                src = np.frombuffer(image.bits(),np.uint8).reshape(image.height(),image.width(),4)
+                src[:,:,3] = np.maximum(np.maximum(src[:,:,0],src[:,:,1]),src[:,:,2])
+                painter.save()
+                try:
+                    painter.resetTransform()
+                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                    painter.drawImage(0,0,image)
+                finally:painter.restore()
+                return
             destination=painter.device()
             src=np.frombuffer(image.constBits(),np.uint8).reshape(image.height(),image.width(),4).astype(np.uint32)
             dst=np.frombuffer(destination.constBits(),np.uint8).reshape(image.height(),image.width(),4).astype(np.uint32)
             if draw.blend==5:dst[:,:,:3]=(src[:,:,:3]*dst[:,:,:3]+dst[:,:,:3]*(255-src[:,:,3:4])+127)//255
             elif draw.blend==6:dst[:,:,:3]=np.minimum(255,src[:,:,:3]+dst[:,:,:3])
             else:
-                coverage=src[:,:,:3].max(axis=2) if draw.blend in {8,9} else src[:,:,3]
-                if draw.blend==8:dst[:,:,:3]=np.minimum(255,src[:,:,:3]+dst[:,:,:3])
-                elif draw.blend==9:dst[:,:,:3]=np.maximum(0,dst[:,:,:3].astype(np.int32)-src[:,:,:3].astype(np.int32))
+                coverage=src[:,:,:3].max(axis=2) if draw.blend==9 else src[:,:,3]
+                if draw.blend==9:dst[:,:,:3]=np.maximum(0,dst[:,:,:3].astype(np.int32)-src[:,:,:3].astype(np.int32))
                 elif draw.blend==10:dst[:,:,:3]=np.maximum(dst[:,:,:3],src[:,:,:3])
                 else:dst[:,:,:3]=np.minimum(dst[:,:,:3],src[:,:,:3])
-                dst[:,:,3]=np.minimum(255,dst[:,:,3]+coverage) if draw.blend==8 else np.maximum(dst[:,:,3],coverage)
+                dst[:,:,3]=np.maximum(dst[:,:,3],coverage)
             pixels=dst.astype(np.uint8).tobytes()
             result=QImage(pixels,image.width(),image.height(),image.width()*4,QImage.Format.Format_ARGB32_Premultiplied)
             painter.save()

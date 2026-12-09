@@ -59,7 +59,10 @@ struct SongExportView: View {
                             Menu(tr("选择素材")) { Button(tr("BGA…")) { studio.choose("bga") }; Button(tr("Layer…")) { studio.choose("layer") } }
                         }.toggleStyle(.checkbox)
                         if studio.useLayer && !studio.layerChoices.isEmpty {
-                            Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text(tr($0.name)).tag($0.id) } }
+                            HStack {
+                                Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text(tr($0.name)).tag($0.id) } }
+                                if studio.poorDuration > 0 { Button("POOR",action:studio.previewPOOR) }
+                            }
                             layerStateSettings
                         }
                     } else {
@@ -119,7 +122,7 @@ struct SongExportView: View {
             .onChange(of:studio.videoMode) { if !previewOnly { studio.prepareLayer() } }
             .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemTimeJumped)) { event in
                 if previewOnly, let item = event.object as? AVPlayerItem, item === studio.player.currentItem {
-                    studio.drawVisualFrame()
+                    studio.drawVisualFrame(seek:true)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { event in
@@ -146,8 +149,15 @@ struct SongExportView: View {
             if !studio.layerStates.isEmpty {
                 Picker(tr("状态"),selection:$studio.layerState) { ForEach(studio.layerStates) { Text(tr($0.name)).tag($0.id) } }
                 if studio.hasLayerGauge {
-                    Text(tr("血量"));Slider(value:$studio.layerGauge,in:0...100,step:1).frame(maxWidth:150)
-                    Text(tr("\(Int(studio.layerGauge))%")).monospacedDigit().frame(width:40)
+                    let gauge = previewOnly ? Binding(get:{ studio.liveGauge ?? studio.layerGauge },
+                                                      set:{ studio.setLiveGauge($0) }) : $studio.layerGauge
+                    Text(tr("血量"));Slider(value:gauge,in:0...100,step:1).frame(maxWidth:150)
+                    if previewOnly && studio.liveGauge == nil {
+                        Text(tr("自动")).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(Int(gauge.wrappedValue))%").monospacedDigit().frame(width:40)
+                        if previewOnly { Button(tr("自动")) { studio.setLiveGauge(nil) } }
+                    }
                 }
             }
         }

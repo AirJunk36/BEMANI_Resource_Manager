@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -29,7 +30,7 @@ final class SongPreviewImage: ObservableObject {
 }
 
 @MainActor
-final class SongStudio: ObservableObject {
+final class SongStudio: NSObject, ObservableObject {
     let model: ViewerModel
     let player = AVPlayer()
     let previewImage = SongPreviewImage()
@@ -67,17 +68,21 @@ final class SongStudio: ObservableObject {
     @Published var noteNumber = ""
     @Published var keysound: SongKeysound?
     @Published var keysoundBusy = false
+    @Published private(set) var poorDuration = 0.0
+    @Published private(set) var liveGauge: Double?
     private var loadedSongPath = ""
     private var loadedLayerPath = ""
     private var preferredLayer = ""
     private var core: BackgroundCore?
     private var task: Task<Void,Never>?
     private var audioSelectionLoaded: [String]?
-    private var timeObserver: Any?
+    private var visualClock: CADisplayLink?
+    private var poorStarted: CFTimeInterval?
     private var visualRevision = 0
     private var visualReady = false
     private var frameBusy = false
     private var framePending = false
+    private var seekPending = false
     private let frameReader = RawFrameReader()
     private let keysoundPlayer = AVPlayer()
 
@@ -85,12 +90,13 @@ final class SongStudio: ObservableObject {
     var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
     var visualSelection: [String] {
         audioSelection + [useBGA ? bgaPath : "", useLayer ? layerPath : "", model.renderMode,
-                          String(layerAnimation == -1 ? -2 : layerAnimation), layerState, String(layerGauge)]
+                          String(layerAnimation == -1 ? -2 : layerAnimation), layerState]
     }
 
     init(model: ViewerModel) {
         self.model = model
         originalAsset = model.asset?.kind == "音频" ? model.asset : nil
+        super.init()
         let source=URL(fileURLWithPath:model.package?.path ?? "")
         let voiceBank=source.pathExtension.lowercased()=="s3p" && !FileManager.default.fileExists(atPath:source.deletingPathExtension().appendingPathExtension("1").path)
         originalAudio = originalAsset != nil && (!model.canExportSong || voiceBank)
@@ -100,7 +106,8 @@ final class SongStudio: ObservableObject {
         task?.cancel(); player.pause(); player.replaceCurrentItem(with:nil)
         keysoundPlayer.pause(); keysoundPlayer.replaceCurrentItem(with:nil)
         keysound = nil; audioSelectionLoaded = nil
-        if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
+        visualClock?.invalidate(); visualClock = nil
+        poorDuration = 0; poorStarted = nil; seekPending = false; liveGauge = nil
         visualRevision += 1; visualReady = false; previewImage.frame = nil
         core?.stop(); core = nil; busy = false; status = "已取消"
         model.mediaControls.refresh()
@@ -162,11 +169,6 @@ final class SongStudio: ObservableObject {
         if !layerStates.contains(where:{$0.id==layerState}) { layerState=layerStates.first?.id ?? "clear" }
     }
     func load(preview: Bool = false) {
-        if preview, timeObserver == nil {
-            timeObserver = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:60),queue:.main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.drawVisualFrame() }
-            }
-        }
         if originalAudio, let originalAsset {
             run("正在读取音频…") { [self] in
                 let result = try await model.request("audio_export_info", ["asset": originalAsset.id])
@@ -244,7 +246,7 @@ final class SongStudio: ObservableObject {
     func setVisualPath(_ kind: String, _ path: String) {
         let path = (path.trimmingCharacters(in:.whitespacesAndNewlines) as NSString).expandingTildeInPath
         if kind == "bga" { bgaPath = path; useBGA = !path.isEmpty }
-        else { layerPath = path; useLayer = !path.isEmpty; preferredLayer = ""; loadedLayerPath = ""; layerChoices = []; layerAnimation = -1; prepareLayer() }
+        else { layerPath = path; useLayer = !path.isEmpty; preferredLayer = ""; loadedLayerPath = ""; layerChoices = []; layerAnimation = -1; liveGauge = nil; prepareLayer() }
     }
     func prepareLayer() {
         guard videoMode, useLayer, !layerPath.isEmpty, loadedLayerPath != layerPath else { return }
@@ -306,7 +308,11 @@ final class SongStudio: ObservableObject {
         let revision = visualRevision
         let visible = showsVisuals
         visualReady = false
-        if !visible { previewImage.frame = nil }
+        poorDuration = 0; poorStarted = nil
+        if !visible {
+            visualClock?.invalidate(); visualClock = nil
+            previewImage.frame = nil
+        }
         do {
             try await waitForStudio()
             guard let worker = core, !visible || canPreview else { return }
@@ -321,6 +327,8 @@ final class SongStudio: ObservableObject {
             }
             guard visualRevision == revision else { return }
             visualReady = visible
+            poorDuration = result["poor_duration"] as? Double ?? 0
+            if visible { startVisualClock() }
             drawVisualFrame()
         } catch {
             if !Task.isCancelled && visualRevision == revision {
@@ -346,11 +354,41 @@ final class SongStudio: ObservableObject {
         await player.seek(to:position,toleranceBefore:.zero,toleranceAfter:.zero)
         if playing && visualRevision == revision { player.play() }
     }
-    func drawVisualFrame() {
+    private func startVisualClock() {
+        guard visualClock == nil else { return }
+        let selector = #selector(visualTick)
+        let clock = NSApp.keyWindow?.displayLink(target:self,selector:selector)
+            ?? NSScreen.main?.displayLink(target:self,selector:selector)
+        clock?.preferredFrameRateRange = CAFrameRateRange(minimum:30,maximum:60,preferred:60)
+        clock?.add(to:.main,forMode:.common)
+        visualClock = clock
+    }
+    @objc private func visualTick() {
+        if player.rate != 0 || poorStarted != nil { drawVisualFrame() }
+    }
+    func previewPOOR() {
+        guard visualReady, poorDuration > 0 else { return }
+        poorStarted = CACurrentMediaTime()
+        drawVisualFrame()
+    }
+    func setLiveGauge(_ value: Double?) {
+        liveGauge = value
+        drawVisualFrame()
+    }
+    func drawVisualFrame(seek: Bool = false) {
         guard visualReady, !busy, let worker = core else { return }
+        seekPending = seekPending || seek
         if frameBusy { framePending = true; return }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite else { return }
+        var args: [String:Any] = ["seconds":seconds,"seek":seekPending]
+        seekPending = false
+        if let liveGauge { args["gauge"] = liveGauge }
+        if let poorStarted {
+            let elapsed = CACurrentMediaTime() - poorStarted
+            if elapsed < poorDuration { args["poor_seconds"] = elapsed }
+            else { self.poorStarted = nil }
+        }
         frameBusy = true
         let revision = visualRevision
         Task { [weak self] in
@@ -363,8 +401,9 @@ final class SongStudio: ObservableObject {
                 }
             }
             do {
-                let result = try await worker.request("song_visual_frame",["seconds":seconds])
-                guard visualRevision == revision, visualReady, result["kind"] as? String == "raw" else { return }
+                let result = try await worker.request("song_visual_frame",args)
+                guard visualRevision == revision, visualReady, !seekPending,
+                      result["kind"] as? String == "raw" else { return }
                 previewImage.frame = try frameReader.image(decode(PreviewInfo.self,result))
             } catch {
                 if visualRevision == revision { visualReady = false; status = error.localizedDescription }

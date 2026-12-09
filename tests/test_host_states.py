@@ -109,6 +109,32 @@ class HostStateTests(unittest.TestCase):
             self.assertEqual(before,hashlib.sha256(path.read_bytes()).digest())
         if not tested:self.skipTest('No ICARUS fixture')
 
+    def test_live_gauge_rerenders_the_same_song_time_and_returns_to_auto(self):
+        song = ROOT/'16_EMPRESS/data/sd_data/1523/1523.2dx'
+        if not song.is_file():
+            self.skipTest('No classic ICARUS audio')
+        with tempfile.TemporaryDirectory() as directory:
+            service = ResourceService(directory)
+            try:
+                service.open(song)
+                layer = service.dispatch(dict(method='song_visuals'))['layer_path']
+                options = dict(layer_path=layer,layer_animation=-2,renderer='cpu')
+                reply = service.dispatch(dict(method='open_song_visual',chart=1,options=options))
+                self.assertEqual(reply['poor_duration'], 0)
+                session = service.song_visual
+                def frame(gauge=None):
+                    result = service.dispatch(dict(method='song_visual_frame',seconds=8,gauge=gauge))
+                    self.assertEqual(result['kind'], 'raw')
+                    with Path(result['path']).open('rb') as raw:
+                        raw.seek(result['offset'])
+                        return raw.read(result['bytes'])
+                initial = frame()
+                self.assertNotEqual(frame(15), initial)
+                self.assertEqual(session.drawing.gauge_at(480), 15)
+                self.assertEqual(frame(), initial)
+                self.assertIs(service.song_visual,session)
+            finally:service.close()
+
     def test_named_host_pg_counter_pauses_during_intro_and_attack(self):
         p,a=fixture(timeline([[place(2)],[],[],[]]))
         p.animations=[Animation(name,a.movie,a.timeline) for name in ['in','idle','attack','miss','clear','failed']]

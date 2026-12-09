@@ -123,10 +123,17 @@ class ResourceService:
         from .song_preview import SongPreview
         notes, measures = self.song_timing(request, options)
         self.song_visual = SongPreview(self.cache, options, notes, measures)
-        return dict(outcome_end=self.song_visual.outcome_end)
+        return dict(outcome_end=self.song_visual.outcome_end, poor_duration=self.song_visual.poor_duration)
 
-    def song_visual_frame(self, seconds):
-        image = self.song_visual.render(float(seconds)) if self.song_visual else None
+    def song_visual_frame(self, request):
+        gauge = request.get('gauge')
+        if gauge is not None:
+            gauge = float(gauge)
+            if not 0 <= gauge <= 100:
+                raise ValueError('血量范围为 0–100')
+        poor = request.get('poor_seconds')
+        image = self.song_visual.render(float(request['seconds']), None if poor is None else float(poor),
+                                        gauge, bool(request.get('seek'))) if self.song_visual else None
         if image is None:
             return {'kind': 'unchanged'}
         if self.shared is None:
@@ -605,7 +612,7 @@ class ResourceService:
         if method == 'open_song_visual':
             return self.open_song_visual(request)
         if method == 'song_visual_frame':
-            return self.song_visual_frame(request['seconds'])
+            return self.song_visual_frame(request)
         if method == 'song_keysound':
             return self.song_keysound(request)
         if method == 'prepare_song_movie':

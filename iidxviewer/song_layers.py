@@ -51,6 +51,16 @@ def mapping(package, record):
     return sequence, choices
 
 
+def miss_animation(package, record):
+    names = {a.name.casefold(): i for i, a in enumerate(package.animations) if '/' not in a.name}
+    slots = (record or {}).get('afp') or ()
+    if slots and slots[0]:
+        choice = resolve(slots[0].casefold(), names)
+        if choice is not None:
+            return choice.index
+    return next((names[name] for name in ('miss', 'poor', '00') if name in names), None)
+
+
 def schedule(package, choices, notes, seed=0, measures=()):
     choices = [choice if isinstance(choice,Choice) else Choice(choice) for choice in choices]
     rng = random.Random(seed)
@@ -109,9 +119,11 @@ class GameLayerRenderer:
     def __init__(self, package, record, notes, mode, measures=(),state='clear',gauge=100,end_time=None,fixed=None,loop=False):
         from .afp_hosts import military_actor,canvas,profile
         self.profile=profile(package);self.state=state
+        self.miss = miss_animation(package, record) if self.profile is None else None
         if state not in {'auto','normal','miss','hit','clear','failed'}:raise ValueError('Layer 状态无效')
         if not math.isfinite(float(gauge)) or not 0<=float(gauge)<=100:raise ValueError('血量范围为 0–100')
         self.gauge=float(gauge);self.note_ticks=sorted(math.ceil(t*60-1e-7) for t in notes if t>=0)
+        self.live_gauge = None
         self.finish=math.ceil((max(notes,default=1800)+1 if end_time is None else end_time)*60-1e-7)
         self.has_end=end_time is not None or bool(self.profile)
         self.fixed,self.loop=fixed,loop
@@ -155,7 +167,17 @@ class GameLayerRenderer:
         self.scenes = {first: self.drawing.scene}
         self.active = None
 
-    def cue_at(self, frame):
+    @property
+    def poor_duration(self):
+        if self.miss is None:
+            return 0
+        animation = self.package.animations[self.miss]
+        return root_frames(animation) / animation.movie.fps
+
+    def cue_at(self, frame, poor_seconds=None):
+        if poor_seconds is not None and 0 <= poor_seconds < self.poor_duration:
+            animation = self.package.animations[self.miss]
+            return -3, self.miss, int(poor_seconds * animation.movie.fps)
         if self.has_end and self.state in {'auto','clear','failed'} and frame>=self.finish:
             if self.ending is None:return None
             animation=self.package.animations[self.ending]
@@ -185,6 +207,8 @@ class GameLayerRenderer:
         return self.finish/60+root_frames(animation)/animation.movie.fps
 
     def gauge_at(self, frame):
+        if self.live_gauge is not None:
+            return self.live_gauge
         # All POOR judgements leave the boss undamaged, including its ending.
         if self.state=='failed':return self.gauge
         if self.state not in {'auto','clear','failed'}:return self.gauge
@@ -195,8 +219,8 @@ class GameLayerRenderer:
         progress=(done//interval)/max(1,math.ceil(len(self.note_ticks)/interval)) if interval else done/len(self.note_ticks)
         return self.gauge*max(0,1-progress)
 
-    def frame_key(self, frame):
-        cue = self.cue_at(frame)
+    def frame_key(self, frame, poor_seconds=None):
+        cue = self.cue_at(frame, poor_seconds)
         sequence = None if self.sequence is None or self.has_end and frame>=self.finish else math.floor(frame * self.package.animations[self.sequence].movie.fps / 60 + 1e-7)
         health=round(self.gauge_at(frame),6) if self.profile and (self.profile['gauge'] or self.profile.get('military')) else None
         return sequence, cue, health
@@ -222,7 +246,7 @@ class GameLayerRenderer:
         if painter is not None:painter.drawImage(0,0,image)
         return image
 
-    def render(self, frame, size=None):
+    def render(self, frame, size=None, poor_seconds=None):
         from PySide6.QtGui import QImage, QPainter
         size = size or (self.rect[1]-self.rect[0],self.rect[3]-self.rect[2])
         self.song_frame=frame
@@ -230,7 +254,7 @@ class GameLayerRenderer:
         if self.sequence is not None and not (self.has_end and frame>=self.finish):
             local=math.floor(frame*self.package.animations[self.sequence].movie.fps/60+1e-7)
             clips.append((self.sequence,local,None))
-        cue=self.cue_at(frame)
+        cue=self.cue_at(frame,poor_seconds)
         if cue is not None:
             at,index,local=cue;clips.append((index,local,at))
         if self.profile:

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 
 @main
 struct MacSongLayersSmoke {
@@ -63,6 +64,15 @@ struct MacSongLayersSmoke {
             bossStudio.preview(autoplay:false);try await settled(bossStudio)
             await bossStudio.refreshVisuals()
             try await waitForFrame(bossStudio)
+            let sameItem = bossStudio.player.currentItem
+            let original = bossStudio.previewImage.frame
+            bossStudio.setLiveGauge(20)
+            for _ in 0..<100 {
+                if bossStudio.previewImage.frame !== original { break }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            guard bossStudio.previewImage.frame !== original, bossStudio.player.currentItem === sameItem,
+                  bossStudio.player.rate == 0 else { fatalError("Gauge did not update the paused Layer in place") }
             bossStudio.cancel()
         }
         let voice = model.home.appendingPathComponent("voice.s3p")
@@ -81,11 +91,53 @@ struct MacSongLayersSmoke {
             songStudio.load(); try await settled(songStudio)
             guard songStudio.layerAnimation == -2,
                   songStudio.layerChoices.contains(where: { $0.id == -2 && $0.name == "跟随谱面" }) else { fatalError("Layer defaults: \(song), \(songStudio.status)") }
+            if song == "03013" {
+                songStudio.useBGA = false
+                songStudio.preview(autoplay:false); try await settled(songStudio)
+                await songStudio.refreshVisuals(); try await waitForFrame(songStudio)
+                let oldFrame = songStudio.previewImage.frame
+                guard songStudio.poorDuration > 0 else { fatalError("Missing POOR animation in THE SAFARI") }
+                songStudio.previewPOOR()
+                for _ in 0..<100 {
+                    if songStudio.previewImage.frame !== oldFrame { break }
+                    try await Task.sleep(for:.milliseconds(10))
+                }
+                guard songStudio.previewImage.frame !== oldFrame, songStudio.player.currentTime().seconds < 0.05,
+                      songStudio.player.rate == 0 else { fatalError("POOR did not play independently of the song") }
+                let firstPOOR = songStudio.previewImage.frame
+                for _ in 0..<60 {
+                    if songStudio.previewImage.frame !== firstPOOR { break }
+                    try await Task.sleep(for:.milliseconds(10))
+                }
+                guard songStudio.previewImage.frame !== firstPOOR else { fatalError("POOR only showed one frame") }
+            }
             songStudio.cancel()
+        }
+        let entelecheia = game.appendingPathComponent("33_Sparkle_Shower/data/sound/22065.ifs")
+        if FileManager.default.fileExists(atPath:entelecheia.path) {
+            model.renderMode = "cpu"
+            await model.open(entelecheia.path); await model.selectItem()
+            let live = SongStudio(model:model)
+            live.load(); try await settled(live)
+            live.preview(autoplay:false); try await settled(live)
+            await live.player.seek(to:CMTime(seconds:4.3,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+            await live.refreshVisuals(); try await waitForFrame(live)
+            var frames = 0
+            let observer = live.previewImage.$frame.dropFirst().sink { if $0 != nil { frames += 1 } }
+            live.player.play()
+            try await Task.sleep(for:.seconds(2))
+            live.player.pause()
+            observer.cancel()
+            let position = live.player.currentTime().seconds
+            guard frames >= 30, position >= 5.8 else {
+                fatalError("entelecheia CPU playback stalled: \(frames) frames at \(position)s, \(live.status)")
+            }
+            print("entelecheia CPU playback: \(frames) frames in 2s")
+            live.cancel()
         }
         await model.scan(fixture.appendingPathComponent("20_MediaTest/data").path)
         model.search="qrispy";await model.library.waitForResults()
         guard model.filteredFiles.count == 3 else { fatalError("Composer search did not find audio, Layer and BGA") }
-        print("PASS: song search, realtime BGA and boss Layer, chart keysound lookup, voice bank, automatic Layer defaults")
+        print("PASS: song search, realtime BGA and boss Layer, live gauge, one-shot POOR, chart keysounds")
     }
 }
