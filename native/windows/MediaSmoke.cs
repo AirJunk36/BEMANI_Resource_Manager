@@ -2,11 +2,38 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
 
 namespace IIDXResourceViewer;
 
 public sealed partial class MainWindow
 {
+    private async Task CheckSongControlBackground()
+    {
+        if (PreviewGrid.Visibility != Visibility.Collapsed || SongPreviewHost.Visibility != Visibility.Visible ||
+            SongPreviewHost.Background is not SolidColorBrush brush)
+            throw new Exception("Song controls still share the resource preview canvas");
+
+        Root.UpdateLayout();
+        var image = new RenderTargetBitmap();
+        await image.RenderAsync(SongPreviewHost);
+        var buffer = await image.GetPixelsAsync();
+        var pixels = new byte[buffer.Length];
+        using (var reader = DataReader.FromBuffer(buffer)) reader.ReadBytes(pixels);
+        var expected = brush.Color;
+        int width = image.PixelWidth, height = image.PixelHeight;
+        if (width < 16 || height < 16 || expected.A != 255)
+            throw new Exception("Song preview surface is missing or translucent");
+        foreach (int y in new[] { 4, height / 2, height - 5 }) {
+            int offset = (y * width + 4) * 4;
+            if (pixels[offset] != expected.B || pixels[offset + 1] != expected.G ||
+                pixels[offset + 2] != expected.R || pixels[offset + 3] != 255)
+                throw new Exception("The song control background rendered over the preview canvas");
+        }
+    }
+
     private async Task<Dictionary<string,object>> RunMediaSmoke(string dataRoot, string testRoot)
     {
         string s3p = System.IO.Path.Combine(dataRoot,"34_S3PTest","data","sound","20032.s3p");
@@ -20,6 +47,24 @@ public sealed partial class MainWindow
         I18n.SetLanguage("en",false);ApplyLanguage();
         if(PreviewTitle.Text!="Full song preview"||contents.First(c=>c.Type=="song").DisplayName!="Full song preview"||localizedPane.StatusText!="Ready")throw new Exception("Full song preview was not localized");
         if(!ReferenceEquals(localizedPane,songPreviewPane)||!ReferenceEquals(localizedSource,localizedPane.Player.Source))throw new Exception("Language change restarted song preview");
+        var appearance = Root.RequestedTheme;
+        var backdrop = BackgroundChoice.SelectedIndex;
+        try {
+            foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark }) {
+                ApplyAppearance(theme);
+                await AwaitState(() => localizedPane.ActualTheme == theme, "song controls " + theme, seconds: 5);
+                BackgroundChoice.SelectedIndex = 0;
+                await CheckSongControlBackground();
+                BackgroundChoice.SelectedIndex = theme == ElementTheme.Light ? 1 : 2;
+                await CheckSongControlBackground();
+            }
+            string dark = Path.Combine(testRoot, "song-preview-dark.png");
+            File.WriteAllBytes(dark, Array.Empty<byte>());
+            await CapturePreview(dark);
+        } finally {
+            BackgroundChoice.SelectedIndex = backdrop;
+            ApplyAppearance(appearance);
+        }
         Root.UpdateLayout();string songEnglish=System.IO.Path.Combine(testRoot,"song-preview-en.png");File.WriteAllBytes(songEnglish,Array.Empty<byte>());await CapturePreview(songEnglish);
         var stateVisibility=localizedPane.LayerStates.Visibility;var gaugeVisibility=localizedPane.LayerGauge.Visibility;
         localizedPane.LayerStates.Visibility=localizedPane.LayerGauge.Visibility=Visibility.Visible;
@@ -39,11 +84,14 @@ public sealed partial class MainWindow
         songPreviewPane.Player.PlaybackSession.Position = TimeSpan.FromSeconds(.5);
         songPreviewPane.BGAPlayback.IsChecked = true;
         await AwaitState(() => songPreviewPane is { IsBusy:false } && songPreviewPane.Player.PlaybackSession.NaturalVideoWidth > 0,"main BGA checkbox");
+        await CheckSongControlBackground();
         if (songPreviewPane!.Player.PlaybackSession.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing) throw new Exception("BGA checkbox started paused playback");
         songPreviewPane.LayerPlayback.IsChecked = true;
         await AwaitState(() => songPreviewPane is { IsBusy:false } && songPreviewPane.LayerAnimations.SelectedItem is LayerChoice { Id:-2, Name:"跟随谱面" },"main Layer checkbox");
         ContentsList.SelectedItem = contents.First(c => c.Type == "asset" && package.Assets.Any(a => a.Id == c.Index && a.Kind == "音频"));
         await AwaitState(() => songPreviewPane is null && !working && previewKind == "audio","leave main song preview");
+        if (PreviewGrid.Visibility != Visibility.Visible || SongPreviewHost.Visibility != Visibility.Collapsed || !BackgroundChoice.IsEnabled)
+            throw new Exception("The resource preview background did not return");
         using (var s3pPane = new SongStudioPane(home,await Request<ExportContext>("export_context"),"gpu",InitializePicker,_ => {})) {
             if (s3pPane.HasPreviewUI) throw new Exception("Export window still contains a player");
             await s3pPane.Initialize(true);
@@ -145,7 +193,7 @@ public sealed partial class MainWindow
             // MediaPlayerElement uses a separate composition surface. Capture its
             // settings, while native playback is verified above through MediaPlayer.
             var image = System.IO.Path.Combine(testRoot,"song-studio.png"); File.WriteAllBytes(image,Array.Empty<byte>()); await CapturePreview(image,pane.SettingsPanel);
-            return new() { ["preview_footer_layout"] = true, ["title_search_audio_bga_layer"] = true, ["generic_bga_reverse_lookup"] = true,
+            return new() { ["preview_footer_layout"] = true, ["song_controls_opaque"] = true, ["title_search_audio_bga_layer"] = true, ["generic_bga_reverse_lookup"] = true,
                 ["native_song_movie_preview"] = true, ["song_mp4_and_wav_export"] = true,
                 ["native_animation_mp4_export"] = true, ["interactive_preview_preserved"] = true,
                 ["audio_preview_and_export_independent"] = true, ["manual_bga_layer_paths"] = true,

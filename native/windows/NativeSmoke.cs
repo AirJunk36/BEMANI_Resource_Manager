@@ -414,6 +414,15 @@ public sealed partial class MainWindow
             if(new ContentItem("正常","","animation",0).DisplayName!="正常")throw new Exception("Localization changed an animation name");
             Root.UpdateLayout();
             if(AppHeading.ActualHeight>48||PreviewGrid.ActualHeight<60)throw new Exception("English heading compressed the preview");
+            var headerButtons = HeaderCommands.Children.OfType<Microsoft.UI.Xaml.Controls.Control>()
+                .Where(control => control.Visibility == Visibility.Visible).ToArray();
+            if (headerButtons.Length == 0 || headerButtons.Any(control => !control.BorderThickness.Equals(new Thickness(0))))
+                throw new Exception("A top command has a border");
+            var lastCommand = headerButtons[^1];
+            double commandEdge = lastCommand.TransformToVisual(Root).TransformPoint(new(lastCommand.ActualWidth, 0)).X;
+            if (Math.Abs(Root.ActualWidth - commandEdge - 16) > 2)
+                throw new Exception("The top commands are not aligned to the right");
+            checks["borderless_right_aligned_commands"]=true;
             checks["english_preview_height"]=PreviewGrid.ActualHeight;
             foreach(var panel in new[]{PreviewTools,PreviewSettings})foreach(var child in panel.Children.OfType<FrameworkElement>()) {
                 if(panel.Visibility!=Visibility.Visible||child.Visibility!=Visibility.Visible)continue;

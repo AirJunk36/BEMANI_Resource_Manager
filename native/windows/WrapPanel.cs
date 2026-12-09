@@ -7,6 +7,7 @@ namespace IIDXResourceViewer;
 public sealed class WrapPanel : Panel
 {
     public double Spacing { get; set; } = 6;
+    public bool AlignRight { get; set; }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -22,18 +23,38 @@ public sealed class WrapPanel : Panel
 
     private Size Layout(double availableWidth, bool arrange)
     {
-        double x = 0, y = 0, rowHeight = 0, width = 0;
-        foreach (var child in Children) {
+        double rowWidth = 0, y = 0, rowHeight = 0, width = 0;
+        int first = 0;
+        for (int index = 0; index < Children.Count; index++) {
+            var child = Children[index];
             if (child.Visibility == Visibility.Collapsed) continue;
             double childWidth = Math.Min(availableWidth, child.DesiredSize.Width);
-            if (x > 0 && x + childWidth > availableWidth) {
-                y += rowHeight + Spacing; x = 0; rowHeight = 0;
+            if (rowWidth > 0 && rowWidth + Spacing + childWidth > availableWidth) {
+                if (arrange) ArrangeRow(first, index, availableWidth, rowWidth, y);
+                width = Math.Max(width, rowWidth);
+                y += rowHeight + Spacing;
+                rowWidth = rowHeight = 0;
+                first = index;
             }
-            if (arrange) child.Arrange(new Rect(x, y, childWidth, child.DesiredSize.Height));
-            width = Math.Max(width, x + childWidth);
-            x += childWidth + Spacing;
+            if (rowWidth > 0) rowWidth += Spacing;
+            rowWidth += childWidth;
             rowHeight = Math.Max(rowHeight, child.DesiredSize.Height);
         }
-        return new Size(width, y + rowHeight);
+        if (arrange) ArrangeRow(first, Children.Count, availableWidth, rowWidth, y);
+        return new Size(Math.Max(width, rowWidth), y + rowHeight);
+    }
+
+    private void ArrangeRow(int first, int end, double availableWidth, double rowWidth, double y)
+    {
+        double start = AlignRight ? Math.Max(0, availableWidth - rowWidth) : 0;
+        double used = 0;
+        for (int index = first; index < end; index++) {
+            var child = Children[index];
+            if (child.Visibility == Visibility.Collapsed) continue;
+            double width = Math.Min(availableWidth, child.DesiredSize.Width);
+            if (used > 0) used += Spacing;
+            child.Arrange(new Rect(start + used, y, width, child.DesiredSize.Height));
+            used += width;
+        }
     }
 }

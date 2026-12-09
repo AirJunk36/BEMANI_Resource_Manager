@@ -268,7 +268,11 @@ public sealed partial class MainWindow : Window
     }
     private void ResetPreview()
     {
-        songPreviewPane?.Dispose(); songPreviewPane = null; SongPreviewHost.Content = null; SongPreviewHost.Visibility = Visibility.Collapsed; MainPlaybackControls.Visibility = Visibility.Visible;
+        songPreviewPane?.Dispose(); songPreviewPane = null;
+        SongPreviewHost.Children.Clear();
+        SongPreviewHost.Visibility = Visibility.Collapsed;
+        PreviewGrid.Visibility = MainPlaybackControls.Visibility = Visibility.Visible;
+        BackgroundChoice.IsEnabled = true;
         ClearLayerSelection(); collapsedLayers.Clear(); pickToken = null;
         InspectorTabs.SelectedItem = PackageTab;
         layerRows.Clear(); layerReport = null; FilterLayers(); LayerStatus.Text = "";
@@ -394,13 +398,17 @@ public sealed partial class MainWindow : Window
         PreviewSource.Text = Path.GetFileName(package.Path);
         PreviewSource.Visibility = Visibility.Visible;
         if (item.Type == "song") {
+            previewKind = "song"; PreviewDetail.Text = "";
+            PreviewGrid.Visibility = MainPlaybackControls.Visibility = Visibility.Collapsed;
+            SongPreviewHost.Visibility = Visibility.Visible;
+            BackgroundChoice.IsEnabled = false;
             try {
-            previewKind = "song"; PreviewDetail.Text = Tr(""); EmptyState.Visibility = Visibility.Collapsed; MainPlaybackControls.Visibility = Visibility.Collapsed;
-            var context = await Request<ExportContext>("export_context");
-            if (token != generation) return;
-            var pane = new SongStudioPane(home,context,RenderMode,InitializePicker,_ => {},previewOnly:true);
-            songPreviewPane = pane; SongPreviewHost.Content = Tr(pane); SongPreviewHost.Visibility = Visibility.Visible;
-            await pane.OpenPreview(); UpdateEditing();
+                var context = await Request<ExportContext>("export_context");
+                if (token != generation) return;
+                var pane = new SongStudioPane(home,context,RenderMode,InitializePicker,_ => {},previewOnly:true);
+                songPreviewPane = pane;
+                SongPreviewHost.Children.Add(Tr(pane));
+                await pane.OpenPreview(); UpdateEditing();
             } catch (Exception ex) { if (token == generation) ShowError(ex); }
             return;
         }
@@ -753,6 +761,10 @@ public sealed partial class MainWindow : Window
     }
     private void LayoutWorkspace(double width)
     {
+        bool compactHeader = width < 820;
+        Grid.SetRow(HeaderCommands, compactHeader ? 1 : 0);
+        Grid.SetColumn(HeaderCommands, compactHeader ? 0 : 1);
+        Grid.SetColumnSpan(HeaderCommands, compactHeader ? 2 : 1);
         bool wide = width >= WideWorkspace;
         bool library = wide || compactSidebar == Sidebar.Library || compactSidebar == Sidebar.Automatic && width >= 650;
         bool inspector = wide || compactSidebar == Sidebar.Inspector;

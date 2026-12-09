@@ -10,19 +10,30 @@
     <Setter Property="MinHeight" Value="30"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    </Style>
+   <Style x:Key="HeaderButton" TargetType="Button">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+   </Style>
+   <Style x:Key="HeaderDropDownButton" TargetType="DropDownButton">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+   </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
   <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="16,10">
-   <local:WrapPanel Spacing="8">
-    <TextBlock x:Name="AppHeading" Text="浏览素材" FontSize="28" FontWeight="Light" Margin="0,0,12,0" VerticalAlignment="Center"/>
-    <Button Click="Folder_Click" AutomationProperties.Name="打开目录">
+   <Grid ColumnSpacing="16" RowSpacing="6">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TextBlock x:Name="AppHeading" Text="浏览素材" FontSize="28" FontWeight="Light" VerticalAlignment="Center"/>
+    <local:WrapPanel x:Name="HeaderCommands" Grid.Column="1" Spacing="8" AlignRight="True" VerticalAlignment="Center">
+    <Button Style="{StaticResource HeaderButton}" Click="Folder_Click" AutomationProperties.Name="打开目录">
      <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="Folder"/><TextBlock Text="打开目录"/></StackPanel>
     </Button>
-    <Button Click="File_Click" AutomationProperties.Name="打开文件">
+    <Button Style="{StaticResource HeaderButton}" Click="File_Click" AutomationProperties.Name="打开文件">
      <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="OpenFile"/><TextBlock Text="打开文件"/></StackPanel>
     </Button>
-      <DropDownButton x:Name="ExportMenu" Content="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}"><DropDownButton.Flyout><MenuFlyout>
+      <DropDownButton x:Name="ExportMenu" Style="{StaticResource HeaderDropDownButton}" Content="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}"><DropDownButton.Flyout><MenuFlyout>
        <MenuFlyoutItem Text="当前帧 PNG" Tag="frame" Click="Export_Click"/>
        <MenuFlyoutItem Text="动画 WebP" Tag="webp" Click="Export_Click"/>
        <MenuFlyoutItem x:Name="MP4ExportMenuItem" Text="动画 / 视频 MP4…" Click="ExportMP4_Click" IsEnabled="False"/>
@@ -35,14 +46,14 @@
        <MenuFlyoutSeparator/>
        <MenuFlyoutItem x:Name="SongExportMenuItem" Text="音频/视频导出…" Click="SongExport_Click" IsEnabled="False"/>
       </MenuFlyout></DropDownButton.Flyout></DropDownButton>
-    <DropDownButton x:Name="EditMenu" Content="替换" IsEnabled="False"><DropDownButton.Flyout><MenuFlyout>
+    <DropDownButton x:Name="EditMenu" Style="{StaticResource HeaderDropDownButton}" Content="替换" IsEnabled="False"><DropDownButton.Flyout><MenuFlyout>
      <MenuFlyoutItem x:Name="ReplaceAssetMenuItem" Text="替换素材…" Tag="asset" Click="Replace_Click"/>
      <MenuFlyoutItem Text="替换资源文件…" Tag="file" Click="Replace_Click"/>
      <MenuFlyoutSeparator/>
      <MenuFlyoutItem x:Name="UndoReplacementMenuItem" Text="撤销替换" Click="UndoReplacement_Click"/>
      <MenuFlyoutItem x:Name="SaveReplacementMenuItem" Text="另存为…" Click="SaveReplacement_Click"/>
     </MenuFlyout></DropDownButton.Flyout></DropDownButton>
-    <DropDownButton x:Name="PaneMenu" Content="侧栏" Visibility="Collapsed">
+    <DropDownButton x:Name="PaneMenu" Style="{StaticResource HeaderDropDownButton}" Content="侧栏" Visibility="Collapsed">
      <DropDownButton.Flyout>
       <MenuFlyout>
        <ToggleMenuFlyoutItem x:Name="LibraryPaneChoice" Text="资源库" Click="Sidebar_Click"/>
@@ -50,7 +61,7 @@
       </MenuFlyout>
      </DropDownButton.Flyout>
     </DropDownButton>
-    <Button x:Name="SettingsButton" Content="设置">
+    <Button x:Name="SettingsButton" Style="{StaticResource HeaderButton}" Content="设置">
      <Button.Flyout>
       <Flyout Placement="BottomEdgeAlignedRight">
        <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto">
@@ -84,8 +95,9 @@
       </Flyout>
      </Button.Flyout>
     </Button>
-    <Button Content="帮助" Click="Help_Click"/>
-   </local:WrapPanel>
+    <Button Style="{StaticResource HeaderButton}" Content="帮助" Click="Help_Click"/>
+    </local:WrapPanel>
+   </Grid>
   </Border>
 
   <Grid x:Name="Workspace" Grid.Row="1" SizeChanged="Workspace_SizeChanged">
@@ -154,9 +166,11 @@
       <TextBlock x:Name="EmptyTitle" Text="打开目录或文件" FontSize="20" HorizontalAlignment="Center"/>
       <TextBlock Text="动画 · 图像 · 音频 · BGA" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
      </StackPanel>
-     <ContentControl x:Name="SongPreviewHost" Visibility="Collapsed" Padding="12" VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                     Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"/>
      <ProgressRing x:Name="BusyRing" IsActive="False" Width="56" Height="56" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Grid>
+    <Grid x:Name="SongPreviewHost" Grid.Row="1" Visibility="Collapsed" Padding="12"
+          Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+     <Grid.ChildrenTransitions><TransitionCollection><EntranceThemeTransition FromVerticalOffset="12" IsStaggeringEnabled="False"/></TransitionCollection></Grid.ChildrenTransitions>
     </Grid>
     <Border x:Name="Notice" Grid.Row="2" Padding="10" Background="{ThemeResource InfoBarWarningSeverityBackgroundBrush}" Visibility="Collapsed">
      <TextBlock x:Name="WarningText" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" MaxLines="4"/>
