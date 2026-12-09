@@ -15,11 +15,24 @@ struct LayerState: Decodable, Identifiable { let id: String; let name: String }
 struct LayerChoices: Decodable { let animations: [LayerChoice]; let selected: Int; let states: [LayerState]?;let gauge: Bool? }
 struct RelatedSong: Decodable, Identifiable { let id: String; let name: String; let path: String; let working_path: String? }
 struct RelatedSongs: Decodable { let songs: [RelatedSong] }
+struct SongKeysound: Decodable {
+    let path: String
+    let name: String
+    let sample: Int
+    let seconds: Double
+    let total: Int
+}
+
+@MainActor
+final class SongPreviewImage: ObservableObject {
+    @Published var frame: NSImage?
+}
 
 @MainActor
 final class SongStudio: ObservableObject {
     let model: ViewerModel
     let player = AVPlayer()
+    let previewImage = SongPreviewImage()
     let originalAsset: AssetItem?
     @Published var originalAudio = false
     @Published var originalName = ""
@@ -51,11 +64,29 @@ final class SongStudio: ObservableObject {
     @Published var title = "乐曲"
     @Published var songs: [RelatedSong] = []
     @Published var songPath = ""
+    @Published var noteNumber = ""
+    @Published var keysound: SongKeysound?
+    @Published var keysoundBusy = false
     private var loadedSongPath = ""
     private var loadedLayerPath = ""
     private var preferredLayer = ""
     private var core: BackgroundCore?
     private var task: Task<Void,Never>?
+    private var audioSelectionLoaded: [String]?
+    private var timeObserver: Any?
+    private var visualRevision = 0
+    private var visualReady = false
+    private var frameBusy = false
+    private var framePending = false
+    private let frameReader = RawFrameReader()
+    private let keysoundPlayer = AVPlayer()
+
+    var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart)] }
+    var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
+    var visualSelection: [String] {
+        audioSelection + [useBGA ? bgaPath : "", useLayer ? layerPath : "", model.renderMode,
+                          String(layerAnimation == -1 ? -2 : layerAnimation), layerState, String(layerGauge)]
+    }
 
     init(model: ViewerModel) {
         self.model = model
@@ -67,6 +98,10 @@ final class SongStudio: ObservableObject {
     func changeAudioSource() { cancel(); videoMode = false; load() }
     func cancel() {
         task?.cancel(); player.pause(); player.replaceCurrentItem(with:nil)
+        keysoundPlayer.pause(); keysoundPlayer.replaceCurrentItem(with:nil)
+        keysound = nil; audioSelectionLoaded = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
+        visualRevision += 1; visualReady = false; previewImage.frame = nil
         core?.stop(); core = nil; busy = false; status = "已取消"
         model.mediaControls.refresh()
     }
@@ -92,7 +127,10 @@ final class SongStudio: ObservableObject {
                     if core?.backend.process.isRunning == false { core?.stop(); core = nil }
                 }
             }
-            if !Task.isCancelled { busy = false }
+            if !Task.isCancelled {
+                busy = false
+                drawVisualFrame()
+            }
         }
     }
     private func arguments() -> [String:Any] {
@@ -124,6 +162,11 @@ final class SongStudio: ObservableObject {
         if !layerStates.contains(where:{$0.id==layerState}) { layerState=layerStates.first?.id ?? "clear" }
     }
     func load(preview: Bool = false) {
+        if preview, timeObserver == nil {
+            timeObserver = player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:60),queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.drawVisualFrame() }
+            }
+        }
         if originalAudio, let originalAsset {
             run("正在读取音频…") { [self] in
                 let result = try await model.request("audio_export_info", ["asset": originalAsset.id])
@@ -149,10 +192,7 @@ final class SongStudio: ObservableObject {
             if preview {
                 useBGA = false; useLayer = false
                 if chart >= 0 {
-                    let result = try await worker.decoded(PreviewInfo.self,"prepare_song",arguments())
-                    guard let path = result.path else { throw BackendError(message:"预览未生成") }
-                    player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
-                    model.mediaControls.refresh()
+                    try await loadPreviewAudio(worker)
                 }
             }
         }
@@ -190,6 +230,8 @@ final class SongStudio: ObservableObject {
         run("正在读取谱面…") { [self] in let worker = try await connect(); try await updateInfo(worker); status = "就绪" }
     }
     func chartChanged() {
+        keysound = nil
+        keysoundPlayer.pause()
         if let recommended = info?.charts.first(where: { $0.id == chart })?.bank, recommended != bank { bank = recommended }
     }
     func choose(_ kind: String) {
@@ -216,25 +258,145 @@ final class SongStudio: ObservableObject {
         }
         return options()
     }
-    func preview(video: Bool = false, autoplay: Bool = true, preservePosition: Bool = false) {
-        let position = preservePosition ? player.currentTime().seconds : 0
+    private func loadPreviewAudio(_ worker: BackgroundCore) async throws {
+        let selection = audioSelection
+        let result = try await worker.decoded(PreviewInfo.self,"prepare_song",arguments())
+        guard let path = result.path else { throw BackendError(message:"预览未生成") }
+        player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
+        audioSelectionLoaded = selection
+        model.mediaControls.refresh()
+    }
+    func preview(autoplay: Bool = true) {
+        guard !busy else { return }
+        if player.currentItem != nil && (originalAudio || audioSelectionLoaded == audioSelection) {
+            if autoplay { player.play() }
+            status = autoplay ? "播放中" : "就绪"
+            return
+        }
         player.pause()
         run("正在准备预览…") { [self] in
-            let result: PreviewInfo
             if originalAudio, let originalAsset {
-                result = try await model.decodedRequest(PreviewInfo.self,"asset",["asset":originalAsset.id])
+                let result = try await model.decodedRequest(PreviewInfo.self,"asset",["asset":originalAsset.id])
+                guard let path = result.path else { throw BackendError(message:"预览未生成") }
+                player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
             } else {
-                let worker = try await connect(); var args = arguments()
-                if video { var options = try await videoArguments(worker);options["preview"]=true;args["options"] = options }
-                result = try await worker.decoded(PreviewInfo.self,video ? "prepare_song_movie" : "prepare_song",args)
+                try await loadPreviewAudio(connect())
             }
-            guard let path = result.path else { throw BackendError(message:"预览未生成") }
-            player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
-            if position.isFinite && position > 0 { await player.seek(to:CMTime(seconds:position,preferredTimescale:600)) }
             if autoplay { player.play() }
             status = autoplay ? "播放中" : "就绪"
             model.mediaControls.refresh()
         }
+    }
+    func refreshPreviewAudio() async {
+        do {
+            try await waitForStudio()
+            guard canPreview, !originalAudio, audioSelectionLoaded != audioSelection else { return }
+            keysound = nil
+            keysoundPlayer.pause()
+            preview(autoplay:player.rate > 0)
+        } catch {}
+    }
+    private func waitForStudio() async throws {
+        try await Task.sleep(for:.milliseconds(40))
+        while busy { try await Task.sleep(for:.milliseconds(30)) }
+        try Task.checkCancellation()
+    }
+    func refreshVisuals() async {
+        visualRevision += 1
+        let revision = visualRevision
+        let visible = showsVisuals
+        visualReady = false
+        if !visible { previewImage.frame = nil }
+        do {
+            try await waitForStudio()
+            guard let worker = core, !visible || canPreview else { return }
+            var args = arguments()
+            args["options"] = visible ? try await videoArguments(worker) : [:] as [String:Any]
+            try Task.checkCancellation()
+            guard visualRevision == revision else { return }
+            let result = try await worker.request("open_song_visual",args)
+            guard visualRevision == revision else { return }
+            if visible, let end = result["outcome_end"] as? Double, end > 0 {
+                try await extendAudio(to:end,revision:revision)
+            }
+            guard visualRevision == revision else { return }
+            visualReady = visible
+            drawVisualFrame()
+        } catch {
+            if !Task.isCancelled && visualRevision == revision {
+                previewImage.frame = nil
+                status = error.localizedDescription
+            }
+        }
+    }
+    private func extendAudio(to seconds: Double, revision: Int) async throws {
+        guard let item = player.currentItem else { return }
+        let asset = item.asset
+        let duration = try await asset.load(.duration)
+        guard duration.isNumeric, duration.seconds < seconds,
+              let track = try await asset.loadTracks(withMediaType:.audio).first else { return }
+        guard visualRevision == revision, player.currentItem === item else { return }
+        let composition = AVMutableComposition()
+        guard let audio = composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else { return }
+        try audio.insertTimeRange(CMTimeRange(start:.zero,duration:duration),of:track,at:.zero)
+        let end = CMTime(seconds:seconds,preferredTimescale:600)
+        composition.insertEmptyTimeRange(CMTimeRange(start:duration,end:end))
+        let position = player.currentTime(), playing = player.rate > 0
+        player.replaceCurrentItem(with:AVPlayerItem(asset:composition))
+        await player.seek(to:position,toleranceBefore:.zero,toleranceAfter:.zero)
+        if playing && visualRevision == revision { player.play() }
+    }
+    func drawVisualFrame() {
+        guard visualReady, !busy, let worker = core else { return }
+        if frameBusy { framePending = true; return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        frameBusy = true
+        let revision = visualRevision
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                frameBusy = false
+                if framePending {
+                    framePending = false
+                    drawVisualFrame()
+                }
+            }
+            do {
+                let result = try await worker.request("song_visual_frame",["seconds":seconds])
+                guard visualRevision == revision, visualReady, result["kind"] as? String == "raw" else { return }
+                previewImage.frame = try frameReader.image(decode(PreviewInfo.self,result))
+            } catch {
+                if visualRevision == revision { visualReady = false; status = error.localizedDescription }
+            }
+        }
+    }
+    func findKeysound() {
+        guard !busy, !keysoundBusy, let worker = core,
+              let number = Int(noteNumber.trimmingCharacters(in:.whitespacesAndNewlines)), number > 0 else { return }
+        let selection = audioSelection
+        var args = arguments()
+        args["note"] = number
+        keysoundBusy = true
+        keysound = nil
+        Task {
+            defer { keysoundBusy = false }
+            do {
+                let result = try await worker.decoded(SongKeysound.self,"song_keysound",args)
+                guard core === worker, audioSelection == selection else { return }
+                keysound = result
+                playKeysound()
+            } catch {
+                if core === worker, audioSelection == selection { status = error.localizedDescription }
+            }
+        }
+    }
+    func playKeysound() {
+        guard let keysound else { return }
+        player.pause()
+        keysoundPlayer.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:keysound.path)))
+        keysoundPlayer.play()
+        status = "就绪"
     }
     func export(video: Bool, gif: Bool = false) {
         if originalAudio, let originalAsset {

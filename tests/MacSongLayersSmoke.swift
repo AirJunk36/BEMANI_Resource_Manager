@@ -10,6 +10,13 @@ struct MacSongLayersSmoke {
             try await Task.sleep(for:.milliseconds(20))
         }
     }
+    @MainActor static func waitForFrame(_ studio: SongStudio) async throws {
+        let until = Date().addingTimeInterval(8)
+        while studio.previewImage.frame == nil {
+            guard Date() < until else { fatalError("Realtime frame: \(studio.status)") }
+            try await Task.sleep(for:.milliseconds(20))
+        }
+    }
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         let model = ViewerModel()
@@ -32,23 +39,30 @@ struct MacSongLayersSmoke {
         studio.preview(); try await settled(studio)
         guard studio.status == "播放中", let audio = studio.player.currentItem?.asset else { fatalError("S3P audio: \(studio.status)") }
         guard try await audio.load(.duration).seconds >= 1.99 else { fatalError("Late keys were truncated") }
-        studio.player.pause(); studio.videoMode = true
+        studio.player.pause()
         studio.useBGA = true
         await studio.player.seek(to:CMTime(seconds:0.5,preferredTimescale:600))
-        studio.preview(video:true,autoplay:false,preservePosition:true); try await settled(studio)
-        guard studio.status == "就绪", studio.player.rate == 0, abs(studio.player.currentTime().seconds - 0.5) < 0.1,
-              let movie = studio.player.currentItem?.asset else { fatalError("S3P BGA or position: \(studio.status)") }
-        guard try await movie.load(.duration).seconds >= 1.99,
-              try await !movie.loadTracks(withMediaType:.video).isEmpty else { fatalError("S3P BGA missing") }
+        let item = studio.player.currentItem
+        await studio.refreshVisuals()
+        try await waitForFrame(studio)
+        guard studio.player.rate == 0, abs(studio.player.currentTime().seconds - 0.5) < 0.1,
+              studio.player.currentItem === item else { fatalError("BGA replaced the preview audio or reset its position") }
+        studio.noteNumber = "1"
+        studio.findKeysound()
+        while studio.keysoundBusy { try await Task.sleep(for:.milliseconds(20)) }
+        guard let key = studio.keysound, key.sample > 0, key.total > 0 else { fatalError("Keysound lookup: \(studio.status)") }
         studio.cancel()
         let boss=fixture.appendingPathComponent("27_BossTest/data/sound/26007.s3p")
         if FileManager.default.fileExists(atPath:boss.path) {
             await model.open(boss.path);await model.selectItem()
             let bossStudio=SongStudio(model:model);bossStudio.videoMode=true;bossStudio.load();try await settled(bossStudio)
-            guard bossStudio.layerStates.count==6,bossStudio.hasLayerGauge else {fatalError("Boss states or HP controls missing")}
-            bossStudio.layerState="hit";bossStudio.layerGauge=50
-            bossStudio.preview(video:true,autoplay:false);try await settled(bossStudio)
-            guard bossStudio.status=="就绪",bossStudio.player.currentItem != nil else {fatalError("Boss damage/HP preview")}
+            guard bossStudio.layerStates.map(\.id) == ["clear", "failed"], bossStudio.hasLayerGauge else {
+                fatalError("Boss states or HP controls missing")
+            }
+            bossStudio.layerState="failed";bossStudio.layerGauge=50
+            bossStudio.preview(autoplay:false);try await settled(bossStudio)
+            await bossStudio.refreshVisuals()
+            try await waitForFrame(bossStudio)
             bossStudio.cancel()
         }
         let voice = model.home.appendingPathComponent("voice.s3p")
@@ -72,6 +86,6 @@ struct MacSongLayersSmoke {
         await model.scan(fixture.appendingPathComponent("20_MediaTest/data").path)
         model.search="qrispy";await model.library.waitForResults()
         guard model.filteredFiles.count == 3 else { fatalError("Composer search did not find audio, Layer and BGA") }
-        print("PASS: package title/composer and search; S3P full song, native audio/BGA, voice bank; automatic Layer defaults")
+        print("PASS: song search, realtime BGA and boss Layer, chart keysound lookup, voice bank, automatic Layer defaults")
     }
 }

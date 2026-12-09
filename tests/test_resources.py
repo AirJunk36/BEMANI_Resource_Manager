@@ -28,6 +28,21 @@ def digest(path):
 
 
 class CatalogCategoryTests(unittest.TestCase):
+    def test_audio_ifs_follows_game_directory_without_reading_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {
+                "33_test/data/SOUND/20032.ifs": "音频类文件",
+                "33_test/data/SOUND/system/voice.ifs": "音频类文件",
+                "33_test/data/graphic/20032.ifs": "动画/图像资源",
+            }
+            for relative in files:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with patch.object(Path, "open", side_effect=AssertionError("IFS opened during scan")):
+                self.assertEqual({entry.relative: entry.kind for entry in scan(root)}, files)
+
     def test_file_categories_and_bin_discovery(self):
         with tempfile.TemporaryDirectory(prefix="iidx-categories-") as folder:
             root = Path(folder)

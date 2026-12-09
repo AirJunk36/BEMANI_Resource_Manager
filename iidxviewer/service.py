@@ -44,6 +44,7 @@ class ResourceService:
         self.previews = OrderedDict()
         self.pending_delete = set()
         self.song_previews = OrderedDict()
+        self.song_visual = None
 
     def clear_song_previews(self):
         for reply in self.song_previews.values():
@@ -83,14 +84,7 @@ class ResourceService:
         stamps = [(name,Path(options[name]).stat().st_mtime_ns) for name in ['bga_path','layer_path'] if options.get(name)]
         key = ('video',audio['path'],json.dumps(options,sort_keys=True),tuple(stamps))
         if key not in self.song_previews:
-            notes = measures = ()
-            if options.get('layer_path'):
-                from .song import source, judgement_timing
-                context = request.get('context_path') or self.original_path
-                _, _, data = source(self.package,context,request.get('bank'),request.get('chart_path'))
-                if data is not None:
-                    notes,measures,end=judgement_timing(data,int(request['chart']),context)
-                    options['_chart_end']=end
+            notes, measures = self.song_timing(request, options)
             target=self.file('.mp4');shared=self.song_cache_key(request,'video',options,stamps)
             reply=preview_cache.get(shared,target)
             if reply is None:
@@ -104,6 +98,55 @@ class ResourceService:
             self.pending_delete.add(Path(old['path']))
         self.prune_previews()
         return self.song_previews[key]
+
+    def song_timing(self, request, options):
+        if options.get('layer_path'):
+            from .song import source, judgement_timing
+            context = request.get('context_path') or self.original_path
+            _, _, data = source(self.package, context, request.get('bank'), request.get('chart_path'))
+            if data is not None:
+                notes, measures, end = judgement_timing(data, int(request['chart']), context)
+                options['_chart_end'] = end
+                return notes, measures
+        return (), ()
+
+    def close_song_visual(self):
+        if self.song_visual is not None:
+            visual, self.song_visual = self.song_visual, None
+            visual.close()
+
+    def open_song_visual(self, request):
+        self.close_song_visual()
+        options = dict(request.get('options', {}))
+        if not (options.get('bga_path') or options.get('layer_path')):
+            return {}
+        from .song_preview import SongPreview
+        notes, measures = self.song_timing(request, options)
+        self.song_visual = SongPreview(self.cache, options, notes, measures)
+        return dict(outcome_end=self.song_visual.outcome_end)
+
+    def song_visual_frame(self, seconds):
+        image = self.song_visual.render(float(seconds)) if self.song_visual else None
+        if image is None:
+            return {'kind': 'unchanged'}
+        if self.shared is None:
+            self.shared = SharedFrames(self.cache)
+        return self.shared.write(image)
+
+    def song_keysound(self, request):
+        from .song import keysounds, note_keysound, source
+        context = request.get('context_path') or self.original_path
+        _, bank, data = source(self.package, context, request.get('bank'), request.get('chart_path'))
+        if data is None:
+            raise ValueError('缺少配套 .1 谱面')
+        result = note_keysound(data, int(request['chart']), context, int(request['note']))
+        sounds = keysounds(self.package, bank)
+        sample = result['sample']
+        if sample > len(sounds):
+            raise ValueError(f'音频包缺少第 {sample} 个键音，请选择配套音频包')
+        asset = sounds[sample-1]
+        index = next(i for i, track in enumerate(self.package.assets) if track is asset)
+        return dict(self.asset(index), **result, name=asset.name)
 
     def song_cache_key(self,request,kind,options=None,stamps=()):
         import hashlib
@@ -134,6 +177,7 @@ class ResourceService:
                 pass  # A native player may still be closing its previous file.
 
     def close_package(self):
+        self.close_song_visual()
         if self.package:
             self.package.close()
             self.package = None
@@ -558,6 +602,12 @@ class ResourceService:
             return dict(name=name)
         if method == 'prepare_song':
             return self.prepare_song(request)
+        if method == 'open_song_visual':
+            return self.open_song_visual(request)
+        if method == 'song_visual_frame':
+            return self.song_visual_frame(request['seconds'])
+        if method == 'song_keysound':
+            return self.song_keysound(request)
         if method == 'prepare_song_movie':
             return self.prepare_song_movie(request)
         if method == 'export_song':

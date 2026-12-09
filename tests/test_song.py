@@ -12,7 +12,7 @@ import numpy as np
 
 from iidxviewer.resources import Asset, Package, open_package
 from iidxviewer.service import ResourceService
-from iidxviewer.song import export_song, song_info, triggers
+from iidxviewer.song import export_song, note_keysound, song_info, triggers
 from tests.test_playback import fixture, timeline, place
 
 
@@ -32,6 +32,17 @@ def chart_file(events):
 
 
 class SongTests(unittest.TestCase):
+    def test_note_lookup_counts_chords_once_per_lane_and_excludes_bgm_and_releases(self):
+        data = chart_file([(0,2,0,2),(0,2,7,3),(0,3,0,4),(0,7,0,5),
+                           (100,0,0,300),(100,1,0,0),(200,0,107,0),(300,2,0,1),(400,0,0,0)])
+        path = '33_test/20032.ifs'
+        self.assertEqual(note_keysound(data, 1, path, 1), dict(sample=2, seconds=.1, total=4))
+        self.assertEqual(note_keysound(data, 1, path, 2), dict(sample=4, seconds=.1, total=4))
+        self.assertEqual(note_keysound(data, 1, path, 3), dict(sample=3, seconds=.2, total=4))
+        self.assertEqual(note_keysound(data, 1, path, 4), dict(sample=1, seconds=.4, total=4))
+        with self.assertRaisesRegex(ValueError, '1–4'):
+            note_keysound(data, 1, path, 5)
+
     def test_key_assignment_sides_autoplay_and_charge_note(self):
         data = chart_file([(0,4,1,120),(0,12,0,0),(0,2,0,1),(0,3,0,2),(0,7,0,3),
                            (100,0,0,100),(200,1,0,0),(300,2,0,3),(400,0,0,0),(2000,12,0,0)])

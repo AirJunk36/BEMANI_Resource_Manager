@@ -22,8 +22,15 @@ SUPPORTED_EXT = RESOURCE_EXT | MEDIA_EXT
 
 
 def catalog_kind(path: Path):
-    """Library categories describe resource files, independently of IFS contents."""
+    """Classify game archives by their directory, without opening every IFS."""
     ext = path.suffix.lower()
+    if ext == ".ifs":
+        for part in reversed(path.parts[:-1]):
+            folder = part.lower()
+            if folder in {"sound", "sd_data", "sound_data", "audio"}:
+                return "音频类文件"
+            if folder in {"graphic", "graphics", "graph", "graph_data", "movie"}:
+                break
     if ext in RESOURCE_EXT or path.name.lower().endswith('.model3.json'):
         return "动画/图像资源"
     if ext in VIDEO_EXT:

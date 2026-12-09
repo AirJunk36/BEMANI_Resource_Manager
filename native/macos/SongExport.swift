@@ -25,7 +25,16 @@ struct SongExportView: View {
                         .pickerStyle(.segmented).labelsHidden().frame(width:180).disabled(studio.busy)
                 }
             } }
-            if previewOnly { NativeMediaPlayer(player:studio.player).frame(minHeight:160,maxHeight:.infinity).layoutPriority(1) }
+            if previewOnly {
+                VStack(spacing:0) {
+                    if studio.showsVisuals {
+                        SongPicture(image:studio.previewImage)
+                    }
+                    NativeMediaPlayer(player:studio.player)
+                        .frame(minHeight:studio.showsVisuals ? 48 : 160,
+                               maxHeight:studio.showsVisuals ? 48 : .infinity)
+                }.layoutPriority(1)
+            }
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     if previewOnly {
@@ -35,6 +44,7 @@ struct SongExportView: View {
                                 Button(tr("选择谱面…")) { studio.choose("chart") }
                             }
                             if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
+                            if studio.canPreview { keysoundLookup }
                         }
                         HStack {
                             Button(tr("全部")) {
@@ -78,12 +88,13 @@ struct SongExportView: View {
                     }
                     }
                 }
-            }.frame(height:previewOnly ? (studio.layerStates.isEmpty ? 120 : 175) : nil).frame(maxHeight:previewOnly ? (studio.layerStates.isEmpty ? 120 : 175) : studio.videoMode ? 330 : 130).disabled(studio.busy)
+            }.frame(height:previewOnly ? (studio.layerStates.isEmpty ? 145 : 195) : nil)
+                .frame(maxHeight:previewOnly ? nil : studio.videoMode ? 330 : 130).disabled(studio.busy)
             Text(tr(studio.status)).font(.caption).lineLimit(2).textSelection(.enabled)
             HStack {
                 if studio.busy { ProgressView().controlSize(.small) }
                 if previewOnly {
-                    Button(tr("播放")) { if studio.player.currentItem != nil { studio.player.play() } else { studio.preview(video:studio.useBGA || studio.useLayer) } }.disabled(studio.busy || !studio.canPreview)
+                    Button(tr("播放")) { studio.preview() }.disabled(studio.busy || !studio.canPreview)
                     Button(tr("暂停")) { studio.player.pause() }
                 }
                 Spacer()
@@ -98,33 +109,44 @@ struct SongExportView: View {
             }
         }.padding(previewOnly ? 14 : 22).frame(width:previewOnly ? nil : 720).interactiveDismissDisabled(studio.busy)
             .task { if previewOnly { model.mediaControls.use(studio) }; studio.load(preview:previewOnly) }
+            .task(id:studio.audioSelection) { if previewOnly { await studio.refreshPreviewAudio() } }
+            .task(id:studio.visualSelection) { if previewOnly { await studio.refreshVisuals() } }
             .onDisappear { studio.cancel(); if previewOnly { model.mediaControls.use(nil) } }
             .onChange(of:studio.originalAudio) { studio.changeAudioSource() }
-            .onChange(of:studio.bank) { if !studio.busy { studio.refresh() } }
-            .onChange(of:studio.chart) { if !studio.busy { studio.chartChanged(); refreshPreview() } }
+            .onChange(of:studio.bank) { if !previewOnly && !studio.busy { studio.refresh() } }
+            .onChange(of:studio.chart) { if !studio.busy { studio.chartChanged() } }
             .onChange(of:studio.songPath) { if !studio.busy { studio.songChanged() } }
             .onChange(of:studio.videoMode) { if !previewOnly { studio.prepareLayer() } }
-            .onChange(of:studio.useBGA) { refreshPreview() }
-            .onChange(of:studio.useLayer) { refreshPreview() }
-            .onChange(of:studio.bgaPath) { refreshPreview() }
-            .onChange(of:studio.layerPath) { refreshPreview() }
-            .onChange(of:studio.layerAnimation) { refreshPreview() }
-            .onChange(of:studio.layerState) { refreshPreview(restart:true) }
+            .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemTimeJumped)) { event in
+                if previewOnly, let item = event.object as? AVPlayerItem, item === studio.player.currentItem {
+                    studio.drawVisualFrame()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { event in
                 guard previewOnly, model.loop, let item = event.object as? AVPlayerItem, item === studio.player.currentItem else { return }
                 studio.player.seek(to:.zero); studio.player.play()
             }
     }
-    private func refreshPreview(restart: Bool = false) {
-        guard previewOnly, !studio.busy, studio.canPreview else { return }
-        studio.preview(video:studio.useBGA || studio.useLayer,autoplay:studio.player.rate > 0,preservePosition:!restart)
+    private var keysoundLookup: some View {
+        HStack {
+            TextField(tr("Note 序号"),text:$studio.noteNumber)
+                .textFieldStyle(.roundedBorder).frame(width:108).onSubmit(studio.findKeysound)
+            Button(tr("查找键音"),action:studio.findKeysound)
+                .disabled(studio.keysoundBusy || !(Int(studio.noteNumber.trimmingCharacters(in:.whitespacesAndNewlines)).map { $0 > 0 } ?? false))
+            if studio.keysoundBusy { ProgressView().controlSize(.small) }
+            if let key = studio.keysound {
+                Button(tr("试听键音"),action:studio.playKeysound)
+                Text("#\(key.sample) · \(key.seconds, specifier:"%.3f") s · \(key.name)")
+                    .font(.caption.monospacedDigit()).lineLimit(1).help(key.name)
+            }
+        }
     }
     private var layerStateSettings: some View {
         HStack {
             if !studio.layerStates.isEmpty {
                 Picker(tr("状态"),selection:$studio.layerState) { ForEach(studio.layerStates) { Text(tr($0.name)).tag($0.id) } }
                 if studio.hasLayerGauge {
-                    Text(tr("血量"));Slider(value:$studio.layerGauge,in:0...100,step:1,onEditingChanged:{ editing in if !editing { refreshPreview() } }).frame(maxWidth:150)
+                    Text(tr("血量"));Slider(value:$studio.layerGauge,in:0...100,step:1).frame(maxWidth:150)
                     Text(tr("\(Int(studio.layerGauge))%")).monospacedDigit().frame(width:40)
                 }
             }
@@ -166,6 +188,15 @@ struct SongExportView: View {
             }
             layerStateSettings
         }
+    }
+}
+
+private struct SongPicture: View {
+    @ObservedObject var image: SongPreviewImage
+    var body: some View {
+        Color.black.overlay {
+            if let frame = image.frame { Image(nsImage:frame).resizable().scaledToFit() }
+        }.frame(minHeight:112,maxHeight:.infinity).accessibilityHidden(true)
     }
 }
 

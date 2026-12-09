@@ -307,10 +307,14 @@ def layer_renderer(path, index, renderer, notes=(), measures=(),state='clear',ga
 
 
 @lru_cache(maxsize=32)
-def video_size(path,size,stamp):
+def video_metadata(path,size,stamp):
     stream=imageio_ffmpeg.read_frames(path)
-    try:return next(stream)['size']
+    try:return next(stream)
     finally:stream.close()
+
+
+def video_size(path,size,stamp):
+    return video_metadata(path,size,stamp)['size']
 
 
 def song_movie(audio, target, cache, options, notes=(), measures=()):

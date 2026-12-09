@@ -169,21 +169,38 @@ def judgement_timing(data, chart, original):
     return notes,measures,end
 
 
-def triggers(data, chart, original):
-    events, clock = chart_events(data, chart, original)
-    assigned, result, end = {}, [], 0.0
+def sound_events(events):
+    assigned = {}
     for timestamp, kind, lane, value in events:
         if kind in (2, 3):
             assigned[kind - 2, lane] = value
         elif kind in (0, 1, 7):
             note_lane = lane - 100 if 100 <= lane <= 107 else lane
             sample = value if kind == 7 else assigned.get((kind, note_lane), 0)
-            if sample:
-                result.append((timestamp / clock, sample))
-            elif kind != 7:
-                raise ValueError('谱面中有未分配的键音')
-        elif kind == 6:
-            end = max(end, timestamp / clock)
+            yield timestamp, kind, sample
+
+
+def note_keysound(data, chart, original, number):
+    events, clock = chart_events(data, chart, original)
+    notes = [(timestamp, sample) for timestamp, kind, sample in sound_events(events)
+             if kind in (0, 1) and timestamp >= 0]
+    if not 1 <= number <= len(notes):
+        raise ValueError(f'Note 序号须在 1–{len(notes)} 之间')
+    timestamp, sample = notes[number-1]
+    if not sample:
+        raise ValueError('该 Note 未分配键音')
+    return dict(sample=sample, seconds=timestamp/clock, total=len(notes))
+
+
+def triggers(data, chart, original):
+    events, clock = chart_events(data, chart, original)
+    end = max((timestamp / clock for timestamp, kind, _, _ in events if kind == 6 and timestamp > 0), default=0)
+    result = []
+    for timestamp, kind, sample in sound_events(events):
+        if sample:
+            result.append((timestamp / clock, sample))
+        elif kind != 7:
+            raise ValueError('谱面中有未分配的键音')
     if not result:
         raise ValueError('谱面没有可播放的音频事件')
     return result, end, clock
@@ -226,6 +243,13 @@ def decode_sample(blob, folder, sample):
         source.unlink(missing_ok=True)
 
 
+def keysounds(package, chosen):
+    if chosen['id'] == 'package':
+        return package.assets
+    from .editing import expand_tracks
+    return expand_tracks(package, package.assets[int(chosen['id'])])
+
+
 def export_song(package, original, target, cache, bank, chart, chart_path=None):
     _, chosen, data = source(package, original, bank, chart_path)
     if data is None:
@@ -234,12 +258,7 @@ def export_song(package, original, target, cache, bank, chart, chart_path=None):
         raise ValueError('整曲请保存为 WAV')
     events, end, clock = triggers(data, chart, original)
     # Reuse edited track payloads when the currently open file is a sound bank.
-    if chosen['id'] == 'package':
-        sounds = package.assets
-    else:
-        asset = package.assets[int(chosen['id'])]
-        from .editing import expand_tracks
-        sounds = expand_tracks(package, asset)
+    sounds = keysounds(package, chosen)
     positions = defaultdict(list)
     for seconds, sample in events:
         if not 1 <= sample <= len(sounds):

@@ -50,6 +50,39 @@ class MediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QGuiApplication.instance() or QGuiApplication([])
 
+    def test_live_song_preview_draws_frames_on_demand_and_seeks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bga = root/'bga.avi'
+            ffmpeg('-f','lavfi','-i','testsrc=size=64x48:rate=30:duration=1','-c:v','mpeg4',bga)
+            layer = root/'layer.png'
+            Image.new('RGBA',(64,48),(255,0,0,128)).save(layer)
+            service = ResourceService(root)
+            song = root/'song.2dx'
+            song.write_bytes(two_tracks(pcm(1000)))
+            service.open(song)
+            args = dict(chart=1,options=dict(bga_path=str(bga),layer_path=str(layer),layer_offset=.25))
+            def frame(seconds):
+                info = service.dispatch(dict(method='song_visual_frame',seconds=seconds))
+                if info['kind'] == 'unchanged':
+                    return None
+                self.assertEqual(info['kind'], 'raw')
+                with Path(info['path']).open('rb') as raw:
+                    raw.seek(info['offset'])
+                    return raw.read(info['bytes'])
+            try:
+                service.dispatch(dict(method='open_song_visual',**args))
+                first = frame(0)
+                self.assertIsNotNone(first)
+                self.assertIsNone(frame(0))
+                self.assertNotEqual(frame(.5), first)
+                self.assertEqual(frame(0), first)
+                self.assertNotEqual(frame(1), first)  # Same BGA frame, with Layer now active.
+            finally:
+                service.close()
+            self.assertFalse(list(root.glob('*.mp4')))
+            self.assertFalse(list(root.glob('preview-*')))
+
     def test_database_generic_bga_layer_offset_and_title(self):
         for version in [20,34]:
             with self.subTest(version=version),tempfile.TemporaryDirectory() as folder:

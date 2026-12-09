@@ -1,4 +1,11 @@
 {
+  "Note 序号": "Note number",
+  "查找键音": "Find keysound",
+  "试听键音": "Play keysound",
+  "Note 序号须在 1–{0} 之间": "Enter a note number from 1 to {0}.",
+  "该 Note 未分配键音": "This note has no assigned keysound.",
+  "无法读取视频预览帧": "Could not read a video preview frame.",
+  "无法读取图片": "Could not open the image.",
   "适应": "Fit",
   "拉伸": "Stretch",
   "音频包": "Audio bank",
