@@ -2,12 +2,12 @@ using static IIDXResourceViewer.I18n;
 using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Microsoft.UI.Xaml.Shapes;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
@@ -49,6 +49,11 @@ public sealed partial class MainWindow : Window
     private CatalogSearch? catalogIndex;
     private bool mediaDialogOpen;
     private bool localizing;
+    private enum Sidebar { Automatic, None, Library, Inspector }
+    private Sidebar compactSidebar;
+    private const double WideWorkspace = 880;
+    private static readonly string AppearancePreference = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BEMANIResourceManager", "appearance.txt");
     private string previewKind = "empty";
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private double Speed => SpeedChoice.SelectedIndex switch { 1 => .5, 2 => 1, 3 => 1.5, 4 => 2, _ => .25 };
@@ -57,6 +62,11 @@ public sealed partial class MainWindow : Window
     {
         if(Environment.GetCommandLineArgs().Contains("--self-test"))I18n.SetLanguage("zh-Hans",false);
         InitializeComponent();
+        var appearance = ReadAppearance();
+        ApplyAppearance(appearance);
+        ThemeChoice.SelectedIndex = (int)appearance;
+        Root.ActualThemeChanged += (_, _) => DrawChecker(new(Checker.ActualWidth, Checker.ActualHeight));
+        InspectorTabs.SelectedItem = PackageTab;
         Title=Tr("BEMANI素材管理器");
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Application.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 940));
@@ -104,6 +114,46 @@ public sealed partial class MainWindow : Window
         Root.Loaded+=(_,_)=>{ I18n.Apply(Root); RefreshPreviewLabel(); };
     }
 
+    private static ElementTheme ReadAppearance()
+    {
+        try {
+            return File.ReadAllText(AppearancePreference).Trim() switch {
+                "Light" => ElementTheme.Light, "Dark" => ElementTheme.Dark, _ => ElementTheme.Default
+            };
+        } catch (IOException) { return ElementTheme.Default; }
+        catch (UnauthorizedAccessException) { return ElementTheme.Default; }
+    }
+
+    private void ApplyAppearance(ElementTheme theme)
+    {
+        Root.RequestedTheme = theme;
+        ApplyCaptionTheme(AppWindow, theme);
+        if (liveEditorWindow is { Content: FrameworkElement editor } window) {
+            editor.RequestedTheme = theme;
+            ApplyCaptionTheme(window.AppWindow, theme);
+        }
+    }
+
+    private static void ApplyCaptionTheme(AppWindow window, ElementTheme theme)
+    {
+        if (!AppWindowTitleBar.IsCustomizationSupported()) return;
+        window.TitleBar.PreferredTheme = theme switch {
+            ElementTheme.Dark => TitleBarTheme.Dark, ElementTheme.Light => TitleBarTheme.Light, _ => TitleBarTheme.UseDefaultAppMode
+        };
+    }
+
+    private void Theme_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || ThemeChoice.SelectedIndex < 0) return;
+        var theme = (ElementTheme)ThemeChoice.SelectedIndex;
+        ApplyAppearance(theme);
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(AppearancePreference)!);
+            File.WriteAllText(AppearancePreference, theme.ToString());
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private void Language_Changed(object sender,SelectionChangedEventArgs e) {
         if(!ready)return;
         I18n.SetLanguage(LanguageChoice.SelectedIndex==1?"en":"zh-Hans");
@@ -123,7 +173,6 @@ public sealed partial class MainWindow : Window
         if(package?.Modified==true)PreviewTitle.Text=ExportName((ContentsList.SelectedItem as ContentItem)?.Name??"asset",replaced:true);
         else if(previewKind=="song")PreviewTitle.Text=Tr("完整乐曲预览");
         else if(package is null)PreviewTitle.Text=Tr("选择素材");
-        if(package is null)PackageTitle.Text=Tr("包内素材");
     }
 
     private KeyboardAccelerator Accelerator(VirtualKey key, Action action)
@@ -163,7 +212,7 @@ public sealed partial class MainWindow : Window
     private void UpdateEditing()
     {
         AnimationInfoButton.IsEnabled = animation is not null && !working;
-        LayersButton.IsEnabled = animation is not null && !working;
+        LayerTab.IsEnabled = animation is not null && !working;
         EditMenu.IsEnabled = package is not null && !working && package.Format!="live2d";
         ReplaceAssetMenuItem.IsEnabled = asset?.Replaceable == true && !working;
         UndoReplacementMenuItem.IsEnabled = package?.Can_undo == true && !working;
@@ -180,12 +229,14 @@ public sealed partial class MainWindow : Window
     {
         songPreviewPane?.Dispose(); songPreviewPane = null; SongPreviewHost.Content = null; SongPreviewHost.Visibility = Visibility.Collapsed; MainPlaybackControls.Visibility = Visibility.Visible;
         ClearLayerSelection(); collapsedLayers.Clear(); pickToken = null;
-        LayersFlyout.Hide(); layerRows.Clear(); layerReport = null;
+        InspectorTabs.SelectedItem = PackageTab;
+        layerRows.Clear(); layerReport = null; FilterLayers(); LayerStatus.Text = "";
         Pause(); generation++; rendering = false; pendingFrame = null; frame = 0;
         player.Source = null; animation = null; asset = null; previewKind = "empty";
         UpdateClock();
         PreviewSettings.Visibility = Visibility.Collapsed;
         PreviewImage.Source = null; ImageScroll.Visibility = Video.Visibility = TextScroll.Visibility = Visibility.Collapsed;
+        PreviewSource.Visibility = Visibility.Collapsed;
         ImageScroll.ChangeView(0, 0, 1);
         EmptyState.Visibility = Visibility.Visible; EmptyTitle.Text = Tr("选择素材");
         Warn(null); SetSlider(0, 1); TimeLabel.Text = Tr("0 / 0");
@@ -251,7 +302,8 @@ public sealed partial class MainWindow : Window
     private async Task Open(string path)
     {
         if (working) return;
-        ResetPreview(); package = null; contents.Clear(); ContentsList.ItemsSource = null;
+        ResetPreview(); package = null; PackageSummary.Visibility = Visibility.Collapsed;
+        contents.Clear(); ContentsList.ItemsSource = null;
         Busy(true, "正在读取资源…");
         int token = ++openGeneration;
         try {
@@ -263,6 +315,7 @@ public sealed partial class MainWindow : Window
     private void Accept(PackageInfo info)
     {
         package = info; PackageTitle.Text = Tr(info.DisplayTitle);
+        PackageSummary.Visibility = Visibility.Visible;
         ToolTipService.SetToolTip(PackageTitle,info.DisplayTitle);
         LiveEditorButton.Visibility=info.Format=="live2d"?Visibility.Visible:Visibility.Collapsed;
         AnimationInfoButton.Visibility=info.Format=="live2d"?Visibility.Collapsed:Visibility.Visible;
@@ -297,6 +350,8 @@ public sealed partial class MainWindow : Window
             FilterContents(); return;
         }
         ResetPreview(); int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.Type=="song" ? Tr(item.Name) : item.Name;
+        PreviewSource.Text = Path.GetFileName(package.Path);
+        PreviewSource.Visibility = Visibility.Visible;
         if (item.Type == "song") {
             try {
             previewKind = "song"; PreviewDetail.Text = Tr(""); EmptyState.Visibility = Visibility.Collapsed; MainPlaybackControls.Visibility = Visibility.Collapsed;
@@ -508,7 +563,7 @@ public sealed partial class MainWindow : Window
             var reply = await Request<PreviewReply>("inspect_animation", new() { ["animation"] = animation.Id });
             var text = new TextBlock { Text = Tr(reply.Text ?? ""), IsTextSelectionEnabled = true,
                 FontFamily = new FontFamily("Consolas"), FontSize = 13, TextWrapping = TextWrapping.NoWrap };
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = Tr("动画信息"), CloseButtonText = Tr("关闭"),
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr("动画信息"), CloseButtonText = Tr("关闭"),
                 Content = Tr(new ScrollViewer { Content = Tr(text), MaxHeight = 600, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto } )};
             await dialog.ShowAsync(); Status.Text = Tr("就绪");
         } catch (Exception ex) { ShowError(ex); }
@@ -653,37 +708,69 @@ public sealed partial class MainWindow : Window
     }
     private void Workspace_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        double available = Math.Max(0, e.NewSize.Width - 56);
-        FileColumn.Width = new GridLength(Math.Clamp(available * 0.23, 170, 280));
-        ContentColumn.Width = new GridLength(Math.Clamp(available * 0.24, 180, 280));
-        if (ready) UpdatePreviewLayout();
+        if (ready) LayoutWorkspace(e.NewSize.Width);
+    }
+    private void LayoutWorkspace(double width)
+    {
+        bool wide = width >= WideWorkspace;
+        bool library = wide || compactSidebar == Sidebar.Library || compactSidebar == Sidebar.Automatic && width >= 650;
+        bool inspector = wide || compactSidebar == Sidebar.Inspector;
+        PaneMenu.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
+        LibraryPaneChoice.IsChecked = library;
+        InspectorPaneChoice.IsChecked = inspector;
+        FileColumn.Width = new GridLength(library ? Math.Clamp(width * .24, 150, 280) : 0);
+        ContentColumn.Width = new GridLength(inspector ? Math.Clamp(width * .23, 164, 265) : 0);
+        LibraryPane.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
+        InspectorPane.Visibility = inspector ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private void Sidebar_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleMenuFlyoutItem item) return;
+        compactSidebar = !item.IsChecked ? Sidebar.None : item == LibraryPaneChoice ? Sidebar.Library : Sidebar.Inspector;
+        LayoutWorkspace(Workspace.ActualWidth);
     }
     private void Background_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!ready) return;
         string choice = BackgroundChoice.SelectedItem as string ?? "棋盘";
         Checker.Visibility = choice == "棋盘" ? Visibility.Visible : Visibility.Collapsed;
-        PreviewGrid.Background = choice == "白色" ? new SolidColorBrush(Microsoft.UI.Colors.White) : choice == "黑色" ? new SolidColorBrush(Microsoft.UI.Colors.Black) : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 240, 240));
+        PreviewGrid.Background = choice switch {
+            "白色" => new SolidColorBrush(Microsoft.UI.Colors.White),
+            "黑色" => new SolidColorBrush(Microsoft.UI.Colors.Black),
+            _ => null
+        };
+        if (Checker.Visibility == Visibility.Visible) DrawChecker(new(Checker.ActualWidth, Checker.ActualHeight));
     }
-    private void Checker_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void Checker_SizeChanged(object sender, SizeChangedEventArgs e) => DrawChecker(e.NewSize);
+
+    private void DrawChecker(Windows.Foundation.Size size)
     {
-        int width = Math.Clamp((int)Math.Ceiling(e.NewSize.Width),1,4096), height = Math.Clamp((int)Math.Ceiling(e.NewSize.Height),1,4096);
-        var bitmap = new WriteableBitmap(width,height);
-        var pixels = new byte[checked(width * height * 4)];
-        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-            int at = (y * width + x) * 4;
-            byte gray = (byte)(((x / 16 + y / 16) & 1) == 0 ? 240 : 214);
-            pixels[at] = pixels[at + 1] = pixels[at + 2] = gray; pixels[at + 3] = 255;
+        if (Checker.Visibility != Visibility.Visible || size.Width <= 0 || size.Height <= 0) return;
+        int width = Math.Min((int)Math.Ceiling(size.Width), 4096), height = Math.Min((int)Math.Ceiling(size.Height), 4096);
+        bool dark = Root.ActualTheme == ElementTheme.Dark;
+        byte lightCell = dark ? (byte)57 : (byte)240;
+        byte darkCell = dark ? (byte)42 : (byte)214;
+        var rows = new byte[2][] { new byte[width * 4], new byte[width * 4] };
+        for (int row = 0; row < rows.Length; row++) {
+            for (int x = 0; x < width; x++) {
+                int offset = x * 4;
+                byte gray = ((x / 16 + row) & 1) == 0 ? lightCell : darkCell;
+                rows[row][offset] = rows[row][offset + 1] = rows[row][offset + 2] = gray;
+                rows[row][offset + 3] = 255;
+            }
         }
-        using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(pixels);
+        var bitmap = new WriteableBitmap(width, height);
+        using (var stream = bitmap.PixelBuffer.AsStream()) {
+            for (int y = 0; y < height; y++) stream.Write(rows[(y / 16) & 1]);
+        }
         bitmap.Invalidate();
         Checker.Children.Clear();
-        Checker.Children.Add(new Image { Source = bitmap, Width = e.NewSize.Width, Height = e.NewSize.Height, Stretch = Stretch.Fill });
+        Checker.Children.Add(new Image { Source = bitmap, Width = size.Width, Height = size.Height, Stretch = Stretch.Fill });
     }
     private async void Help_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new ContentDialog {
-            XamlRoot = Root.XamlRoot, Title = Tr("BEMANI素材管理器")+" · 1.0.0 Beta2", CloseButtonText = Tr("完成"),
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr("BEMANI素材管理器")+" · 1.0.0 Beta2", CloseButtonText = Tr("完成"),
             Content = Tr(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = Tr("打开目录或文件，选择素材预览。\n空格播放 / 暂停，方向键逐帧，拖动进度条定位。\n导出支持 PNG、WebP、PNG 序列和原文件。\n\n替换后可预览、撤销；另存时选择新文件夹。\n\n支持 IFS、BIN/TXP2、IDX/GCZ。旧版素材需保留关联文件；部分效果可能不完整。" )}
         )};
         await dialog.ShowAsync();

@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         var status = new TextBlock { Text = Tr(format=="gif" ? "正在导出 GIF…" : "正在导出 MP4…"), TextWrapping = TextWrapping.Wrap };
         var ring = new ProgressRing { IsActive = true, Width = 24, Height = 24 };
         var content = new StackPanel { Spacing = 16 }; content.Children.Add(ring); content.Children.Add(status);
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = Tr(format=="gif" ? "导出 GIF" : "导出 MP4"), Content = Tr(content), CloseButtonText = Tr("取消" )};
+        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr(format=="gif" ? "导出 GIF" : "导出 MP4"), Content = Tr(content), CloseButtonText = Tr("取消" )};
         bool cancelled = false;
         var worker = new BackgroundCore(home,context); mediaJob = worker;
         dialog.Closed += (_, _) => { cancelled = true; worker.Dispose(); if (mediaJob == worker) mediaJob = null; };

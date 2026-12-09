@@ -63,10 +63,28 @@ public sealed partial class MainWindow
             if (Title != "BEMANI素材管理器") throw new Exception("Unexpected application title: " + Title);
             checks["default_startup_empty"] = true;
             checks["title"] = Title;
+            var appearance = Root.RequestedTheme;
+            foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light }) {
+                ApplyAppearance(theme);
+                await AwaitState(() => Root.ActualTheme == theme, theme + " appearance", seconds: 5);
+            }
+            ApplyAppearance(appearance);
+            checks["metro_light_and_dark"] = true;
+            if (LibraryPane.Visibility != Visibility.Visible) {
+                compactSidebar = Sidebar.Library;
+                LayoutWorkspace(Workspace.ActualWidth);
+            }
             FileSearch.Focus(FocusState.Programmatic);
             if (CanUsePlaybackShortcut()) throw new Exception("Library search intercepted by playback shortcuts");
+            if (InspectorPane.Visibility != Visibility.Visible) {
+                compactSidebar = Sidebar.Inspector;
+                LayoutWorkspace(Workspace.ActualWidth);
+            }
+            Root.UpdateLayout();
             AssetSearch.Focus(FocusState.Programmatic);
             if (CanUsePlaybackShortcut()) throw new Exception("Asset search intercepted by playback shortcuts");
+            compactSidebar = Sidebar.Library;
+            LayoutWorkspace(Workspace.ActualWidth);
             await Scan(dataRoot);
             await AwaitState(() => { FilesList.Focus(FocusState.Programmatic); return CanUsePlaybackShortcut(); }, "playback keyboard focus");
             checks["search_keyboard_editing_preserved"] = true;
@@ -99,9 +117,10 @@ public sealed partial class MainWindow
             await Render(3);
             if (frame != 3) throw new Exception("Frame seeking failed");
             checks["seek_frame"] = frame;
-            LayersFlyout.ShowAt(LayersButton);
-            await RefreshLayers();
+            ShowLayerInspector();
             await AwaitState(() => !layersBusy && layerReport is not null, "animation layer list");
+            if (PackagePane.Visibility != Visibility.Collapsed || LayersPane.Visibility != Visibility.Visible)
+                throw new Exception("The layer inspector did not replace the asset list");
             if (layerRows.Count < 2) throw new Exception("Animation layer list is empty");
             LayerSearch.Text = layerRows[1].Name;
             if (LayersList.ItemsSource is not List<AnimationLayer> matches || matches.Count == 0) throw new Exception("Layer search failed");
@@ -123,7 +142,7 @@ public sealed partial class MainWindow
             rootCheck.IsChecked = true;
             await AwaitState(() => !layersBusy && !rendering && layerRows.All(r => r.Visible), "layer checkbox restore");
             if (layerRows.Any(r => !r.Visible)) throw new Exception("Restore layers failed");
-            LayersFlyout.Hide();
+            InspectorTabs.SelectedItem = PackageTab;
             checks["animation_layer_controls"] = true;
             var animationCategory = ((List<ContentItem>)ContentsList.ItemsSource).First(c => c.IsHeader && c.Group == "动画");
             var beforeFold = animation;

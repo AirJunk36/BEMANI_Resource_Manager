@@ -104,7 +104,7 @@ public sealed partial class MainWindow
         if (animation is null || layerReport is null || layersBusy) return;
         int token = generation, animationID = animation.Id;
         layersBusy = true; LayersList.IsEnabled = false;
-        foreach (var control in LayerActions.Children.OfType<Panel>().SelectMany(p => p.Children).OfType<Control>()) control.IsEnabled = false;
+        foreach (var control in LayerActions.Children.OfType<Control>()) control.IsEnabled = false;
         try {
             var reply = await Request<AnimationLayersReply>("set_layer_visible", new() {
                 ["animation"] = animationID, ["layer"] = id, ["visible"] = shown, ["package_id"] = layerReport.Package_id });
@@ -117,11 +117,28 @@ public sealed partial class MainWindow
         } catch (Exception ex) { LayerStatus.Text = Tr(ex.Message); }
         finally {
             layersBusy = false; LayersList.IsEnabled = true;
-            foreach (var control in LayerActions.Children.OfType<Panel>().SelectMany(p => p.Children).OfType<Control>()) control.IsEnabled = true;
+            foreach (var control in LayerActions.Children.OfType<Control>()) control.IsEnabled = true;
         }
     }
 
-    private async void Layers_Opened(object sender, object e) => await RefreshLayers();
+    private async void Inspector_Changed(SelectorBar sender, SelectorBarSelectionChangedEventArgs e)
+    {
+        if (PackagePane is null || LayersPane is null) return;
+        bool showLayers = sender.SelectedItem == LayerTab;
+        PackagePane.Visibility = showLayers ? Visibility.Collapsed : Visibility.Visible;
+        LayersPane.Visibility = showLayers ? Visibility.Visible : Visibility.Collapsed;
+        if (showLayers && !pickingLayer) await RefreshLayers();
+    }
+
+    private void ShowLayerInspector()
+    {
+        if (Workspace.ActualWidth < WideWorkspace && InspectorPane.Visibility != Visibility.Visible) {
+            compactSidebar = Sidebar.Inspector;
+            LayoutWorkspace(Workspace.ActualWidth);
+        }
+        InspectorTabs.SelectedItem = LayerTab;
+    }
+
     private async void LayersRefresh_Click(object sender, RoutedEventArgs e) => await RefreshLayers();
     private void LayerSearch_Changed(object sender, TextChangedEventArgs e) => FilterLayers();
     private async void LayersAll_Click(object sender, RoutedEventArgs e) => await SetLayer("root", (sender as Button)?.Tag as string == "show");
@@ -173,8 +190,8 @@ public sealed partial class MainWindow
             if (token != generation || animation?.Id != id) return;
             selectedLayerID = reply.Selected; selectedLayerBounds = reply.Bounds;
             if (reply.Selected is string chosen) {
-                AcceptLayers(reply); RevealLayer(chosen); LayersFlyout.ShowAt(LayersButton);
-            } else { LayersList.SelectedItem = null; LayersFlyout.Hide(); }
+                AcceptLayers(reply); ShowLayerInspector(); RevealLayer(chosen);
+            } else LayersList.SelectedItem = null;
             UpdateLayerOutline();
         } catch (Exception ex) { if (token == generation) ShowError(ex); }
         finally { if (pickToken == token) pickToken = null; }

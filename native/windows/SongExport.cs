@@ -44,7 +44,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private readonly StackPanel settings = new() { Spacing = 10 };
     private readonly StackPanel videoSettings = new() { Spacing = 10, Visibility = Visibility.Collapsed };
     private readonly ComboBox mode = new() { ItemsSource = new[] { "音频", "视频" }, SelectedIndex = 0, Width = 150, HorizontalAlignment = HorizontalAlignment.Right };
-    private readonly StackPanel commands = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly WrapPanel commands = new() { Spacing = 6 };
     private readonly ComboBox songs = new() { Header = Tr("对应乐曲"), DisplayMemberPath = "Name", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly ComboBox banks = new() { Header = Tr("音频包"), DisplayMemberPath = "DisplayName", MinWidth = 240, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox charts = new() { Header = Tr("谱面"), DisplayMemberPath = "DisplayName", MinWidth = 150 };
@@ -111,7 +111,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         this.home = home; this.context = context; this.renderMode = renderMode; this.initializePicker = initializePicker; this.workerChanged = workerChanged;
         Loaded+=(_,_)=>I18n.Apply(this);
         this.audioBackend = audioBackend; this.originalAsset = originalAsset?.Kind == "音频" ? originalAsset : null;
-        songPath = context.Context_path; RowSpacing = 12; MinWidth = previewOnly ? 0 : 620;
+        songPath = context.Context_path; RowSpacing = previewOnly ? 8 : 12; MinWidth = previewOnly ? 0 : 620;
         RowDefinitions.Add(new() { Height = previewOnly ? new GridLength(3,GridUnitType.Star) : GridLength.Auto });
         RowDefinitions.Add(new() { Height = new GridLength(2,GridUnitType.Star), MaxHeight = previewOnly ? 230 : 315 });
         RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -400,7 +400,7 @@ public sealed partial class MainWindow
             using var pane = new SongStudioPane(home,context,RenderMode,InitializePicker,worker => mediaJob = worker,backend,asset);
             void ResizePane(XamlRoot root,XamlRootChangedEventArgs? args=null) => pane.Height=Math.Clamp(root.Size.Height-210,180,560);
             ResizePane(Root.XamlRoot);Root.XamlRoot.Changed+=ResizePane;
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = Tr("音频/视频导出"), Content = Tr(pane), CloseButtonText = Tr("关闭" )};
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr("音频/视频导出"), Content = Tr(pane), CloseButtonText = Tr("关闭" )};
             dialog.Resources["ContentDialogMaxWidth"] = 760.0;
             pane.StateChanged += () => { dialog.CloseButtonText = Tr(pane.IsBusy ? "取消处理" : "关闭"); };
             dialog.CloseButtonClick += (_, args) => { if (pane.IsBusy) { args.Cancel = true; pane.Cancel(); } };

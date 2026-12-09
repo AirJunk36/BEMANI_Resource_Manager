@@ -303,6 +303,8 @@ public sealed partial class MainWindow
             (method,args)=>{if(method=="pick_layer"&&args is not null){args["frame"]=frame;args["renderer"]=RenderMode;}return Request<JsonElement>(method,args);},async()=>{package=await Request<PackageInfo>("info");if(animation is {} a)animation=package.Animations.FirstOrDefault(v=>v.Id==a.Id);await Render(frame);},
             p=>WinRT.Interop.InitializeWithWindow.Initialize(p,WinRT.Interop.WindowNative.GetWindowHandle(window)),TogglePlay,
             id=>{var item=contents.FirstOrDefault(c=>c.Type=="animation"&&c.Index==id);if(item is not null)ContentsList.SelectedItem=item;},value=>{Pause();_=Render(value);});
+        pane.RequestedTheme=Root.RequestedTheme;
+        ApplyCaptionTheme(window.AppWindow,pane.RequestedTheme);
         liveEditor=pane;window.Content=Tr(pane);pane.Sync(PreviewImage.Source,frame,animation?.Length??1);Root.IsHitTestVisible=false;
         window.Closed+=async(_,_)=>{await pane.Flush();pane.Close();liveEditor=null;liveEditorWindow=null;mediaDialogOpen=false;if(!shuttingDown){Root.IsHitTestVisible=true;Pause();}};
         window.Activate();await pane.Load();

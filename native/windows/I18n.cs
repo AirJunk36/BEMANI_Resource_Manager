@@ -104,6 +104,7 @@ public static class I18n
         if(root is Slider sl&&sl.Header is string sh)sl.Header=Display(root,"Header",sh);
         if(root is Expander ex&&ex.Header is string eh)ex.Header=Display(root,"Header",eh);
         if(root is TabViewItem tab&&tab.Header is string title)tab.Header=Display(root,"Header",title);
+        if(root is SelectorBar tabs)foreach(var item in tabs.Items)item.Text=Display(item,"Text",item.Text);
         if(root is Button button&&button.Flyout is { } flyout)ApplyFlyout(flyout);
         if(root is DropDownButton drop&&drop.Flyout is { } menu)ApplyFlyout(menu);
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)Apply(VisualTreeHelper.GetChild(root,i));
