@@ -6,14 +6,27 @@ struct SongBank: Decodable, Identifiable { let id: String; let name: String }
 struct SongChart: Decodable, Identifiable { let id: Int; let name: String; let bank: String? }
 struct SongInfo: Decodable { let banks: [SongBank]; let bank: String; let charts: [SongChart]; let needs_chart: Bool }
 
+struct SongStudioHost<Content: View>: View {
+    @StateObject private var studio: SongStudio
+    private let content: (SongStudio) -> Content
+
+    init(model: ViewerModel, @ViewBuilder content: @escaping (SongStudio) -> Content) {
+        _studio = StateObject(wrappedValue: SongStudio(model:model))
+        self.content = content
+    }
+
+    var body: some View { content(studio) }
+}
+
 struct SongExportView: View {
     @ObservedObject private var appLanguage = AppLanguage.shared
-    @ObservedObject var model: ViewerModel
-    @StateObject private var studio: SongStudio
+    @ObservedObject private var model: ViewerModel
+    @ObservedObject private var studio: SongStudio
     private let previewOnly: Bool
-    init(model: ViewerModel, previewOnly: Bool = false) {
+    init(studio: SongStudio, previewOnly: Bool = false) {
         self.previewOnly = previewOnly
-        self.model = model; _studio = StateObject(wrappedValue:SongStudio(model:model))
+        self.model = studio.model
+        self.studio = studio
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -44,7 +57,6 @@ struct SongExportView: View {
                                 Button(tr("选择谱面…")) { studio.choose("chart") }
                             }
                             if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
-                            if studio.canPreview { keysoundLookup }
                         }
                         HStack {
                             Button(tr("全部")) {
@@ -91,7 +103,7 @@ struct SongExportView: View {
                     }
                     }
                 }
-            }.frame(height:previewOnly ? (studio.layerStates.isEmpty ? 145 : 195) : nil)
+            }.frame(height:previewOnly ? (studio.layerStates.isEmpty ? 120 : 175) : nil)
                 .frame(maxHeight:previewOnly ? nil : studio.videoMode ? 330 : 130).disabled(studio.busy)
             Text(tr(studio.status)).font(.caption).lineLimit(2).textSelection(.enabled)
             HStack {
@@ -129,20 +141,6 @@ struct SongExportView: View {
                 guard previewOnly, model.loop, let item = event.object as? AVPlayerItem, item === studio.player.currentItem else { return }
                 studio.player.seek(to:.zero); studio.player.play()
             }
-    }
-    private var keysoundLookup: some View {
-        HStack {
-            TextField(tr("Note 序号"),text:$studio.noteNumber)
-                .textFieldStyle(.roundedBorder).frame(width:108).onSubmit(studio.findKeysound)
-            Button(tr("查找键音"),action:studio.findKeysound)
-                .disabled(studio.keysoundBusy || !(Int(studio.noteNumber.trimmingCharacters(in:.whitespacesAndNewlines)).map { $0 > 0 } ?? false))
-            if studio.keysoundBusy { ProgressView().controlSize(.small) }
-            if let key = studio.keysound {
-                Button(tr("试听键音"),action:studio.playKeysound)
-                Text("#\(key.sample) · \(key.seconds, specifier:"%.3f") s · \(key.name)")
-                    .font(.caption.monospacedDigit()).lineLimit(1).help(key.name)
-            }
-        }
     }
     private var layerStateSettings: some View {
         HStack {
@@ -198,6 +196,43 @@ struct SongExportView: View {
             }
             layerStateSettings
         }
+    }
+}
+
+struct SongKeysoundListButton: View {
+    @ObservedObject var studio: SongStudio
+    @State private var showingList = false
+    @FocusState private var noteFocused: Bool
+
+    var body: some View {
+        Button(tr("素材列表")) { showingList.toggle() }
+            .disabled(studio.busy || studio.chart < 0)
+            .accessibilityIdentifier("song.keysounds")
+            .popover(isPresented:$showingList) {
+                VStack(alignment:.leading,spacing:10) {
+                    HStack {
+                        TextField(tr("Note 序号"),text:$studio.noteNumber)
+                            .textFieldStyle(.roundedBorder).focused($noteFocused)
+                            .onSubmit(studio.findKeysound)
+                        Button(tr("查找键音"),action:studio.findKeysound)
+                            .disabled(studio.busy || studio.keysoundBusy ||
+                                      (Int(studio.noteNumber.trimmingCharacters(in:.whitespacesAndNewlines)) ?? 0) <= 0)
+                        if studio.keysoundBusy { ProgressView().controlSize(.small) }
+                    }
+                    if let key = studio.keysound {
+                        HStack {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text(key.name).lineLimit(2).textSelection(.enabled)
+                                Text("#\(key.sample) · \(key.seconds, specifier:"%.3f") s")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(tr("试听键音"),action:studio.playKeysound)
+                        }
+                    }
+                }.padding(12).frame(width:330)
+                    .onAppear { noteFocused = true }
+            }
     }
 }
 

@@ -93,7 +93,7 @@ struct ViewerWindow: View {
         }
     }
 
-    private var previewTools: some View {
+    private func previewTools(_ song: SongStudio?) -> some View {
         HStack {
             Picker(tr("背景"), selection: $model.background) { Text(tr("棋盘")).tag("棋盘"); Text(tr("黑色")).tag("黑色"); Text(tr("白色")).tag("白色") }.labelsHidden().frame(width: appLanguage.english ? 120 : 72)
             Picker(tr("屏幕比例"), selection: $model.scaleMode) {
@@ -121,16 +121,30 @@ struct ViewerWindow: View {
             } else {
                 Button(tr("动画信息")) { model.inspectAnimation() }.disabled(model.animation == nil || model.working)
             }
-            Button(tr("素材列表")) { model.showLayers = true }.disabled(model.animation == nil || model.working)
-                .help(tr("点击预览选中素材"))
-                .popover(isPresented: $model.showLayers) {
-                    if let animation = model.animation {
-                        AnimationLayersPanel(animationID: animation.id, selectedID: model.selectedLayerID, load: { try await model.animationLayers(animation.id) },
-                            update: { id, shown, packageID in try await model.setLayer(id, visible: shown, animationID: animation.id, packageID: packageID) })
-                            .equatable()
+            if let song {
+                SongKeysoundListButton(studio:song)
+            } else {
+                Button(tr("素材列表")) { model.showLayers = true }.disabled(model.animation == nil || model.working)
+                    .help(tr("点击预览选中素材"))
+                    .popover(isPresented: $model.showLayers) {
+                        if let animation = model.animation {
+                            AnimationLayersPanel(animationID: animation.id, selectedID: model.selectedLayerID, load: { try await model.animationLayers(animation.id) },
+                                update: { id, shown, packageID in try await model.setLayer(id, visible: shown, animationID: animation.id, packageID: packageID) })
+                                .equatable()
+                        }
                     }
-                }
+            }
         }.fixedSize()
+    }
+
+    private func previewHeader(_ song: SongStudio? = nil) -> some View {
+        ViewThatFits(in:.horizontal) {
+            HStack { previewHeading; Spacer(minLength:12); previewTools(song) }
+            VStack(alignment:.leading,spacing:8) {
+                previewHeading
+                HStack { Spacer(); previewTools(song) }
+            }
+        }.padding(14).fixedSize(horizontal:false,vertical:true).layoutPriority(1)
     }
 
     var body: some View {
@@ -184,16 +198,15 @@ struct ViewerWindow: View {
         } detail: {
             GeometryReader { detail in
             VStack(spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack { previewHeading; Spacer(minLength: 12); previewTools }
-                    VStack(alignment: .leading, spacing: 8) {
-                        previewHeading
-                        HStack { Spacer(); previewTools }
-                    }
-                }.padding(14).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                 if model.isSongPreview {
-                    SongExportView(model:model,previewOnly:true).id(model.package?.path ?? "")
-                } else { PreviewSurface(model: model, preview: model.preview) }
+                    SongStudioHost(model:model) { song in
+                        previewHeader(song)
+                        SongExportView(studio:song,previewOnly:true)
+                    }.id(model.package?.path ?? "")
+                } else {
+                    previewHeader()
+                    PreviewSurface(model: model, preview: model.preview)
+                }
                 if !model.warnings.isEmpty {
                     HStack(alignment: .top) {
                         Image(systemName: "info.circle").foregroundStyle(.orange)
@@ -257,7 +270,9 @@ struct ViewerWindow: View {
         .onChange(of: model.previewResolution) { model.changeRenderSettings() }
         .onChange(of: model.renderMode) { model.changeRenderSettings() }
         .onDrop(of: [UTType.fileURL], isTargeted: nil, perform: model.handleDrop)
-        .sheet(isPresented: $model.showSongExport) { SongExportView(model: model) }
+        .sheet(isPresented: $model.showSongExport) {
+            SongStudioHost(model:model) { SongExportView(studio:$0) }
+        }
         .sheet(isPresented: $model.showLiveEditor) { Live2DEditor(model: model) }
         .sheet(isPresented: $model.showVideoExport) {
             if let job = model.videoJob { VideoExportProgress(job:job,visible:$model.showVideoExport) }
