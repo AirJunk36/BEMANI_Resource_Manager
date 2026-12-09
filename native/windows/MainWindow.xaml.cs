@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
     private const double WideWorkspace = 880;
     private static readonly string AppearancePreference = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BEMANIResourceManager", "appearance.txt");
+    private AccentPalette Accents => ((App)Application.Current).Accent;
     private string previewKind = "empty";
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     private double Speed => SpeedChoice.SelectedIndex switch { 1 => .5, 2 => 1, 3 => 1.5, 4 => 2, _ => .25 };
@@ -65,7 +66,13 @@ public sealed partial class MainWindow : Window
         var appearance = ReadAppearance();
         ApplyAppearance(appearance);
         ThemeChoice.SelectedIndex = (int)appearance;
-        Root.ActualThemeChanged += (_, _) => DrawChecker(new(Checker.ActualWidth, Checker.ActualHeight));
+        AccentChoice.ItemsSource = AccentPalette.Options;
+        AccentChoice.SelectedItem = Accents.Selected;
+        RefreshAccentSettings();
+        Root.ActualThemeChanged += (_, _) => {
+            Accents.UseTheme(Root.ActualTheme);
+            DrawChecker(new(Checker.ActualWidth, Checker.ActualHeight));
+        };
         InspectorTabs.SelectedItem = PackageTab;
         Title=Tr("BEMANI素材管理器");
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Application.ico"));
@@ -111,7 +118,7 @@ public sealed partial class MainWindow : Window
         };
         LanguageChoice.SelectedIndex=I18n.English?1:0;
         ready = true;
-        Root.Loaded+=(_,_)=>{ I18n.Apply(Root); RefreshPreviewLabel(); };
+        Root.Loaded+=(_,_)=>{ I18n.Apply(Root); I18n.Apply(SettingsPanel); RefreshPreviewLabel(); };
     }
 
     private static ElementTheme ReadAppearance()
@@ -127,6 +134,8 @@ public sealed partial class MainWindow : Window
     private void ApplyAppearance(ElementTheme theme)
     {
         Root.RequestedTheme = theme;
+        SettingsPanel.RequestedTheme = theme;
+        Accents.UseTheme(Root.ActualTheme);
         ApplyCaptionTheme(AppWindow, theme);
         if (liveEditorWindow is { Content: FrameworkElement editor } window) {
             editor.RequestedTheme = theme;
@@ -154,16 +163,48 @@ public sealed partial class MainWindow : Window
         catch (UnauthorizedAccessException) { }
     }
 
+    private async void OpenColors_Click(object sender, RoutedEventArgs e)
+    {
+        try {
+            if (await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:colors"))) {
+                SettingsButton.Flyout.Hide();
+                return;
+            }
+            Status.Text = Tr("无法打开 Windows 颜色设置");
+        } catch (Exception ex) { ShowError(ex); }
+    }
+
+    private void Accent_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || localizing || AccentChoice.SelectedItem is not AccentOption option) return;
+        Accents.Select(option);
+        RefreshAccentSettings();
+    }
+
+    private void RefreshAccentSettings()
+    {
+        SystemColorSettings.Visibility = Accents.Selected == AccentPalette.System ? Visibility.Visible : Visibility.Collapsed;
+        bool custom = Accents.Selected == AccentPalette.Custom;
+        CustomAccentEditor.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        if (custom) CustomAccentPicker.Color = Accents.CustomColor;
+    }
+
+    private void ApplyCustomAccent_Click(object sender, RoutedEventArgs e)
+    {
+        Accents.Select(AccentPalette.Custom, CustomAccentPicker.Color);
+    }
+
     private void Language_Changed(object sender,SelectionChangedEventArgs e) {
         if(!ready)return;
         I18n.SetLanguage(LanguageChoice.SelectedIndex==1?"en":"zh-Hans");
         ApplyLanguage();
     }
     private void ApplyLanguage() {
-        Title=Tr("BEMANI素材管理器");I18n.RefreshChoices(Root);I18n.Apply(Root);
+        Title=Tr("BEMANI素材管理器");I18n.RefreshChoices(Root);I18n.RefreshChoices(SettingsPanel);I18n.Apply(Root);I18n.Apply(SettingsPanel);
         RefreshPreviewLabel();songPreviewPane?.RefreshLanguage();
         localizing=true;
         try {
+            AccentChoice.ItemsSource=null;AccentChoice.ItemsSource=AccentPalette.Options;AccentChoice.SelectedItem=Accents.Selected;
             var shown=FilesList.ItemsSource;var selected=FilesList.SelectedItem;var content=ContentsList.SelectedItem;
             FilesList.ItemsSource=null;FilesList.ItemsSource=shown;FilesList.SelectedItem=selected;
             ContentsList.ItemsSource=null;FilterContents();ContentsList.SelectedItem=content;

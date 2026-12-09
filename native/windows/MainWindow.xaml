@@ -22,7 +22,7 @@
     <Button Click="File_Click" AutomationProperties.Name="打开文件">
      <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="OpenFile"/><TextBlock Text="打开文件"/></StackPanel>
     </Button>
-      <DropDownButton x:Name="ExportMenu" Content="导出" Background="{ThemeResource AccentFillColorDefaultBrush}" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"><DropDownButton.Flyout><MenuFlyout>
+      <DropDownButton x:Name="ExportMenu" Content="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}"><DropDownButton.Flyout><MenuFlyout>
        <MenuFlyoutItem Text="当前帧 PNG" Tag="frame" Click="Export_Click"/>
        <MenuFlyoutItem Text="动画 WebP" Tag="webp" Click="Export_Click"/>
        <MenuFlyoutItem x:Name="MP4ExportMenuItem" Text="动画 / 视频 MP4…" Click="ExportMP4_Click" IsEnabled="False"/>
@@ -50,12 +50,40 @@
       </MenuFlyout>
      </DropDownButton.Flyout>
     </DropDownButton>
-    <ComboBox x:Name="ThemeChoice" AutomationProperties.Name="外观" SelectionChanged="Theme_Changed">
-     <x:String>跟随系统</x:String><x:String>浅色</x:String><x:String>深色</x:String>
-    </ComboBox>
-    <ComboBox x:Name="LanguageChoice" AutomationProperties.Name="Language / 语言" SelectionChanged="Language_Changed">
-     <ComboBoxItem Content="简体中文" Tag="zh-Hans"/><ComboBoxItem Content="English" Tag="en"/>
-    </ComboBox>
+    <Button x:Name="SettingsButton" Content="设置">
+     <Button.Flyout>
+      <Flyout Placement="BottomEdgeAlignedRight">
+       <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto">
+       <StackPanel x:Name="SettingsPanel" MinWidth="198" Spacing="12">
+        <ComboBox x:Name="ThemeChoice" Header="外观" HorizontalAlignment="Stretch" SelectionChanged="Theme_Changed">
+         <x:String>跟随系统</x:String><x:String>浅色</x:String><x:String>深色</x:String>
+        </ComboBox>
+        <ComboBox x:Name="LanguageChoice" Header="语言" HorizontalAlignment="Stretch" SelectionChanged="Language_Changed">
+         <ComboBoxItem Content="简体中文" Tag="zh-Hans"/><ComboBoxItem Content="English" Tag="en"/>
+        </ComboBox>
+        <StackPanel Spacing="6">
+         <ComboBox x:Name="AccentChoice" Header="强调色" HorizontalAlignment="Stretch" SelectionChanged="Accent_Changed">
+          <ComboBox.ItemTemplate>
+           <DataTemplate x:DataType="local:AccentOption">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+             <Rectangle Width="14" Height="14" Fill="{x:Bind Swatch}"/>
+             <TextBlock Text="{x:Bind DisplayName}"/>
+            </StackPanel>
+           </DataTemplate>
+          </ComboBox.ItemTemplate>
+         </ComboBox>
+         <Button x:Name="SystemColorSettings" Content="Windows 颜色设置…" Click="OpenColors_Click"/>
+         <StackPanel x:Name="CustomAccentEditor" Spacing="6" Visibility="Collapsed">
+          <ColorPicker x:Name="CustomAccentPicker" IsAlphaEnabled="False" IsColorChannelTextInputVisible="False" IsHexInputVisible="True"/>
+          <Button Content="应用" Style="{StaticResource AccentButtonStyle}" Background="{ThemeResource MetroAccentBrush}"
+                  Foreground="{ThemeResource MetroOnAccentBrush}" Click="ApplyCustomAccent_Click"/>
+         </StackPanel>
+        </StackPanel>
+       </StackPanel>
+       </ScrollViewer>
+      </Flyout>
+     </Button.Flyout>
+    </Button>
     <Button Content="帮助" Click="Help_Click"/>
    </local:WrapPanel>
   </Border>
@@ -92,7 +120,7 @@
    <Grid Grid.Column="1" RowSpacing="8" Padding="14,10,14,8">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid RowSpacing="6">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel Spacing="2">
       <TextBlock x:Name="PreviewSource" Tag="data" Visibility="Collapsed" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
       <TextBlock x:Name="PreviewTitle" Tag="data" Text="选择素材" FontSize="20" TextTrimming="CharacterEllipsis"/>
@@ -103,11 +131,11 @@
       <ComboBox x:Name="ScaleChoice" MinWidth="66" SelectedIndex="3" SelectionChanged="Scale_Changed" AutomationProperties.Name="屏幕比例" ToolTipService.ToolTip="1:1 原尺寸；适应保留比例；拉伸填满"><x:String>1:1</x:String><x:String>16:9</x:String><x:String>4:3</x:String><x:String>适应</x:String><x:String>拉伸</x:String></ComboBox>
       <Button x:Name="AnimationInfoButton" Content="动画信息" Click="AnimationInfo_Click"/>
       <Button x:Name="LiveEditorButton" Content="编辑 Live2D" Click="LiveEditor_Click" Visibility="Collapsed"/>
-      <local:WrapPanel x:Name="PreviewSettings" Visibility="Collapsed" Spacing="4" Margin="0,2,0,0">
-       <ComboBox x:Name="ResolutionChoice" MinWidth="100" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="预览分辨率"><x:String>720p</x:String><x:String>1080p</x:String><x:String>720p（竖屏）</x:String><x:String>1080p（竖屏）</x:String><x:String>480p</x:String></ComboBox>
-       <ComboBox x:Name="FpsChoice" MinWidth="74" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="0" SelectionChanged="Fps_Changed" AutomationProperties.Name="动画帧率"><x:String>60 FPS</x:String><x:String>120 FPS</x:String></ComboBox>
-       <ComboBox x:Name="RendererChoice" MinWidth="56" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="渲染方式"><x:String>CPU</x:String><x:String>GPU</x:String></ComboBox>
-      </local:WrapPanel>
+     </local:WrapPanel>
+     <local:WrapPanel x:Name="PreviewSettings" Grid.Row="2" Visibility="Collapsed" Spacing="4">
+      <ComboBox x:Name="ResolutionChoice" MinWidth="100" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="预览分辨率"><x:String>720p</x:String><x:String>1080p</x:String><x:String>720p（竖屏）</x:String><x:String>1080p（竖屏）</x:String><x:String>480p</x:String></ComboBox>
+      <ComboBox x:Name="FpsChoice" MinWidth="74" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="0" SelectionChanged="Fps_Changed" AutomationProperties.Name="动画帧率"><x:String>60 FPS</x:String><x:String>120 FPS</x:String></ComboBox>
+      <ComboBox x:Name="RendererChoice" MinWidth="65" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="渲染方式"><x:String>CPU</x:String><x:String>GPU</x:String></ComboBox>
      </local:WrapPanel>
     </Grid>
     <Grid x:Name="PreviewGrid" Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="Preview_SizeChanged">
@@ -116,7 +144,7 @@
      <ScrollViewer x:Name="ImageScroll" ZoomMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Visibility="Collapsed">
       <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
        <Image x:Name="PreviewImage" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" Tapped="PreviewImage_Tapped"/>
-       <Canvas IsHitTestVisible="False"><Rectangle x:Name="SelectionOutline" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="1.5" Visibility="Collapsed"/></Canvas>
+       <Canvas IsHitTestVisible="False"><Rectangle x:Name="SelectionOutline" Stroke="{ThemeResource MetroAccentBrush}" StrokeThickness="1.5" Visibility="Collapsed"/></Canvas>
       </Grid>
      </ScrollViewer>
      <MediaPlayerElement x:Name="Video" AreTransportControlsEnabled="False" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Fill"/>
@@ -126,7 +154,8 @@
       <TextBlock x:Name="EmptyTitle" Text="打开目录或文件" FontSize="20" HorizontalAlignment="Center"/>
       <TextBlock Text="动画 · 图像 · 音频 · BGA" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
      </StackPanel>
-     <ContentControl x:Name="SongPreviewHost" Visibility="Collapsed" Padding="12" VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch"/>
+     <ContentControl x:Name="SongPreviewHost" Visibility="Collapsed" Padding="12" VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                     Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"/>
      <ProgressRing x:Name="BusyRing" IsActive="False" Width="56" Height="56" HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Grid>
     <Border x:Name="Notice" Grid.Row="2" Padding="10" Background="{ThemeResource InfoBarWarningSeverityBackgroundBrush}" Visibility="Collapsed">
@@ -138,7 +167,8 @@
       <TextBlock x:Name="TimeLabel" Grid.Column="1" Text="0 / 0" VerticalAlignment="Center" FontSize="12"/>
      </Grid>
      <local:WrapPanel Grid.Row="1" Spacing="6">
-     <Button x:Name="PlayButton" Style="{StaticResource AccentButtonStyle}" Click="Play_Click" AutomationProperties.Name="播放"><SymbolIcon x:Name="PlayIcon" Symbol="Play"/></Button>
+     <Button x:Name="PlayButton" Style="{StaticResource AccentButtonStyle}" Background="{ThemeResource MetroAccentBrush}"
+             Foreground="{ThemeResource MetroOnAccentBrush}" Click="Play_Click" AutomationProperties.Name="播放"><SymbolIcon x:Name="PlayIcon" Symbol="Play"/></Button>
      <Button Content="‹" Click="Previous_Click"/><Button Content="›" Click="Next_Click"/>
      <CheckBox x:Name="LoopChoice" Content="循环" IsChecked="True"/>
      <ComboBox x:Name="SpeedChoice" Width="80" SelectionChanged="Speed_Changed"><x:String>0.25×</x:String><x:String>0.5×</x:String><x:String>1×</x:String><x:String>1.5×</x:String><x:String>2×</x:String></ComboBox>

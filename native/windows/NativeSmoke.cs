@@ -63,11 +63,31 @@ public sealed partial class MainWindow
             if (Title != "BEMANI素材管理器") throw new Exception("Unexpected application title: " + Title);
             checks["default_startup_empty"] = true;
             checks["title"] = Title;
+            if (!SettingsPanel.Children.Contains(ThemeChoice) || !SettingsPanel.Children.Contains(LanguageChoice))
+                throw new Exception("Theme and language are not in the same settings pane");
             var appearance = Root.RequestedTheme;
             foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light }) {
                 ApplyAppearance(theme);
                 await AwaitState(() => Root.ActualTheme == theme, theme + " appearance", seconds: 5);
             }
+            var savedAccent = Accents.Selected;
+            var savedCustom = Accents.CustomColor;
+            var preset = AccentPalette.Options.Single(option => option.Id == "cobalt");
+            var presetColor = AccentPalette.Parse(preset.Hex, default);
+            var customColor = AccentPalette.Parse("#B00062", default);
+            try {
+                Accents.Select(preset, persist: false);
+                await AwaitState(() => ExportMenu.Background is Microsoft.UI.Xaml.Media.SolidColorBrush brush && brush.Color.Equals(presetColor),
+                    "Metro preset accent", seconds: 5);
+                Accents.Select(AccentPalette.Custom, customColor, persist: false);
+                await AwaitState(() => ExportMenu.Background is Microsoft.UI.Xaml.Media.SolidColorBrush brush && brush.Color.Equals(customColor),
+                    "custom accent", seconds: 5);
+                Accents.Select(AccentPalette.System, persist: false);
+                var systemColor = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.AccentDark1);
+                await AwaitState(() => ExportMenu.Background is Microsoft.UI.Xaml.Media.SolidColorBrush brush && brush.Color.Equals(systemColor),
+                    "system accent", seconds: 5);
+            } finally { Accents.Select(savedAccent, savedCustom, persist: false); }
+            checks["metro_system_preset_custom_accents"] = true;
             ApplyAppearance(appearance);
             checks["metro_light_and_dark"] = true;
             if (LibraryPane.Visibility != Visibility.Visible) {
@@ -383,6 +403,9 @@ public sealed partial class MainWindow
             ready=false;LanguageChoice.SelectedIndex=1;ready=true;
             I18n.SetLanguage("en",false);ApplyLanguage();
             if(Title!="BEMANI Resource Manager"||FileSearch.PlaceholderText!="Search files, paths, songs or composers"||I18n.Tr("副本 · 3 次修改")!="Copy · 3 changes")throw new Exception("English interface translation failed");
+            if(!Equals(SettingsButton.Content,"Settings") || !Equals(ThemeChoice.Header,"Appearance") || !Equals(LanguageChoice.Header,"Language")
+                || !Equals(AccentChoice.Header,"Accent color") || preset.DisplayName!="Cobalt")
+                throw new Exception("The settings pane was not localized");
             if(I18n.Tr("原音轨")!="Original track"||I18n.Tr("正常")!="Normal")throw new Exception("English media/editor translation failed");
             if(I18n.Tr("2DX 第 17 个音频头无效")!="Invalid audio header for 2DX track 17" || I18n.Tr("播放失败：2DX 加密头被截断")!="Playback failed: Truncated encrypted 2DX header" || I18n.Tr("媒体转换失败：ffmpeg detail\n2DX 音频范围无效")!="Media conversion failed: ffmpeg detail\nInvalid 2DX audio range")throw new Exception("English parser error translation failed");
             if(I18n.Tr("全部")!="All" || I18n.Tr("导出 GIF…")!="Export GIF…")throw new Exception("GIF or All control localization failed");
@@ -393,9 +416,9 @@ public sealed partial class MainWindow
             if(AppHeading.ActualHeight>48||PreviewGrid.ActualHeight<60)throw new Exception("English heading compressed the preview");
             checks["english_preview_height"]=PreviewGrid.ActualHeight;
             foreach(var panel in new[]{PreviewTools,PreviewSettings})foreach(var child in panel.Children.OfType<FrameworkElement>()) {
-                if(child.Visibility!=Visibility.Visible)continue;
+                if(panel.Visibility!=Visibility.Visible||child.Visibility!=Visibility.Visible)continue;
                 var bounds=child.TransformToVisual(panel).TransformBounds(new Windows.Foundation.Rect(0,0,child.ActualWidth,child.ActualHeight));
-                if(bounds.Right>panel.ActualWidth+1||bounds.Bottom>panel.ActualHeight+1)throw new Exception("English preview toolbar clipped: "+child.Name);
+                if(bounds.Right>panel.ActualWidth+1||bounds.Bottom>panel.ActualHeight+1)throw new Exception($"English preview toolbar clipped: {child.Name} ({bounds.Right:F1}, {bounds.Bottom:F1}) in {panel.ActualWidth:F1} × {panel.ActualHeight:F1}");
             }
             checks["english_toolbar_fits"]=true;
             string englishScreenshot=Path.Combine(testRoot,"interface-en.png");File.WriteAllBytes(englishScreenshot,Array.Empty<byte>());await CapturePreview(englishScreenshot);

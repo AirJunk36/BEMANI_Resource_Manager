@@ -61,7 +61,6 @@ internal sealed class LiveEditorPane : Grid
     {
         this.source=source;this.request=request;this.refresh=refresh;this.picker=picker;this.play=play;this.selectMotion=selectMotion;
         Loaded+=(_,_)=>I18n.Apply(this);
-        Background=(Brush)Application.Current.Resources["ApplicationPageBackgroundThemeBrush"];
         RowDefinitions.Add(new(){Height=GridLength.Auto});RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});RowDefinitions.Add(new(){Height=GridLength.Auto});
         var header=new StackPanel { Orientation=Orientation.Horizontal,Spacing=8,Margin=new Thickness(16) };
         header.Children.Add(new TextBlock {Text=Tr("Live2D 编辑"),FontSize=22,VerticalAlignment=VerticalAlignment.Center});header.Children.Add(mode);header.Children.Add(undo);header.Children.Add(redo);
@@ -303,9 +302,12 @@ public sealed partial class MainWindow
             (method,args)=>{if(method=="pick_layer"&&args is not null){args["frame"]=frame;args["renderer"]=RenderMode;}return Request<JsonElement>(method,args);},async()=>{package=await Request<PackageInfo>("info");if(animation is {} a)animation=package.Animations.FirstOrDefault(v=>v.Id==a.Id);await Render(frame);},
             p=>WinRT.Interop.InitializeWithWindow.Initialize(p,WinRT.Interop.WindowNative.GetWindowHandle(window)),TogglePlay,
             id=>{var item=contents.FirstOrDefault(c=>c.Type=="animation"&&c.Index==id);if(item is not null)ContentsList.SelectedItem=item;},value=>{Pause();_=Render(value);});
-        pane.RequestedTheme=Root.RequestedTheme;
-        ApplyCaptionTheme(window.AppWindow,pane.RequestedTheme);
-        liveEditor=pane;window.Content=Tr(pane);pane.Sync(PreviewImage.Source,frame,animation?.Length??1);Root.IsHitTestVisible=false;
+        var content = (Grid)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+            "<Grid xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Background='{ThemeResource ApplicationPageBackgroundThemeBrush}'/>");
+        content.RequestedTheme = Root.RequestedTheme;
+        content.Children.Add(Tr(pane));
+        ApplyCaptionTheme(window.AppWindow, content.RequestedTheme);
+        liveEditor=pane;window.Content=content;pane.Sync(PreviewImage.Source,frame,animation?.Length??1);Root.IsHitTestVisible=false;
         window.Closed+=async(_,_)=>{await pane.Flush();pane.Close();liveEditor=null;liveEditorWindow=null;mediaDialogOpen=false;if(!shuttingDown){Root.IsHitTestVisible=true;Pause();}};
         window.Activate();await pane.Load();
     }
