@@ -8,6 +8,7 @@ from unittest.mock import patch
 from iidxviewer.resources import scan
 from iidxviewer.sdvx_chart import Chart
 from iidxviewer.service import ResourceService
+from tests.test_replacements import two_tracks
 from tests.test_song import pcm
 
 
@@ -92,6 +93,67 @@ class SDVXTests(unittest.TestCase):
             try:
                 self.assertFalse(svc.open(path)['song_preview'])
                 self.assertEqual(svc.asset(0)['text'],VOX)
+            finally:
+                svc.close()
+
+    def test_audio_bank_uses_a_complete_track_and_applies_the_vox(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            game=root/'game'
+            game.mkdir()
+            path=game/'song.2dx'
+            raw=two_tracks(pcm(2500,4410),pcm(8000,88200))
+            path.write_bytes(raw)
+            chart=game/'song_3e.vox'
+            chart.write_text(VOX)
+            with patch('iidxviewer.preview_cache.ROOT',root/'cache'):
+                svc=ResourceService(root)
+                try:
+                    for source in (path,chart):
+                        self.assertTrue(svc.open(source)['sdvx_song'])
+                        reply=svc.dispatch(dict(method='prepare_song',chart=3))
+                        self.assertEqual(reply['effects'],1)
+                        self.assertEqual(reply['seconds'],2)
+                        dry=svc.dispatch(dict(method='prepare_song',chart=3,sdvx_fx=False))
+                        self.assertNotEqual(Path(reply['path']).read_bytes(),Path(dry['path']).read_bytes())
+                    target=root/'export.wav'
+                    svc.dispatch(dict(method='export_song',chart=3,target=str(target)))
+                    self.assertEqual(target.read_bytes(),Path(reply['path']).read_bytes())
+                    self.assertEqual(path.read_bytes(),raw)
+                finally:
+                    svc.close()
+
+    def test_sdvx_search_indexes_audio_vox_and_cover_with_overlay_credits(self):
+        def catalog(path, slug, title, artist, reading):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(f'''<?xml version="1.0" encoding="shift-jis"?>
+<mdb><music id="35"><info><ascii>{slug}</ascii><title_name>{title}</title_name>
+<artist_name>{artist}</artist_name><artist_yomigana>{reading}</artist_yomigana>
+</info></music></mdb>'''.encode('cp932'))
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            base=root/'data'
+            mod=root/'data_mods/omnimix'
+            catalog(base/'others/music_db.xml','test','本編タイトル','本編作曲家','ﾎﾝﾍﾟﾝ')
+            catalog(mod/'others/music_db.merged.xml','overlay','復刻タイトル','ＤＪ 音楽','ｵﾝｶﾞｸ')
+            originals=[base/'music/0035_test/0035_test.s3v', mod/'music/0035_test/0035_test_3e.vox']
+            overlay=[mod/'music/0035_overlay'/name for name in
+                     ('0035_overlay.2dx','0035_overlay_3e.vox','jk_0035_3.png')]
+            unrelated=base/'sound/0035_test.s3v'
+            for path in (*originals,*overlay,unrelated):
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(VOX) if path.suffix == '.vox' else path.touch()
+            svc=ResourceService(root)
+            try:
+                results=svc.dispatch(dict(method='scan',root=str(root)))['files']
+                indexed={Path(item['path']):item['song_title'] for item in results}
+                for path in originals:
+                    self.assertIn('本編タイトル 本編作曲家',indexed[path])
+                for path in overlay:
+                    for term in ('復刻タイトル','ＤＪ 音楽','DJ 音楽','オンガク'):
+                        self.assertIn(term,indexed[path])
+                self.assertEqual(indexed[unrelated],'')
+                self.assertEqual(svc.open(overlay[1])['song_artist'],'ＤＪ 音楽')
             finally:
                 svc.close()
 

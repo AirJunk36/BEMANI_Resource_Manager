@@ -334,10 +334,9 @@ class ResourceService:
                 song_preview = bool(charts(data)) if data is not None else song_id(self.original_path or p.path) is not None and not p.path.stem.lower().endswith('_pre')
             except (ValueError,OSError,KeyError):
                 pass
-        if sdvx:
-            from .sdvx import labels
-            title = labels(sdvx)
-        else:
+        from .sdvx_metadata import labels
+        title = labels(sdvx.audio if sdvx else self.original_path or p.path, allow_external=bool(sdvx))
+        if title is None:
             from .musicdb import song_labels
             title = song_labels(self.original_path or p.path)
         return {**title,"path": str(self.original_path or p.path), "assets": [self.asset_info(i, a) for i, a in enumerate(p.assets)], "animations": [self.animation_info(i, a) for i, a in enumerate(p.animations)], "warnings": p.warnings,
@@ -625,8 +624,9 @@ class ResourceService:
             from .sdvx_chart import song_source
             context = request.get('context_path') or self.original_path
             if sdvx := song_source(context):
-                from .sdvx import labels
-                return dict(title=labels(sdvx)['song_title'] or sdvx.audio.stem,bga_offset=0,layer_animation='')
+                from .sdvx_metadata import labels
+                labels = labels(sdvx.audio,allow_external=True) or {}
+                return dict(title=labels.get('song_title') or sdvx.audio.stem,bga_offset=0,layer_animation='')
             from .musicdb import visual_info
             return visual_info(context)
         if method == 'related_songs':

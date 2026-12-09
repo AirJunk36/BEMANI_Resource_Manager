@@ -222,8 +222,13 @@ def nearby_catalog(root):
 
 
 def annotate(entries):
+    from .sdvx_metadata import Catalog
+    sdvx = Catalog()
     roots = {};parents={}
     for item in entries:
+        if song := sdvx.song(item.path):
+            yield item,song.search
+            continue
         parent=item.path.parent
         if parent not in parents:parents[parent]=next((p for p in item.path.parents if p.name.lower()=='data'),None)
         root=parents[parent]

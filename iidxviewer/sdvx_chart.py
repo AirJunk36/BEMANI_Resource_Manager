@@ -13,7 +13,7 @@ import re
 
 DIFFICULTIES = ('NOVICE', 'ADVANCED', 'EXHAUST', 'INFINITE / GRAVITY / HEAVENLY / VIVID', 'MAXIMUM', 'ULTIMATE')
 SUFFIX = ('1n', '2a', '3e', '4i', '5m', '6u')
-AUDIO_SUFFIX = ('.s3v', '.wav', '.ogg', '.flac', '.mp3', '.m4a', '.wma')
+AUDIO_SUFFIX = ('.s3v', '.2dx', '.wav', '.ogg', '.flac', '.mp3', '.m4a', '.wma')
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,8 @@ def song_source(path):
         if audio is None:
             return None
     elif suffix in AUDIO_SUFFIX and not path.stem.casefold().endswith('_pre'):
+        if suffix == '.2dx' and path.with_suffix('.1').is_file():
+            return None
         stem, audio, selected = path.stem, path, None
     else:
         return None

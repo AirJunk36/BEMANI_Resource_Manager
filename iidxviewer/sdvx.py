@@ -1,10 +1,8 @@
 """Prepare a SOUND VOLTEX song and mix selected VOX effects into PCM."""
-from functools import lru_cache
 from pathlib import Path
 import struct
 import tempfile
 import wave
-from xml.etree import ElementTree
 
 import numpy as np
 
@@ -28,33 +26,6 @@ def sample_bank(path):
         return next((p for name in ('ver5/general_sampler.s3p','sys_sd_shotfx.2dx')
                      if (p := root/'sound'/name).is_file()), None)
     return None
-
-
-@lru_cache(maxsize=6)
-def music_db(path, size, stamp):
-    content = path.read_bytes()
-    try:
-        text = content.decode('utf-8-sig')
-    except UnicodeDecodeError:
-        text = content.decode('cp932',errors='replace')
-    return {entry.get('id'): (entry.findtext('info/title_name',''), entry.findtext('info/artist_name',''))
-            for entry in ElementTree.fromstring(text).findall('music')}
-
-
-def labels(source):
-    ident = source.audio.stem.partition('_')[0]
-    if ident.isdecimal():
-        for root in list(source.audio.parents)[:5]:
-            for name in ('music_db.merged.xml','music_db.xml'):
-                path = root/'others'/name
-                try:
-                    stat = path.stat()
-                    match = music_db(path,stat.st_size,stat.st_mtime_ns).get(str(int(ident)))
-                    if match is not None:
-                        return dict(song_title=match[0],song_artist=match[1])
-                except (OSError, ElementTree.ParseError, ValueError):
-                    pass
-    return dict(song_title='',song_artist='')
 
 
 def song_info(source, external=None):
@@ -199,11 +170,41 @@ def apply_timeline(chart, audio, cache, bank):
     return applied,warnings
 
 
+def decode_music(audio, chart, folder):
+    audio = Path(audio)
+    data = audio.read_bytes()
+    if audio.suffix.lower() != '.2dx':
+        decoded, _ = decode_sample(unwrap_media(data),folder,'music')
+        return decoded
+    # Some earlier banks contain several full-length variants. Prefer the
+    # first complete track and leave the effects to the selected VOX chart.
+    best, longest, last_error = None,0,None
+    for index, track in enumerate(audio_assets(data,audio.name)):
+        try:
+            decoded, frames = decode_sample(unwrap_media(track.read()),folder,f'music-{index}')
+        except ValueError as error:
+            last_error = error
+            continue
+        if frames > longest:
+            if best is not None:
+                best.unlink()
+            best,longest = decoded,frames
+        else:
+            decoded.unlink()
+        if chart.end and longest / RATE >= chart.end - .25:
+            break
+    if best is None:
+        if last_error is not None:
+            raise last_error
+        raise ValueError('SDVX 主音频为空')
+    return best
+
+
 def render(audio, chart_path, target, cache, fx=True, bank=None):
     chart = read_chart(chart_path)
     with tempfile.TemporaryDirectory(prefix='sdvx-',dir=cache) as directory:
         folder = Path(directory)
-        decoded, _ = decode_sample(unwrap_media(Path(audio).read_bytes()),folder,'music')
+        decoded = decode_music(audio,chart,folder)
         pcm = np.fromfile(decoded,dtype='<f4').reshape(-1,2)
         if not len(pcm):
             raise ValueError('SDVX 主音频为空')

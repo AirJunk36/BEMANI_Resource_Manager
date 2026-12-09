@@ -42,14 +42,14 @@ def tone(path, frequency=660, channels=1, rate=22050):
     return path.read_bytes()
 
 
-def two_tracks(wav):
+def two_tracks(wav, other=None):
     header = bytearray(0x50)
     header[:12] = b"BEMANI TEST\0"
     struct.pack_into("<II", header, 0x10, 0x50, 2)
-    for index in range(2):
+    for index, track in enumerate((wav, wav if other is None else other)):
         struct.pack_into("<I", header, 0x48 + index * 4, len(header))
-        record = b"2DX9" + struct.pack("<IIHHHHI", 24, len(wav), 0x3231, index, 64 + index, 1, 0)
-        header.extend(record + wav)
+        record = b"2DX9" + struct.pack("<IIHHHHI", 24, len(track), 0x3231, index, 64 + index, 1, 0)
+        header.extend(record + track)
     return bytes(header)
 
 
