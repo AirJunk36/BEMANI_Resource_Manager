@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -14,11 +15,15 @@ from iidxviewer.replacement_media import MediaConverter, replace_audio_track
 from iidxviewer.resources import audio_assets
 from iidxviewer.service import ResourceService
 from tests.test_replacements import tone, two_tracks
+from tests.test_song import chart_file
 
 ROOT = Path(os.environ.get('IIDX_GAME_ROOT', Path(__file__).resolve().parents[2]))
 SAMPLES = {
-    b'%eNc': '0101/01011.2dx', b'%e10': '0110/0110.2dx',
-    b'%e11': '0109/0109.2dx', b'%e12': '0100/01001.2dx',
+    b'%eNc': '12_HAPPY_SKY/data/sd_data/0101/01011.2dx',
+    b'%e10': '12_HAPPY_SKY/data/sd_data/0110/0110.2dx',
+    b'%e11': '12_HAPPY_SKY/data/sd_data/0109/0109.2dx',
+    b'%e12': '12_HAPPY_SKY/data/sd_data/0100/01001.2dx',
+    b'%iO0': '16_EMPRESS/data/sd_data/1600/1600.2dx',
 }
 
 
@@ -33,7 +38,7 @@ class LegacyAudioTests(unittest.TestCase):
             try:
                 for tag, relative in SAMPLES.items():
                     with self.subTest(tag=tag):
-                        source = ROOT / '12_HAPPY_SKY/data/sd_data' / relative
+                        source = ROOT / relative
                         if not source.exists():
                             self.skipTest('Missing legacy audio fixture: ' + relative)
                         raw = source.read_bytes(); before = hashlib.sha256(raw).digest()
@@ -69,6 +74,50 @@ class LegacyAudioTests(unittest.TestCase):
                     self.assertNotEqual(after[0].read(), before[0].read())
                     self.assertEqual(after[1].read(), before[1].read())
                     self.assertEqual(plain[24:72], original[24:72])
+
+    def test_legacy_preview_selects_the_chart_sound_bank(self):
+        source = ROOT / '12_HAPPY_SKY/data/sd_data/0520/05202.2dx'
+        if not source.exists():
+            self.skipTest('Missing HAPPY SKY split sound banks')
+        with tempfile.TemporaryDirectory() as folder:
+            service = ResourceService(folder)
+            try:
+                info = service.open(source)
+                self.assertTrue(info['song_preview'])
+                self.assertTrue(info['assets'][0]['name'].startswith('05202_'))
+                song = service.dispatch({'method': 'song_info'})
+                sp_bank = 'file:05201.2dx'
+                self.assertEqual(song['bank'], sp_bank)
+                banks = {chart['id']: chart['bank'] for chart in song['charts']}
+                self.assertEqual((banks[1], banks[7]), (sp_bank, 'package'))
+                for chart, bank in [(1, '05201'), (7, '05202')]:
+                    key = service.song_keysound(dict(chart=chart, note=1))
+                    self.assertTrue(key['name'].startswith(bank + '_'))
+                    self.assertEqual(key['kind'], 'audio')
+                with patch('iidxviewer.preview_cache.ROOT', Path(folder) / 'previews'):
+                    preview = service.prepare_song(dict(chart=1))
+                with wave.open(preview['path']) as wav:
+                    self.assertEqual(wav.getframerate(), 44100)
+                    self.assertGreater(wav.getnframes(), 44100)
+            finally:
+                service.close()
+
+    def test_sample_bank_opens_as_a_single_track_even_with_a_chart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / '0202_pre.2dx'
+            bank = bytearray(two_tracks(tone(root / 'test.wav')))
+            struct.pack_into('<I', bank, 0x14, 1)
+            path.write_bytes(bank)
+            (root / '0202.1').write_bytes(chart_file([(0, 7, 0, 1)]))
+            service = ResourceService(root)
+            try:
+                info = service.open(path)
+                self.assertEqual(len(info['assets']), 1)
+                self.assertFalse(info['song_preview'])
+                self.assertEqual(service.asset(0)['kind'], 'audio')
+            finally:
+                service.close()
 
     def test_invalid_scrambled_banks_fail_before_allocating(self):
         for data in [b'%e12', b'%e12' + struct.pack('<I', 0),

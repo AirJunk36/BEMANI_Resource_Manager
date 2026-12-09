@@ -38,7 +38,11 @@ final class PreviewState: ObservableObject {
 @MainActor
 final class ViewerModel: ObservableObject {
     static let animationPlaybackFPS = 60.0
-    static func isSongBank(_ path: String) -> Bool { ["2dx","s3p"].contains(URL(fileURLWithPath:path).pathExtension.lowercased()) }
+    static func isSongBank(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath:path)
+        return ["2dx","s3p"].contains(url.pathExtension.lowercased()) &&
+            !url.deletingPathExtension().lastPathComponent.lowercased().hasSuffix("_pre")
+    }
     let library = ResourceCatalog()
     let mediaControls = MediaPlaybackController()
     @Published var files: [ResourceFile] = [] { didSet { library.replace(files) } }

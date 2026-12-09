@@ -18,7 +18,7 @@ VIDEO_EXT = {".mp4", ".wmv", ".mpg", ".mpeg", ".avi", ".webm", ".m4v", ".mov", "
 AUDIO_EXT = {".wav", ".ogg", ".mp3", ".flac", ".wma", ".s3v", ".2dx", ".sd9", ".s3p", ".ssp", ".m4a", ".aac", ".aif", ".aiff", ".opus"}
 MEDIA_EXT = VIDEO_EXT | AUDIO_EXT
 RESOURCE_EXT = IMAGE_EXT | {".ifs", ".bin", ".idx", ".idr", ".gcz", ".gcr", ".moc3"}
-SUPPORTED_EXT = RESOURCE_EXT | MEDIA_EXT | {".vox"}
+CATALOG_EXT = RESOURCE_EXT | MEDIA_EXT
 
 
 def catalog_kind(path: Path):
@@ -318,7 +318,7 @@ def scan(root: Path, cancelled=lambda: False):
                     continue
             except OSError:continue
             ext = os.path.splitext(name)[1].lower()
-            if ext not in SUPPORTED_EXT and not name.lower().endswith('.model3.json'):
+            if ext not in CATALOG_EXT and not name.lower().endswith('.model3.json'):
                 continue
             if ext=='.moc3' and has_model:
                 continue

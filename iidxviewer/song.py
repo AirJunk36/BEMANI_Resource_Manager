@@ -35,9 +35,25 @@ def decode_chart(data, name):
     return data
 
 
-def banks(package):
+def banks(package, original=None):
     if package.path.suffix.lower() in BANK_EXTENSIONS:
-        return [dict(id='package', name=package.path.name)]
+        path = Path(original or package.path)
+        if path.stem.casefold().endswith('_pre'):
+            return []
+        choices = [dict(id='package', name=path.name)]
+        folder = path.parent
+        stem = folder.name
+        version = next((int(part[:2]) for part in path.parts if re.match(r'^\d{2}_', part)), 0)
+        if path.suffix.lower() != '.2dx' or version >= 20 or not re.fullmatch(r'[0-9]{4,5}', stem):
+            return choices
+        # Legacy charts can reference different sibling banks for each difficulty.
+        pattern = re.compile(stem + r'[a-z0-9]?', re.I)
+        if pattern.fullmatch(path.stem) and folder.is_dir():
+            for candidate in sorted(folder.glob(stem + '*')):
+                if (candidate != path and candidate.suffix.lower() == '.2dx'
+                        and pattern.fullmatch(candidate.stem) and candidate.is_file()):
+                    choices.append(dict(id=f'file:{candidate.name}', name=candidate.name, path=str(candidate)))
+        return choices
     return [dict(id=str(i), name=a.name) for i, a in enumerate(package.assets)
             if a.kind == '音频包' and PurePosixPath(a.name).suffix.lower() in BANK_EXTENSIONS]
 
@@ -55,10 +71,10 @@ def chart_bytes(package, original, bank, external=None):
     if exact or len(internal) == 1:
         asset = exact or internal[0]
         return decode_chart(asset.read(), asset.name)
-    original = Path(original)
-    exact = original.with_suffix('.1')
-    if exact.is_file():
-        return decode_chart(exact.read_bytes(), exact.name)
+    original = Path(bank.get('path', original))
+    for exact in (original.with_suffix('.1'), original.parent / (original.parent.name + '.1')):
+        if exact.is_file():
+            return decode_chart(exact.read_bytes(), exact.name)
     siblings = list(original.parent.glob('*.1'))
     if len(siblings) == 1:
         return decode_chart(siblings[0].read_bytes(), siblings[0].name)
@@ -81,13 +97,27 @@ def charts(data):
     return result
 
 
-def source(package, original, bank=None, external=None):
-    choices = banks(package)
+def chart_bank(choices, record, chart):
+    from .musicdb import VARIATIONS
+    if not record:
+        return None
+    ident = record['idents'].get(VARIATIONS.get(chart))
+    if not ident:
+        return None
+    stem = record['id_text'] + (ident if ident != '0' else '')
+    return next((b for b in choices if PurePosixPath(b['name']).stem.casefold() == stem.casefold()), None)
+
+
+def source(package, original, bank=None, external=None, *, chart=None):
+    choices = banks(package, original)
     if not choices:
         raise ValueError('请打开歌曲的 2DX、S3P 或音频 IFS')
     defaults = {Path(original).stem.lower(), Path(original).stem.lower() + '2'}
     chosen = next((b for b in choices if b['id'] == bank), None) if bank is not None else next(
         (b for b in choices if PurePosixPath(b['name']).stem.lower() in defaults), choices[0])
+    if bank is None and chart is not None and any('path' in b for b in choices):
+        from .musicdb import metadata
+        chosen = chart_bank(choices, metadata(original), chart) or chosen
     if chosen is None:
         raise ValueError('音频包已切换，请重新打开导出窗口')
     return choices, chosen, chart_bytes(package, original, chosen, external)
@@ -95,16 +125,15 @@ def source(package, original, bank=None, external=None):
 
 def song_info(package, original, bank=None, chart_path=None):
     choices, chosen, data = source(package, original, bank, chart_path)
-    from .musicdb import metadata, VARIATIONS
+    from .musicdb import metadata
     record = metadata(original)
     available = charts(data) if data is not None else []
     for chart in available:
-        ident = record['idents'].get(VARIATIONS.get(chart['id'])) if record else None
-        stem = record.get('id_text',f"{record['song_id']:05}") + (ident if ident != '0' else '') if ident else ''
-        chart['bank'] = next((b['id'] for b in choices if PurePosixPath(b['name']).stem.lower() == stem.lower()), None)
-    if bank is None:
-        recommended = next((c.get('bank') for c in available if c['id'] == 1), None)
-        if recommended: chosen = next(b for b in choices if b['id'] == recommended)
+        matched = chart_bank(choices, record, chart['id'])
+        chart['bank'] = matched['id'] if matched else None
+    if bank is None and available:
+        default = next((c for c in available if c['id'] == 1), available[0])
+        chosen = next((b for b in choices if b['id'] == default['bank']), chosen)
     return dict(banks=choices, bank=chosen['id'], charts=available,
                 needs_chart=data is None)
 
@@ -246,12 +275,15 @@ def decode_sample(blob, folder, sample):
 def keysounds(package, chosen):
     if chosen['id'] == 'package':
         return package.assets
+    if 'path' in chosen:
+        from .resources import audio_assets
+        return audio_assets(Path(chosen['path']).read_bytes(), chosen['name'])
     from .editing import expand_tracks
     return expand_tracks(package, package.assets[int(chosen['id'])])
 
 
 def export_song(package, original, target, cache, bank, chart, chart_path=None):
-    _, chosen, data = source(package, original, bank, chart_path)
+    _, chosen, data = source(package, original, bank, chart_path, chart=chart)
     if data is None:
         raise ValueError('缺少配套 .1 谱面')
     if Path(target).suffix.lower() != '.wav':

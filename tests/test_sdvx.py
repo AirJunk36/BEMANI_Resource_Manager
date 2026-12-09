@@ -56,7 +56,7 @@ class SDVXTests(unittest.TestCase):
             chart.write_text(VOX)
             cache = root/'worker'
             cache.mkdir()
-            self.assertTrue(any(entry.path == chart for entry in scan(root)))
+            self.assertNotIn(chart, {entry.path for entry in scan(root)})
             with patch('iidxviewer.preview_cache.ROOT',root/'cache'):
                 svc = ResourceService(cache)
                 try:
@@ -136,11 +136,12 @@ class SDVXTests(unittest.TestCase):
             mod=root/'data_mods/omnimix'
             catalog(base/'others/music_db.xml','test','本編タイトル','本編作曲家','ﾎﾝﾍﾟﾝ')
             catalog(mod/'others/music_db.merged.xml','overlay','復刻タイトル','ＤＪ 音楽','ｵﾝｶﾞｸ')
-            originals=[base/'music/0035_test/0035_test.s3v', mod/'music/0035_test/0035_test_3e.vox']
+            originals=[base/'music/0035_test/0035_test.s3v', mod/'music/0035_test/0035_test.s3v']
+            charts=[mod/'music/0035_test/0035_test_3e.vox', mod/'music/0035_overlay/0035_overlay_3e.vox']
             overlay=[mod/'music/0035_overlay'/name for name in
-                     ('0035_overlay.2dx','0035_overlay_3e.vox','jk_0035_3.png')]
+                     ('0035_overlay.2dx','jk_0035_3.png')]
             unrelated=base/'sound/0035_test.s3v'
-            for path in (*originals,*overlay,unrelated):
+            for path in (*originals,*overlay,*charts,unrelated):
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_text(VOX) if path.suffix == '.vox' else path.touch()
             svc=ResourceService(root)
@@ -149,11 +150,12 @@ class SDVXTests(unittest.TestCase):
                 indexed={Path(item['path']):item['song_title'] for item in results}
                 for path in originals:
                     self.assertIn('本編タイトル 本編作曲家',indexed[path])
+                self.assertTrue(all(path not in indexed for path in charts))
                 for path in overlay:
                     for term in ('復刻タイトル','ＤＪ 音楽','DJ 音楽','オンガク'):
                         self.assertIn(term,indexed[path])
                 self.assertEqual(indexed[unrelated],'')
-                self.assertEqual(svc.open(overlay[1])['song_artist'],'ＤＪ 音楽')
+                self.assertEqual(svc.open(charts[1])['song_artist'],'ＤＪ 音楽')
             finally:
                 svc.close()
 

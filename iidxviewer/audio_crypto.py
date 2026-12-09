@@ -10,6 +10,7 @@ KEYS = {
     b'%eNc': bytes.fromhex('971e24a09a00102b91efd77acd11afaf8d265dbbe0c61b2b'),
     b'%e10': bytes.fromhex('2d865662d7fdcaa4b32460262481dbc257b1746fa7529921'),
     b'%e11': bytes.fromhex('edf09c90441a5a03ab07c199232432c75f32a597ad980f8f'),
+    b'%iO0': bytes.fromhex('28222854633f0e426f454e506753617c0446003b132b456a'),
 }
 KEYS[b'%e12'] = KEYS[b'%hid'] = KEYS[b'%e11']
 PARTIAL = {b'%e12', b'%hid'}

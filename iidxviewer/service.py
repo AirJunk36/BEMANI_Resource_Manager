@@ -118,9 +118,10 @@ class ResourceService:
             context = request.get('context_path') or self.original_path
             if song_source(context) is not None:
                 return (), ()
-            _, _, data = source(self.package, context, request.get('bank'), request.get('chart_path'))
+            chart = int(request['chart'])
+            _, _, data = source(self.package, context, request.get('bank'), request.get('chart_path'), chart=chart)
             if data is not None:
-                notes, measures, end = judgement_timing(data, int(request['chart']), context)
+                notes, measures, end = judgement_timing(data, chart, context)
                 options['_chart_end'] = end
                 return notes, measures
         return (), ()
@@ -158,17 +159,23 @@ class ResourceService:
     def song_keysound(self, request):
         from .song import keysounds, note_keysound, source
         context = request.get('context_path') or self.original_path
-        _, bank, data = source(self.package, context, request.get('bank'), request.get('chart_path'))
+        chart = int(request['chart'])
+        _, bank, data = source(self.package, context, request.get('bank'), request.get('chart_path'), chart=chart)
         if data is None:
             raise ValueError('缺少配套 .1 谱面')
-        result = note_keysound(data, int(request['chart']), context, int(request['note']))
+        result = note_keysound(data, chart, context, int(request['note']))
         sounds = keysounds(self.package, bank)
         sample = result['sample']
         if sample > len(sounds):
             raise ValueError(f'音频包缺少第 {sample} 个键音，请选择配套音频包')
         asset = sounds[sample-1]
-        index = next(i for i, track in enumerate(self.package.assets) if track is asset)
-        return dict(self.asset(index), **result, name=asset.name)
+        if 'path' in bank:
+            path = Path(bank['path'])
+            preview = self.preview_asset(('keysound', path, path.stat().st_mtime_ns, sample), asset)
+        else:
+            index = next(i for i, track in enumerate(self.package.assets) if track is asset)
+            preview = self.asset(index)
+        return dict(preview, **result, name=asset.name)
 
     def song_cache_key(self,request,kind,options=None,stamps=()):
         import hashlib
@@ -185,8 +192,11 @@ class ResourceService:
             if fx and (bank := sample_bank(game.audio)):
                 files.append(bank)
             return key(kind,files,['sdvx',str(context),fx,options,stamps])
-        _,chosen,data=source(self.package,context,request.get('bank'),request.get('chart_path'))
-        return key(kind,files,[str(context),chosen['id'],int(request['chart']),hashlib.sha256(data or b'').hexdigest(),options,stamps])
+        chart = int(request['chart'])
+        _, chosen, data = source(self.package, context, request.get('bank'), request.get('chart_path'), chart=chart)
+        if 'path' in chosen:
+            files.append(chosen['path'])
+        return key(kind,files,[str(context),chosen['id'],chart,hashlib.sha256(data or b'').hexdigest(),options,stamps])
 
     def clear_renderers(self):
         for renderer in self.renderers.values():
@@ -449,17 +459,19 @@ class ResourceService:
         return {"kind": "image", "path": str(path), "frame": frame, "warnings": sorted(drawing.issues) + self.package.warnings, "renderer": renderer_info}
 
     def asset(self, index):
-        if index in self.previews:
-            self.previews.move_to_end(index)
-            return self.previews[index]
-        reply = self._asset(index)
+        return self.preview_asset(index, self.package.assets[index])
+
+    def preview_asset(self, key, asset):
+        if key in self.previews:
+            self.previews.move_to_end(key)
+            return self.previews[key]
+        reply = self._asset(asset)
         if reply.get('kind') in {'image', 'audio', 'video'} and 'path' in reply:
-            self.previews[index] = reply
+            self.previews[key] = reply
             self.prune_previews()
         return reply
 
-    def _asset(self, index):
-        asset = self.package.assets[index]
+    def _asset(self, asset):
         if isinstance(asset.source, Path) and asset.source.suffix.lower() in {'.mp4', '.wav', '.mp3', '.m4a'} and asset.kind in {'音频', '视频'}:
             return dict(kind='video' if asset.kind == '视频' else 'audio', path=str(asset.source), warnings=[])
         if asset.kind == "文件" and isinstance(asset.source, Path) and not asset.name.lower().endswith(".ifs"):

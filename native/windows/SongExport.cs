@@ -388,7 +388,9 @@ internal sealed class SongStudioPane : Grid, IDisposable
 
 public sealed partial class MainWindow
 {
-    private static bool IsSongBank(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() is ".2dx" or ".s3p";
+    private static bool IsSongBank(string path) =>
+        (System.IO.Path.GetExtension(path).ToLowerInvariant() is ".2dx" or ".s3p") &&
+        !System.IO.Path.GetFileNameWithoutExtension(path).EndsWith("_pre",StringComparison.OrdinalIgnoreCase);
     private async void SongExport_Click(object sender, RoutedEventArgs e)
     {
         if (working || package is null) return;
