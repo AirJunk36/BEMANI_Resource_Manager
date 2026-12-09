@@ -10,7 +10,8 @@ namespace IIDXResourceViewer;
 
 public sealed record SongBank(string Id, string Name) { public string DisplayName=>Tr(Name); }
 public sealed record SongChart(int Id, string Name, string? Bank = null) { public string DisplayName=>Tr(Name); }
-public sealed record SongInfo(List<SongBank> Banks, string Bank, List<SongChart> Charts, bool Needs_chart);
+public sealed record SongInfo(List<SongBank> Banks, string Bank, List<SongChart> Charts, bool Needs_chart,
+    bool Sdvx = false, int? Default_chart = null);
 
 // Owns the native player and one cancellable media worker for this dialog.
 internal sealed class SongStudioPane : Grid, IDisposable
@@ -47,6 +48,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private readonly ComboBox songs = new() { Header = Tr("对应乐曲"), DisplayMemberPath = "Name", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly ComboBox banks = new() { Header = Tr("音频包"), DisplayMemberPath = "DisplayName", MinWidth = 240, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox charts = new() { Header = Tr("谱面"), DisplayMemberPath = "DisplayName", MinWidth = 150 };
+    private readonly CheckBox chartEffects = new() { Content = Tr("谱面音效"), IsChecked = true, Visibility = Visibility.Collapsed };
     private readonly ComboBox layers = new() { Header = Tr("Layer 动画"), DisplayMemberPath = "DisplayName", Visibility = Visibility.Collapsed, MinWidth = 160 };
     private readonly ComboBox layerState = new() { Header=Tr("状态"),DisplayMemberPath="DisplayName",Visibility=Visibility.Collapsed,MinWidth=100 };
     private readonly Slider layerGauge = new() { Header=Tr("血量（%）"),Minimum=0,Maximum=100,Value=100,StepFrequency=1,Width=160,Visibility=Visibility.Collapsed };
@@ -128,12 +130,13 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (previewOnly) {
             var loop = new CheckBox { Content = Tr("循环"), IsChecked = true };
             loop.Checked += (_, _) => player.IsLoopingEnabled = true; loop.Unchecked += (_, _) => player.IsLoopingEnabled = false;
-            settings.Children.Add(Row(charts,chooseChart)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer)); settings.Children.Add(layers);
+            settings.Children.Add(Row(charts,chooseChart,chartEffects)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer)); settings.Children.Add(layers);
             allVisuals.Click += async (_,_) => await ToggleAllVisuals();
         } else {
             settings.Children.Add(audioSource); settings.Children.Add(originalLabel); settings.Children.Add(songSettings);
             songSettings.Children.Add(songs); songSettings.Children.Add(chooseSong);
             songSettings.Children.Add(Row(banks,charts,chooseChart));
+            songSettings.Children.Add(chartEffects);
             videoSettings.Children.Add(FileRow(bga,bgaName,chooseBGA,clearBGA)); videoSettings.Children.Add(Row(bgaLoop,bgaOffset));
             videoSettings.Children.Add(FileRow(layer,layerName,chooseLayer,clearLayer)); videoSettings.Children.Add(Row(layerLoop,layerOffset,layers,blackKey));
             videoSettings.Children.Add(Row(resolution,fps)); settings.Children.Add(videoSettings);
@@ -160,11 +163,11 @@ internal sealed class SongStudioPane : Grid, IDisposable
             if (!OriginalAudio && info is null) await Run("正在读取乐曲…",async token => await LoadInfo(await Connect(token),true));
         };
         chooseSong.Click += async (_, _) => {
-            string? path = await Pick(".ifs",".2dx",".s3p"); if (path is null) return;
+            string? path = await Pick(".ifs",".2dx",".s3p",".s3v",".vox",".wav"); if (path is null) return;
             await Run("正在读取乐曲…",async token => { var worker = await Connect(token); await OpenSong(worker,path); await LoadInfo(worker,true); });
         };
         chooseChart.Click += async (_, _) => {
-            var path = await Pick(".1"); if (path is null) return; chartPath = path;
+            var path = await Pick(info?.Sdvx == true ? ".vox" : ".1"); if (path is null) return; chartPath = path;
             await Run("正在读取谱面…",async token => await LoadInfo(await Connect(token),false));
             await RefreshPreview();
         };
@@ -190,6 +193,8 @@ internal sealed class SongStudioPane : Grid, IDisposable
         layers.SelectionChanged += async (_, _) => { layerLoop.IsEnabled = (layers.SelectedItem as LayerChoice)?.Id != -2;UpdateStateControls(); await RefreshPreview(); };
         bga.Checked += async (_, _) => await RefreshPreview(); bga.Unchecked += async (_, _) => await RefreshPreview();
         layer.Checked += async (_, _) => await RefreshPreview(); layer.Unchecked += async (_, _) => await RefreshPreview();
+        chartEffects.Checked += async (_, _) => await RefreshPreview();
+        chartEffects.Unchecked += async (_, _) => await RefreshPreview();
         layerState.SelectionChanged += async (_,_)=> { if(!updating) await RefreshPreview(true); };
         layerGauge.PointerCaptureLost += async (_,_)=> { if(!updating) await RefreshPreview(); };
         layerGauge.KeyUp += async (_,_)=> { if(!updating) await RefreshPreview(); };
@@ -252,6 +257,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (banks.SelectedItem is SongBank bank) args["bank"] = bank.Id;
         if (charts.SelectedItem is SongChart chart) args["chart"] = chart.Id;
         if (chartPath is not null) args["chart_path"] = chartPath;
+        if (info?.Sdvx == true) args["sdvx_fx"] = chartEffects.IsChecked == true;
         return args;
     }
     private Dictionary<string,object> Options() {
@@ -290,10 +296,15 @@ internal sealed class SongStudioPane : Grid, IDisposable
         await LoadInfo(worker,true);
     });
     private async Task LoadInfo(BackgroundCore worker, bool visuals) {
-        int selected = (charts.SelectedItem as SongChart)?.Id ?? 1;
+        int? selected = (charts.SelectedItem as SongChart)?.Id;
         info = await worker.Request<SongInfo>("song_info",Arguments());
+        selected ??= info.Default_chart ?? 1;
         updating = true;
-        try { banks.ItemsSource = info.Banks; banks.SelectedItem = info.Banks.FirstOrDefault(b => b.Id == info.Bank); charts.ItemsSource = info.Charts; charts.SelectedItem = info.Charts.FirstOrDefault(c => c.Id == selected) ?? info.Charts.FirstOrDefault(); }
+        try {
+            banks.ItemsSource = info.Banks; banks.SelectedItem = info.Banks.FirstOrDefault(b => b.Id == info.Bank);
+            charts.ItemsSource = info.Charts; charts.SelectedItem = info.Charts.FirstOrDefault(c => c.Id == selected) ?? info.Charts.FirstOrDefault();
+            chartEffects.Visibility = info.Sdvx ? Visibility.Visible : Visibility.Collapsed;
+        }
         finally { updating = false; }
         if (visuals) {
             var result = await worker.Request<SongVisuals>("song_visuals");
@@ -394,7 +405,7 @@ public sealed partial class MainWindow
             mediaDialogOpen = true;
             try {
                 var shown = dialog.ShowAsync();
-                bool audio = IsSongBank(package.Path) || package.Assets.Any(a => a.Kind == "音频包" && IsSongBank(a.Name));
+                bool audio = package.Sdvx_song || IsSongBank(package.Path) || package.Assets.Any(a => a.Kind == "音频包" && IsSongBank(a.Name));
                 await pane.Initialize(audio); await shown;
             } finally { Root.XamlRoot.Changed-=ResizePane;mediaDialogOpen = false; }
         } catch (Exception ex) { ShowError(ex); }

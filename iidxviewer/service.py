@@ -55,16 +55,28 @@ class ResourceService:
     def prepare_song(self, request):
         from .song import export_song
         from . import preview_cache
+        from .sdvx import render_input, render, sample_bank
         context = request.get('context_path') or self.original_path
+        sdvx = render_input(context, request)
         chart_path = request.get('chart_path')
         stamp = Path(chart_path).stat().st_mtime_ns if chart_path else None
-        key = ('audio',self.package_id,request.get('bank'),int(request['chart']),chart_path,stamp)
+        if sdvx:
+            shared = self.song_cache_key(request,'audio')
+            key = ('sdvx',self.package_id,shared)
+        else:
+            shared = None
+            key = ('audio',self.package_id,request.get('bank'),int(request['chart']),chart_path,stamp)
         if key not in self.song_previews:
             target = self.file('.wav')
-            shared=self.song_cache_key(request,'audio')
+            shared = shared or self.song_cache_key(request,'audio')
             reply=preview_cache.get(shared,target)
             if reply is None:
-                reply = export_song(self.package,context,target,self.cache,request.get('bank'),int(request['chart']),chart_path)
+                if sdvx:
+                    source, chart = sdvx
+                    audio = self.editor.path(source.audio) if Path(context) != source.audio else self.package.path
+                    reply = render(audio,chart,target,self.cache,request.get('sdvx_fx',True),sample_bank(source.audio))
+                else:
+                    reply = export_song(self.package,context,target,self.cache,request.get('bank'),int(request['chart']),chart_path)
                 preview_cache.put(shared,reply)
             reply.update(kind='audio')
             self.song_previews[key] = reply
@@ -102,7 +114,10 @@ class ResourceService:
     def song_timing(self, request, options):
         if options.get('layer_path'):
             from .song import source, judgement_timing
+            from .sdvx_chart import song_source
             context = request.get('context_path') or self.original_path
+            if song_source(context) is not None:
+                return (), ()
             _, _, data = source(self.package, context, request.get('bank'), request.get('chart_path'))
             if data is not None:
                 notes, measures, end = judgement_timing(data, int(request['chart']), context)
@@ -159,10 +174,18 @@ class ResourceService:
         import hashlib
         from .song import source
         from .preview_cache import key
+        from .sdvx import render_input, sample_bank
         context=request.get('context_path') or self.original_path
-        _,chosen,data=source(self.package,context,request.get('bank'),request.get('chart_path'))
         files=[self.package.path,*self.package.source_files]
         files.extend(options[name] for name in ['bga_path','layer_path'] if options and options.get(name))
+        if sdvx := render_input(context,request):
+            game, chart = sdvx
+            fx = request.get('sdvx_fx',True)
+            files.extend([chart,self.editor.path(game.audio)])
+            if fx and (bank := sample_bank(game.audio)):
+                files.append(bank)
+            return key(kind,files,['sdvx',str(context),fx,options,stamps])
+        _,chosen,data=source(self.package,context,request.get('bank'),request.get('chart_path'))
         return key(kind,files,[str(context),chosen['id'],int(request['chart']),hashlib.sha256(data or b'').hexdigest(),options,stamps])
 
     def clear_renderers(self):
@@ -300,8 +323,10 @@ class ResourceService:
 
     def info(self):
         p = self.package;changes=self.change_count
-        song_preview = False
-        if p.format != 'live2d':
+        from .sdvx_chart import song_source
+        sdvx = song_source(self.original_path or p.path)
+        song_preview = sdvx is not None
+        if not sdvx and p.format not in {'live2d','vox'}:
             from .song import source, charts
             try:
                 _,_,data = source(p,self.original_path or p.path)
@@ -309,10 +334,16 @@ class ResourceService:
                 song_preview = bool(charts(data)) if data is not None else song_id(self.original_path or p.path) is not None and not p.path.stem.lower().endswith('_pre')
             except (ValueError,OSError,KeyError):
                 pass
-        from .musicdb import song_labels
-        return {**song_labels(self.original_path or p.path),"path": str(self.original_path or p.path), "assets": [self.asset_info(i, a) for i, a in enumerate(p.assets)], "animations": [self.animation_info(i, a) for i, a in enumerate(p.animations)], "warnings": p.warnings,
+        if sdvx:
+            from .sdvx import labels
+            title = labels(sdvx)
+        else:
+            from .musicdb import song_labels
+            title = song_labels(self.original_path or p.path)
+        return {**title,"path": str(self.original_path or p.path), "assets": [self.asset_info(i, a) for i, a in enumerate(p.assets)], "animations": [self.animation_info(i, a) for i, a in enumerate(p.animations)], "warnings": p.warnings,
                 "modified": changes > 0, "change_count": changes, "can_undo": changes > 0,
-                "selected_asset": self.selected_asset, "edit_notice": self.edit_notice, "engine": self.engine,"format":p.format,"song_preview":song_preview}
+                "selected_asset": self.selected_asset, "edit_notice": self.edit_notice, "engine": self.engine,"format":p.format,"song_preview":song_preview,
+                "sdvx_song":bool(sdvx)}
 
     def open(self, path):
         path = Path(path).resolve()
@@ -433,6 +464,9 @@ class ResourceService:
         if isinstance(asset.source, Path) and asset.source.suffix.lower() in {'.mp4', '.wav', '.mp3', '.m4a'} and asset.kind in {'音频', '视频'}:
             return dict(kind='video' if asset.kind == '视频' else 'audio', path=str(asset.source), warnings=[])
         if asset.kind == "文件" and isinstance(asset.source, Path) and not asset.name.lower().endswith(".ifs"):
+            if asset.source.suffix.lower() == '.vox':
+                from .sdvx_chart import read_text
+                return dict(kind='text',text=read_text(asset.source),warnings=self.package.warnings)
             text_file = asset.name.lower().endswith((".xml", ".txt", ".json"))
             with asset.source.open("rb") as source:
                 head = source.read(150000 if text_file else 2048)
@@ -580,11 +614,21 @@ class ResourceService:
         if method == 'inspect_animation':
             return self.inspect_animation(int(request['animation']), bool(request.get('probe_dll', True)))
         if method == 'song_info':
+            from .sdvx import song_info as sdvx_song_info
+            from .sdvx_chart import song_source
+            context = request.get('context_path') or self.original_path
+            if sdvx := song_source(context):
+                return sdvx_song_info(sdvx,request.get('chart_path'))
             from .song import song_info
-            return song_info(self.package, request.get('context_path') or self.original_path, request.get('bank'), request.get('chart_path'))
+            return song_info(self.package, context, request.get('bank'), request.get('chart_path'))
         if method == 'song_visuals':
+            from .sdvx_chart import song_source
+            context = request.get('context_path') or self.original_path
+            if sdvx := song_source(context):
+                from .sdvx import labels
+                return dict(title=labels(sdvx)['song_title'] or sdvx.audio.stem,bga_offset=0,layer_animation='')
             from .musicdb import visual_info
-            return visual_info(request.get('context_path') or self.original_path)
+            return visual_info(context)
         if method == 'related_songs':
             from .musicdb import related_songs
             items = related_songs(request.get('context_path') or self.original_path)

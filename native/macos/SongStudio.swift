@@ -42,6 +42,7 @@ final class SongStudio: NSObject, ObservableObject {
     @Published var bank = ""
     @Published var chart = -1
     @Published var chartPath: String?
+    @Published var sdvxEffects = true
     @Published var bgaPath = ""
     @Published var layerPath = ""
     @Published var useBGA = false
@@ -86,7 +87,8 @@ final class SongStudio: NSObject, ObservableObject {
     private let frameReader = RawFrameReader()
     private let keysoundPlayer = AVPlayer()
 
-    var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart)] }
+    var isSDVX: Bool { info.map { $0.sdvx == true } ?? (model.package?.sdvx_song == true) }
+    var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart), isSDVX && sdvxEffects ? "fx" : ""] }
     var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
     var visualSelection: [String] {
         audioSelection + [useBGA ? bgaPath : "", useLayer ? layerPath : "", model.renderMode,
@@ -144,6 +146,7 @@ final class SongStudio: NSObject, ObservableObject {
         var args: [String:Any] = ["chart":chart]
         if !bank.isEmpty { args["bank"] = bank }
         if let chartPath { args["chart_path"] = chartPath }
+        if isSDVX { args["sdvx_fx"] = sdvxEffects }
         return args
     }
     private func options() -> [String:Any] {
@@ -158,7 +161,7 @@ final class SongStudio: NSObject, ObservableObject {
         let result = try await worker.decoded(SongInfo.self,"song_info",arguments())
         info = result; bank = result.bank
         if !result.charts.contains(where: { $0.id == chart }) {
-            chart = result.charts.first(where: { $0.id == 1 })?.id ?? result.charts.first?.id ?? -1
+            chart = result.default_chart ?? result.charts.first(where: { $0.id == 1 })?.id ?? result.charts.first?.id ?? -1
         }
     }
     private func updateLayer(_ worker: BackgroundCore, preferred: String = "") async throws {
@@ -194,7 +197,7 @@ final class SongStudio: NSObject, ObservableObject {
             if preview {
                 useBGA = false; useLayer = false
                 if chart >= 0 {
-                    try await loadPreviewAudio(worker)
+                    status = try await loadPreviewAudio(worker) ?? "就绪"
                 }
             }
         }
@@ -238,7 +241,8 @@ final class SongStudio: NSObject, ObservableObject {
     }
     func choose(_ kind: String) {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false
-        panel.title = tr(kind == "chart" ? "选择配套 .1 谱面" : kind == "bga" ? "选择 BGA" : "选择 Layer")
+        panel.title = tr(kind == "chart" ? (isSDVX ? "请选择 VOX 谱面" : "选择配套 .1 谱面") : kind == "bga" ? "选择 BGA" : "选择 Layer")
+        if kind == "chart", isSDVX, let vox = UTType(filenameExtension:"vox") { panel.allowedContentTypes = [vox] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if kind == "chart" { chartPath = url.path; refresh() }
         else { setVisualPath(kind,url.path) }
@@ -260,13 +264,14 @@ final class SongStudio: NSObject, ObservableObject {
         }
         return options()
     }
-    private func loadPreviewAudio(_ worker: BackgroundCore) async throws {
+    private func loadPreviewAudio(_ worker: BackgroundCore) async throws -> String? {
         let selection = audioSelection
         let result = try await worker.decoded(PreviewInfo.self,"prepare_song",arguments())
         guard let path = result.path else { throw BackendError(message:"预览未生成") }
         player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
         audioSelectionLoaded = selection
         model.mediaControls.refresh()
+        return result.warnings?.first
     }
     func preview(autoplay: Bool = true) {
         guard !busy else { return }
@@ -275,17 +280,24 @@ final class SongStudio: NSObject, ObservableObject {
             status = autoplay ? "播放中" : "就绪"
             return
         }
+        let keepTime = isSDVX && audioSelectionLoaded?.dropLast() == audioSelection.dropLast()
+        let position = keepTime ? player.currentTime() : .zero
         player.pause()
         run("正在准备预览…") { [self] in
+            let warning: String?
             if originalAudio, let originalAsset {
                 let result = try await model.decodedRequest(PreviewInfo.self,"asset",["asset":originalAsset.id])
                 guard let path = result.path else { throw BackendError(message:"预览未生成") }
                 player.replaceCurrentItem(with:AVPlayerItem(url:URL(fileURLWithPath:path)))
+                warning = nil
             } else {
-                try await loadPreviewAudio(connect())
+                warning = try await loadPreviewAudio(connect())
+            }
+            if position.isNumeric && position.seconds > 0 {
+                await player.seek(to:position,toleranceBefore:.zero,toleranceAfter:.zero)
             }
             if autoplay { player.play() }
-            status = autoplay ? "播放中" : "就绪"
+            status = warning ?? (autoplay ? "播放中" : "就绪")
             model.mediaControls.refresh()
         }
     }

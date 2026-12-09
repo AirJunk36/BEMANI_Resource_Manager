@@ -18,7 +18,7 @@ VIDEO_EXT = {".mp4", ".wmv", ".mpg", ".mpeg", ".avi", ".webm", ".m4v", ".mov", "
 AUDIO_EXT = {".wav", ".ogg", ".mp3", ".flac", ".wma", ".s3v", ".2dx", ".sd9", ".s3p", ".ssp", ".m4a", ".aac", ".aif", ".aiff", ".opus"}
 MEDIA_EXT = VIDEO_EXT | AUDIO_EXT
 RESOURCE_EXT = IMAGE_EXT | {".ifs", ".bin", ".idx", ".idr", ".gcz", ".gcr", ".moc3"}
-SUPPORTED_EXT = RESOURCE_EXT | MEDIA_EXT
+SUPPORTED_EXT = RESOURCE_EXT | MEDIA_EXT | {".vox"}
 
 
 def catalog_kind(path: Path):
@@ -217,7 +217,13 @@ def open_package(path: Path, cancelled=lambda: False) -> Package:
         if ext == ".bin":
             with path.open("rb") as file:
                 renamed_ifs = file.read(4) == b"\x6c\xad\x8f\x89"
-        if ext == ".ifs" or renamed_ifs:
+        if ext == ".vox":
+            from .sdvx_chart import read_chart
+            chart = read_chart(path)
+            package.format = "vox"
+            bpm = f"{min(chart.bpms):g}" if min(chart.bpms) == max(chart.bpms) else f"{min(chart.bpms):g}–{max(chart.bpms):g}"
+            package.assets.append(Asset(path.name,"文件",path,path.stat().st_size,f"VOX {chart.version} · {bpm} BPM"))
+        elif ext == ".ifs" or renamed_ifs:
             package.format = "ifs"
             package.archive = IFS(str(path), super_abort_if_bad=True)
             for f in package.archive.tree.all_files:

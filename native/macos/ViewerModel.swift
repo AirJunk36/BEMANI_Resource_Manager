@@ -51,7 +51,7 @@ final class ViewerModel: ObservableObject {
     @Published var selectedItem: String?
     @Published var package: PackageInfo? {
         didSet {
-            songAvailable = package.map { Self.isSongBank($0.path) || $0.assets.contains { $0.kind == "音频包" && Self.isSongBank($0.name) } } ?? false
+            songAvailable = package.map { $0.sdvx_song == true || Self.isSongBank($0.path) || $0.assets.contains { $0.kind == "音频包" && Self.isSongBank($0.name) } } ?? false
             animationsByID = Dictionary(uniqueKeysWithValues: (package?.animations ?? []).map { ($0.id, $0) })
             assetsByID = Dictionary(uniqueKeysWithValues: (package?.assets ?? []).map { ($0.id, $0) })
             contentQuery = nil

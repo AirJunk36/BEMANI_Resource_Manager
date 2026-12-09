@@ -169,7 +169,8 @@ public sealed partial class MainWindow : Window
         UndoReplacementMenuItem.IsEnabled = package?.Can_undo == true && !working;
         SaveReplacementMenuItem.IsEnabled = package?.Modified == true && !working;
         SongExportMenuItem.IsEnabled = !working && package is not null && package.Format!="live2d" &&
-            (package.Path.EndsWith(".2dx", StringComparison.OrdinalIgnoreCase) || package.Assets.Any(a => a.Kind is "音频" or "音频包" or "视频") || package.Animations.Count > 0);
+            (package.Sdvx_song || package.Path.EndsWith(".2dx", StringComparison.OrdinalIgnoreCase) ||
+            package.Assets.Any(a => a.Kind is "音频" or "音频包" or "视频") || package.Animations.Count > 0);
         MP4ExportMenuItem.IsEnabled = !working && (animation is not null || asset?.Kind == "视频");
         GIFExportMenuItem.IsEnabled = MP4ExportMenuItem.IsEnabled;
         DraftIndicator.Text = Tr(package?.Modified == true ? $"副本 · {package.Change_count} 次修改" : "");

@@ -190,6 +190,7 @@ struct PackageInfo: Decodable {
     let engine: EngineInfo?
     var format: String? = nil
     var song_preview: Bool? = nil
+    var sdvx_song: Bool? = nil
     var song_title: String? = nil
     var song_artist: String? = nil
     var displayTitle: String {

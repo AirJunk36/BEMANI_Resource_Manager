@@ -4,7 +4,14 @@ import SwiftUI
 
 struct SongBank: Decodable, Identifiable { let id: String; let name: String }
 struct SongChart: Decodable, Identifiable { let id: Int; let name: String; let bank: String? }
-struct SongInfo: Decodable { let banks: [SongBank]; let bank: String; let charts: [SongChart]; let needs_chart: Bool }
+struct SongInfo: Decodable {
+    let banks: [SongBank]
+    let bank: String
+    let charts: [SongChart]
+    let needs_chart: Bool
+    let sdvx: Bool?
+    let default_chart: Int?
+}
 
 struct SongStudioHost<Content: View>: View {
     @StateObject private var studio: SongStudio
@@ -56,9 +63,15 @@ struct SongExportView: View {
                                 Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
                                 Button(tr("选择谱面…")) { studio.choose("chart") }
                             }
+                            if studio.isSDVX {
+                                HStack {
+                                    Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects)
+                                    Toggle(tr("循环"),isOn:$model.loop)
+                                }.toggleStyle(.checkbox)
+                            }
                             if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
                         }
-                        HStack {
+                        if !studio.isSDVX { HStack {
                             Button(tr("全部")) {
                                 let all = (studio.bgaPath.isEmpty || studio.useBGA) && (studio.layerPath.isEmpty || studio.useLayer)
                                 studio.useBGA = !all && !studio.bgaPath.isEmpty
@@ -69,7 +82,7 @@ struct SongExportView: View {
                             Toggle(tr("循环"),isOn:$model.loop)
                             Spacer()
                             Menu(tr("选择素材")) { Button(tr("BGA…")) { studio.choose("bga") }; Button(tr("Layer…")) { studio.choose("layer") } }
-                        }.toggleStyle(.checkbox)
+                        }.toggleStyle(.checkbox) }
                         if studio.useLayer && !studio.layerChoices.isEmpty {
                             HStack {
                                 Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text(tr($0.name)).tag($0.id) } }
@@ -96,6 +109,7 @@ struct SongExportView: View {
                             Picker(tr("音频包"),selection:$studio.bank) { ForEach(info.banks) { Text(tr($0.name)).tag($0.id) } }
                             Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
                             Button(tr("选择谱面…")) { studio.choose("chart") }
+                            if studio.isSDVX { Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects) }
                         }
                         if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
                     }
@@ -103,7 +117,7 @@ struct SongExportView: View {
                     }
                     }
                 }
-            }.frame(height:previewOnly ? (studio.layerStates.isEmpty ? 120 : 175) : nil)
+            }.frame(height:previewOnly ? (studio.isSDVX ? 72 : studio.layerStates.isEmpty ? 120 : 175) : nil)
                 .frame(maxHeight:previewOnly ? nil : studio.videoMode ? 330 : 130).disabled(studio.busy)
             Text(tr(studio.status)).font(.caption).lineLimit(2).textSelection(.enabled)
             HStack {

@@ -121,7 +121,7 @@ struct ViewerWindow: View {
             } else {
                 Button(tr("动画信息")) { model.inspectAnimation() }.disabled(model.animation == nil || model.working)
             }
-            if let song {
+            if let song, model.package?.sdvx_song != true {
                 SongKeysoundListButton(studio:song)
             } else {
                 Button(tr("素材列表")) { model.showLayers = true }.disabled(model.animation == nil || model.working)

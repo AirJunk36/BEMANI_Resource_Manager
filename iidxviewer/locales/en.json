@@ -1,4 +1,11 @@
 {
+  "谱面音效": "Chart Effects",
+  "VOX 谱面过大": "VOX chart is too large.",
+  "VOX 谱面格式无效": "Invalid VOX chart.",
+  "请选择 VOX 谱面": "Choose a VOX chart.",
+  "未找到 SDVX 游戏音效包，未混入触发音效": "The SDVX sound bank was missing. Trigger sounds were omitted.",
+  "部分 SDVX 效果未识别": "Some SDVX effects were unrecognized.",
+  "SDVX 主音频为空": "The SDVX audio track is empty.",
   "Note 序号": "Note number",
   "查找键音": "Find keysound",
   "试听键音": "Play keysound",
