@@ -114,21 +114,22 @@ class Animation:
 
     @cached_property
     def length(self):
-        # Root timelines can be a one-frame wrapper around a longer sprite.
-        def duration(movie, tl, visited):
-            if id(tl) in visited:
-                return 1
-            visited = visited | {id(tl)}
-            length = max(len(tl.frames), 1)
-            for code, placement in tl.tags:
-                if code != 127 or "character" not in placement:
-                    continue
-                resolved = movie.definition(placement["character"])
+        length, seen = 1, set()
+        pending = [(self.movie, self.timeline)]
+        while pending:
+            movie, timeline = pending.pop()
+            if id(timeline) in seen:
+                continue
+            seen.add(id(timeline))
+            length = max(length, len(timeline.frames))
+            characters = {value["character"] for code, value in timeline.tags
+                          if code == 127 and "character" in value}
+            for character in characters:
+                resolved = movie.definition(character)
                 if resolved and resolved[1][0] == "sprite":
-                    child, (_, timeline) = resolved
-                    length = max(length, duration(child, timeline, visited))
-            return length
-        return duration(self.movie, self.timeline, set())
+                    child, (_, sprite) = resolved
+                    pending.append((child, sprite))
+        return length
 
 
 class AP2:
@@ -409,16 +410,12 @@ class Shape:
     primitives: list
 
 
-def read_shape(data, endian):
+def read_shape(data, endian, *, names_only=False):
     r = Reader(data, endian)
     if r.u32(0) != 0x47453244:
         raise ValueError("GE2D 字节序或标识无效")
     nv, nu, nc, nn, np = r.values("HHHHH", 20)
     vo, uo, co, no, po = r.values("IIIII", 32)
-    vertices = [r.values("ff", vo + i * 8) for i in range(nv)]
-    uvs = [r.values("ff", uo + i * 8) for i in range(nu)]
-    if any(not math.isfinite(v) or abs(v) > 1e7 for pt in vertices + uvs for v in pt):
-        raise ValueError("GE2D 坐标无效")
     names = []
     for i in range(nn):
         off = r.u32(no + i * 4)
@@ -426,6 +423,12 @@ def read_shape(data, endian):
         if off >= len(data) or end < 0:
             raise ValueError("GE2D 纹理名无效")
         names.append(data[off:end].decode("utf8", "replace"))
+    if names_only:
+        return names if nu else []
+    vertices = [r.values("ff", vo + i * 8) for i in range(nv)]
+    uvs = [r.values("ff", uo + i * 8) for i in range(nu)]
+    if any(not math.isfinite(v) or abs(v) > 1e7 for pt in vertices + uvs for v in pt):
+        raise ValueError("GE2D 坐标无效")
     primitives = []
     for i in range(np):
         off = po + i * 16

@@ -57,16 +57,19 @@ class Scene:
         if self.playback:
             self.playback.close()
         self.playback = self.package = self.animation = self.controls = None
-        self.texture_sources.clear(); self.geometry.clear(); self.sizes.clear(); self.atlases.clear(); self.masks.clear();self.rect_masks.clear()
+        self.texture_sources.clear(); self.geometry.clear(); self.images.clear(); self.sizes.clear(); self.atlases.clear(); self.masks.clear();self.rect_masks.clear()
 
     def __init__(self, package, animation):
         self.package, self.animation = package, animation
         self.issues = set(animation.movie.warnings)
         self.texture_sources, self.geometry = {}, {}
-        self.sizes = {}
+        self.sizes, self.images = {}, {}
         self.masks = {}
         self.rect_masks={}
         self.next_mask = 1
+        resolver = getattr(package, "afp_resolver", None)
+        if resolver is not None:
+            resolver.prepare(animation.movie)
         self.playback = None if getattr(animation,"legacy",False) else Playback(package,animation,self.issues)
         from .afp_hosts import canvas,military_actor,motion_clip
         self.rect=canvas(package,animation)
@@ -110,6 +113,18 @@ class Scene:
             image = self.texture(name, owner)
             self.sizes[key] = image.size if image is not None else None
         return self.sizes[key]
+
+    def image_geometry(self, name, owner):
+        key = id(owner), name
+        if key not in self.images:
+            source = self.texture_package(name, owner)
+            size = self.size(name, source)
+            geometry = None
+            if size:
+                w, h = size
+                geometry = ((0,0,0,0),(w,0,1,0),(0,h,0,1),(0,h,0,1),(w,0,1,0),(w,h,1,1)), source
+            self.images[key] = geometry
+        return self.images[key]
 
     def shape(self, name, owner=None):
         owner = owner or self.package
@@ -195,21 +210,19 @@ class Scene:
             mode = obj.get("blend", blend)
             if mode not in AFP_BLENDS:self.issues.add(f'未识别的 AFP 混合模式：{mode}')
             kind, data = definition
-            owner = child.movie.asset_package(self.package)
             number=getattr(child,'hp_digit',digit)
             if child.name=='body' and self.actor_index is not None:
                 self.draw_actor(child,transform,mul,plus,masks,target)
             elif kind == "sprite":
                 self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number)
             elif kind == "image":
-                texture_owner = self.texture_package(data, owner)
-                size = self.size(data, texture_owner)
-                if size:
-                    w, h = size
-                    vertices = ((0,0,0,0),(w,0,1,0),(0,h,0,1),(0,h,0,1),(w,0,1,0),(w,h,1,1))
+                geometry = self.image_geometry(data, child.movie.asset_package(self.package))
+                if geometry:
+                    vertices, texture_owner = geometry
                     target.append(Draw(data, vertices, transform, mul, plus, AFP_BLENDS.get(mode,0), masks, child.layer_key,
                                        package=texture_owner if texture_owner is not self.package else None))
             else:
+                owner = child.movie.asset_package(self.package)
                 for name, vertices, color, texture_owner in self.shape(data, owner):
                     if number is not None and name=='hp_num0':
                         name=f'hp_num{number}'

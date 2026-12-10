@@ -4,6 +4,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 from PySide6.QtGui import QGuiApplication
@@ -20,13 +21,15 @@ def tag(code, payload):
     return struct.pack("<I", code << 22 | len(payload)) + payload
 
 
-def placement(character):
-    return tag(127, struct.pack("<IHHHxx", 2, 1, 0, character))
+def placement(character, depth=1):
+    return tag(127, struct.pack("<IHHHxx", 2, depth, 0, character))
 
 
-def timeline(*tags, frames=1):
+def timeline(*tags, frames=1, at=0):
     header = struct.pack("<HHIIIII", 0, 0, frames, len(tags), 0, 24, 24 + frames * 4)
-    return header + struct.pack("<I", len(tags) << 20) + bytes(4 * (frames - 1)) + b"".join(tags)
+    index = [0] * frames
+    index[at] = len(tags) << 20
+    return header + struct.pack(f"<{frames}I", *index) + b"".join(tags)
 
 
 def movie(root, strings, export=None, imports=()):
@@ -51,7 +54,7 @@ def movie(root, strings, export=None, imports=()):
     return header + root + exports + groups + entries + string_table
 
 
-def pack(path, afp, texture=None):
+def pack(path, afp, texture=None, texture_name="tile"):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -59,7 +62,7 @@ def pack(path, afp, texture=None):
         (folder / "afp" / path.stem).write_bytes(afp)
         if texture:
             (folder / "tex").mkdir()
-            Image.new("RGBA", (16, 16), texture).save(folder / "tex" / "tile.png")
+            Image.new("RGBA", (16, 16), texture).save(folder / "tex" / f"{texture_name}.png")
         make_ifs(folder, path)
 
 
@@ -138,6 +141,30 @@ class ExternalAssetTests(unittest.TestCase):
                 self.assertEqual(renderer.render(0).pixelColor(4, 4).getRgb(), (255, 255, 0, 255))
                 self.assertFalse(renderer.issues)
                 self.assertNotIn("tex/tile.png", package.files)
+                renderer.close()
+            finally:
+                package.close()
+
+    def test_late_language_texture_and_absent_texture_are_resolved_before_playback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "33_Sparkle_Shower" / "data" / "graphic" / "0"
+            source = folder / "title.ifs"
+            localized = folder / "title_j.ifs"
+            image = tag(131, struct.pack("<IHH", 0, 1, 0))
+            missing = tag(131, struct.pack("<IHH", 0, 2, 12))
+            late = timeline(image, missing, placement(1), placement(2, 2), frames=2, at=1)
+            pack(source, movie(late, ("cardless_ic", "absent")))
+            pack(localized, movie(timeline(), ()), "orange", "cardless_ic")
+            package = open_package(source)
+            try:
+                resolver = package.afp_resolver
+                with patch("iidxviewer.afp_imports.os.walk", side_effect=AssertionError("Version tree scanned")):
+                    renderer = SceneRenderer(package, package.animations[0])
+                with patch.object(resolver, "search_file", side_effect=AssertionError("Frame searched disk")):
+                    self.assertEqual(renderer.render(0).pixelColor(4, 4).alpha(), 0)
+                    self.assertEqual(renderer.render(1).pixelColor(4, 4).getRgb(), (255, 165, 0, 255))
+                    self.assertIn("缺少纹理：absent", renderer.issues)
+                    self.assertNotIn("缺少纹理：cardless_ic", renderer.issues)
                 renderer.close()
             finally:
                 package.close()

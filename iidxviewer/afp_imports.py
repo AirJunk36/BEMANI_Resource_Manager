@@ -1,13 +1,15 @@
 """Resolve AP2 movie and texture references against the original game version."""
+from itertools import chain
 import os
 from pathlib import Path, PurePosixPath
 import re
 from weakref import ref
 
-from .afp import load_movie
+from .afp import load_movie, read_shape
 from .resources import Package, load_ifs_files
 
 ARCHIVES = {".ifs", ".bin"}
+LANGUAGE_SUFFIXES = ("j", "a", "k", "c", "e")
 GRAPHICS = {"graphic", "graphics", "graph", "graph_data"}
 SHARED = (
     "common", "common_j", "gameparts", "gameparts_j", "graph", "graph_j",
@@ -40,6 +42,8 @@ class AfpResolver:
         self.archives = {}
         self.movies = {(id(package), "afp/" + movie.name): movie for movie in movies}
         self.linked = set()
+        self.prepared = set()
+        self.companions = {}
         self.files = {}
         self.index = None
 
@@ -50,6 +54,7 @@ class AfpResolver:
         self.archives.clear()
         self.movies.clear()
         self.files.clear()
+        self.companions.clear()
 
     def check(self):
         if self.cancelled():
@@ -58,8 +63,8 @@ class AfpResolver:
     def directory(self, package):
         return (self.origin if package is self.primary() else package.path).parent
 
-    def archive_paths(self, package, name):
-        """Probe usual locations first, then index filenames once on a miss."""
+    def archive_paths(self, package, name, names=(), *, scan=False):
+        """Probe system graphics directories, with whole-version lookup for explicit imports."""
         folder = self.directory(package)
         directories = [folder]
         for parent in (folder, *folder.parents):
@@ -67,7 +72,7 @@ class AfpResolver:
                 break
             if parent.name.casefold() in GRAPHICS:
                 directories.extend((parent, parent / "1", parent / "0"))
-        names = (name, *SHARED) if name else SHARED
+        names = (name, *names) if name else names
         seen = {self.origin, package.path}
         for stem in dict.fromkeys(names):
             for directory in dict.fromkeys(directories):
@@ -79,6 +84,8 @@ class AfpResolver:
                     self.check()
                     if path.is_file() and path.resolve().is_relative_to(self.root):
                         yield path.resolve()
+        if self.index is None and not scan:
+            return
         if self.index is None:
             index = {}
             for directory, folders, names_on_disk in os.walk(self.root):
@@ -150,7 +157,7 @@ class AfpResolver:
             match = self.export(primary, name, symbol)
             if match:
                 return match
-        for path in self.archive_paths(package, name):
+        for path in self.archive_paths(package, name, SHARED, scan=True):
             archive = self.archive(path)
             if archive is not None:
                 match = self.export(archive, name, symbol)
@@ -188,8 +195,48 @@ class AfpResolver:
         primary = self.primary()
         if primary is not None and owner is not primary and filename in primary.files:
             return primary, primary.files[filename]
-        for path in self.archive_paths(owner, label(filename)):
+        key = id(owner)
+        if key not in self.companions:
+            stem = (self.origin if owner is primary else owner.path).stem.casefold()
+            base, _, suffix = stem.rpartition("_")
+            if suffix not in LANGUAGE_SUFFIXES:
+                base = stem
+            family = tuple(name for name in (base, *(f"{base}_{language}" for language in LANGUAGE_SUFFIXES))
+                           if name != stem)
+            self.companions[key] = tuple(self.archive_paths(owner, "", (*family, *SHARED)))
+        paths = self.archive_paths(owner, label(filename))
+        for path in chain(self.companions[key], paths):
             archive = self.archive(path)
             if archive is not None and filename in archive.files:
                 return archive, archive.files[filename]
         return None
+
+    def prepare(self, movie):
+        """Cache late texture and geometry references before the first frame."""
+        if id(movie) in self.prepared:
+            return
+        self.prepared.add(id(movie))
+        primary = self.primary()
+        owner = movie.asset_package(primary)
+        endians = {}
+        for kind, name in movie.definitions.values():
+            if kind == "image":
+                primary.texture_source(name, owner)
+            elif kind == "shape":
+                match = primary.lookup_file("geo/" + name, owner)
+                if match is None:
+                    continue
+                source, asset = match
+                try:
+                    if id(source) not in endians:
+                        magic = source.files.get("magic")
+                        endians[id(source)] = ">" if magic and magic.read() == b"NGPF" else "<"
+                    textures = read_shape(asset.read(), endians[id(source)], names_only=True)
+                except (ValueError, OSError):
+                    continue
+                for texture in textures:
+                    primary.texture_source(texture, source)
+        for reference, _ in movie.links.values():
+            provider = reference()
+            if provider is not None:
+                self.prepare(provider)
