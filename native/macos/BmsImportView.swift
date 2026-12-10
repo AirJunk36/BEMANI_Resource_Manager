@@ -46,7 +46,8 @@ struct BmsImportView: View {
     private var selectedCharts: [Chart] { charts.filter(\.included) }
     private var uniqueSlots: Bool { Set(selectedCharts.map(\.slot)).count == selectedCharts.count }
     private var defaultDatabase: String {
-        let location = home.appendingPathComponent("bms-reference/data/info/0/music_data.bin")
+        let core = Backend.embeddedCore(near: home) ?? home
+        let location = core.appendingPathComponent("bms-reference/data/info/0/music_data.bin")
         return FileManager.default.fileExists(atPath: location.path) ? tr("内置 IIDX 34 曲库") : ""
     }
 

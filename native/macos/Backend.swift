@@ -41,13 +41,17 @@ final class Backend {
     var serial = 0
     var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
 
+    nonisolated static func embeddedCore(near home: URL) -> URL? {
+        let candidates = [Bundle.main.resourceURL?.appendingPathComponent("Core"),
+                          home.appendingPathComponent("BEMANI素材管理器.app/Contents/Resources/Core")].compactMap { $0 }
+        return candidates.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("backend.py").path) }
+    }
+
     init(home: URL, background: Bool = false) throws {
         self.background = background
         cache = FileManager.default.temporaryDirectory.appendingPathComponent("iidx-swiftui-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-        let candidates = [Bundle.main.resourceURL?.appendingPathComponent("Core"),
-                          home.appendingPathComponent("BEMANI素材管理器.app/Contents/Resources/Core")].compactMap { $0 }
-        let embedded = candidates.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("backend.py").path) }
+        let embedded = Self.embeddedCore(near: home)
         let core = embedded ?? home
         let python = embedded == nil ? home.appendingPathComponent(".venv/bin/python") : core.appendingPathComponent("bin/python3")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
