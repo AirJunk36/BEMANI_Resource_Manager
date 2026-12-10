@@ -14,6 +14,7 @@ from iidxviewer.gpu import GpuDevice, GpuSceneRenderer, GpuUnavailable
 from iidxviewer.picking import pick
 from iidxviewer.render import SceneRenderer
 from iidxviewer.resources import open_package
+from iidxviewer.service import ResourceService
 from tests.test_replacements import make_ifs
 
 
@@ -224,3 +225,64 @@ class ExternalAssetTests(unittest.TestCase):
                     finally:
                         renderer.close()
                         package.close()
+
+    def test_pick_matching_external_packs_and_disable_without_stale_frames(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            folder = base / "33_Sparkle_Shower" / "data" / "graphic" / "0"
+            original = folder / "title.ifs"
+            japanese = folder / "title_j.ifs"
+            english = folder / "title_a.ifs"
+            unrelated = folder / "common.ifs"
+            empty = movie(timeline(), ())
+            shape = tag(132, struct.pack("<HH", 0, 1))
+            pack(original, movie(timeline(shape, placement(1)), ()),
+                 shape=geometry(0x43, (0, 0, 1, 1)))
+            pack(japanese, empty, "blue", "label")
+            pack(english, empty, "red", "label")
+            pack(unrelated, empty, "green", "other")
+            wrong_version = base / "26_ROOTAGE" / "data" / "graphic" / "title_j.ifs"
+            pack(wrong_version, empty, "pink", "label")
+            originals = {path: path.read_bytes() for path in (original, japanese, english, unrelated, wrong_version)}
+            directory = base / "cache"
+            export_dir = base / "export"
+            directory.mkdir(); export_dir.mkdir()
+            service = ResourceService(directory)
+            worker = ResourceService(export_dir)
+
+            def frame_color(core):
+                reply = core.render(0, 0, renderer="cpu")
+                with Image.open(reply["path"]) as image:
+                    return image.convert("RGBA").getpixel((4, 5))
+
+            def choose(mode, *paths):
+                return service.dispatch(dict(method="set_external_assets",
+                                             external_assets=dict(mode=mode, paths=[str(p) for p in paths])))
+
+            try:
+                info = service.open(original)
+                self.assertEqual(info["external_assets"], {"mode": "auto", "paths": []})
+                self.assertEqual(frame_color(service), (0, 0, 255, 255))
+                catalog = service.dispatch({"method": "external_assets"})
+                self.assertEqual([(Path(item["path"]).name, item["matches"]) for item in catalog["candidates"]],
+                                 [("title_j.ifs", ["tex/label.png"]), ("title_a.ifs", ["tex/label.png"])])
+                with self.assertRaisesRegex(ValueError, "请选择列表中的外部素材"):
+                    choose("manual", unrelated)
+                with self.assertRaisesRegex(ValueError, "请选择列表中的外部素材"):
+                    choose("manual", wrong_version)
+                choose("manual", english, japanese)
+                self.assertEqual(frame_color(service), (255, 0, 0, 255))
+                context = service.dispatch({"method": "export_context", "animation": 0})
+                worker.dispatch({"method": "open", **context})
+                self.assertEqual(frame_color(worker), (255, 0, 0, 255))
+                choose("off")
+                self.assertEqual(frame_color(service)[3], 0)
+                context = service.dispatch({"method": "export_context", "animation": 0})
+                worker.dispatch({"method": "open", **context})
+                self.assertEqual(frame_color(worker)[3], 0)
+                choose("auto")
+                self.assertEqual(frame_color(service), (0, 0, 255, 255))
+                self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+            finally:
+                worker.close()
+                service.close()

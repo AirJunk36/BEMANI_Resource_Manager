@@ -312,7 +312,8 @@ class Editor:
         candidate = None
         try:
             writer.write(asset, source, destination, whole)
-            candidate = open_package(destination, origin=original)
+            resolver = package.afp_resolver
+            candidate = open_package(destination, origin=original, external=resolver.settings if resolver else None)
             if any("缺少关联" in warning for warning in candidate.warnings):
                 raise ValueError("缺少关联素材，请选择完整资源包。")
             name = asset.name if asset is not None and not whole else None
@@ -330,13 +331,13 @@ class Editor:
             shutil.rmtree(outer, ignore_errors=True)
             raise
 
-    def undo(self, original):
+    def undo(self, original, *, external=None):
         session = self.session(original)
         if not session or not session.steps:
             raise ValueError("没有可撤销的替换")
         last = session.steps[-1]
         path = session.steps[-2].folder / original.name if len(session.steps) > 1 else original
-        candidate = open_package(path, origin=original)
+        candidate = open_package(path, origin=original, external=external)
         try:
             if last.target and last.target["kind"] == "ifs_track":
                 parent = next(a for a in candidate.assets if a.name == last.target["parent"] and a.kind == "音频包")

@@ -126,7 +126,8 @@ public sealed record AnimationItem(int Id, string Name, int Length, double Fps, 
 public sealed record AssetItem(int Id, string Name, string Kind, long Size, string Details, bool Replaceable = false);
 public sealed record PackageInfo(string Path, List<AssetItem> Assets, List<AnimationItem> Animations, List<string> Warnings,
     bool Modified = false, int Change_count = 0, bool Can_undo = false, string? Selected_asset = null, string? Edit_notice = null, EngineInfo? Engine = null, string? Format = null, bool Song_preview = false,
-    string? Song_title = null, string? Song_artist = null, bool Sdvx_song = false)
+    string? Song_title = null, string? Song_artist = null, bool Sdvx_song = false,
+    ExternalAssetSettings? External_assets = null)
 {
     public string DisplayTitle { get { string title=string.Join(" · ",new[] {System.IO.Path.GetFileName(Path),Song_title,Song_artist}.Where(s=>!string.IsNullOrWhiteSpace(s)));return Modified?I18n.ExportName(title,"resource",true):title; } }
 }

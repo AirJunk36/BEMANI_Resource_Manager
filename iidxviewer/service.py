@@ -352,11 +352,12 @@ class ResourceService:
         return {**title,"path": str(self.original_path or p.path), "assets": [self.asset_info(i, a) for i, a in enumerate(p.assets)], "animations": [self.animation_info(i, a) for i, a in enumerate(p.animations)], "warnings": p.warnings,
                 "modified": changes > 0, "change_count": changes, "can_undo": changes > 0,
                 "selected_asset": self.selected_asset, "edit_notice": self.edit_notice, "engine": self.engine,"format":p.format,"song_preview":song_preview,
-                "sdvx_song":bool(sdvx)}
+                "sdvx_song":bool(sdvx),
+                "external_assets":p.afp_resolver.settings.info() if p.afp_resolver else None}
 
-    def open(self, path, *, origin=None):
+    def open(self, path, *, origin=None, external=None):
         path = Path(path).resolve()
-        package = open_package(self.editor.path(path), origin=origin or path)
+        package = open_package(self.editor.path(path), origin=origin or path, external=external)
         if not path.is_relative_to(self.cache.resolve()):
             self.protected_roots.add(path.parent)
         self.engine = detect(path, package.format)
@@ -374,10 +375,16 @@ class ResourceService:
         self.package_id += 1
         self.inspection_dll = None
         self.inspection_dll_error = None
-        self.clear_renderers()
         self.prune_previews(all=True)
         self.layer_controls.clear()
-        self.raw_frames.clear()
+        self.clear_animation_previews()
+        # Archive trees and script clips contain cycles, including native pixel
+        # buffers not reflected in Python's allocation-based GC thresholds.
+        # Collect at package boundaries, never in the playback loop.
+        gc.collect()
+
+    def clear_animation_previews(self):
+        self.clear_renderers()
         if self.gpu:
             self.gpu.reset_textures()
         for old in self.frames.values():
@@ -386,10 +393,30 @@ class ResourceService:
             except OSError:
                 pass
         self.frames.clear()
-        # Archive trees and script clips contain cycles, including native pixel
-        # buffers not reflected in Python's allocation-based GC thresholds.
-        # Collect at package boundaries, never in the playback loop.
-        gc.collect()
+
+    def external_assets(self, request, *, apply=False):
+        resolver = self.package.afp_resolver
+        if resolver is None:
+            raise ValueError("此素材包不支持外部素材")
+        if not apply:
+            return dict(candidates=resolver.candidates(), **resolver.settings.info())
+        settings = resolver.selection(request.get("external_assets"))
+        if settings.mode == "manual":
+            offered = {item["path"] for item in resolver.candidates()}
+            if any(str(path) not in offered or not path.is_file() for path in settings.paths):
+                raise ValueError("请选择列表中的外部素材")
+        if settings != resolver.settings:
+            self.clear_animation_previews()
+            resolver.configure(settings)
+            self.package_id += 1
+            for animation in self.package.animations:
+                animation.__dict__.pop("length", None)
+            hidden = {index: control.hidden for index, control in self.layer_controls.items() if control.hidden}
+            self.layer_controls.clear()
+            for index, layers in hidden.items():
+                self.controls(index).hidden.update(layers)
+        return dict(external_assets=resolver.settings.info(),
+                    animations=[self.animation_info(i, animation) for i, animation in enumerate(self.package.animations)])
 
     def replace(self, request):
         scope = request.get("scope", "asset")
@@ -560,12 +587,14 @@ class ResourceService:
             return {"root": str(self.root), "files": [{"path": str(e.path), "relative": e.relative, "name": e.path.name, "version": e.version, "kind": e.kind, "size": e.size, "song_title": title} for e,title in annotate(entries)]}
         if method == "open":
             self.protected_roots.update(Path(p).resolve() for p in request.get('protected_roots',[]))
-            return self.open(request["path"], origin=request.get("context_path"))
+            return self.open(request["path"], origin=request.get("context_path"), external=request.get("external_assets"))
         if method == "probe_engine":
             return detect(request["path"])
         if not self.package:
             raise ValueError("请先打开资源文件")
         if method=='info':return self.info()
+        if method in {"external_assets", "set_external_assets"}:
+            return self.external_assets(request, apply=method == "set_external_assets")
         if method in {'live2d_info','live2d_details','live2d_edit','live2d_save'}:
             if self.package.format!='live2d':raise ValueError('请选择 Live2D 模型')
             doc=self.package.archive
@@ -659,6 +688,7 @@ class ResourceService:
                 pose=[dict(index=i,value=doc.values[name]) for i,name in enumerate(doc.parameter_ids) if name in doc.values]
             return dict(path=str(source),context_path=str(self.original_path),live2d_pose=pose,modified=self.change_count>0,
                         protected_roots=[str(p) for p in self.protected_roots],
+                        external_assets=self.package.afp_resolver.settings.info() if self.package.afp_resolver else None,
                         hidden_layers=sorted(self.controls(int(request['animation'])).hidden) if 'animation' in request else [])
         if method == 'audio_export_info':
             name, _ = original_audio(self.package.assets[int(request['asset'])], probe=True,replaced=self.change_count>0)
@@ -690,7 +720,8 @@ class ResourceService:
         if method == "replace":
             return self.replace(request)
         if method == "undo_replace":
-            candidate, selected = self.editor.undo(self.original_path)
+            resolver = self.package.afp_resolver
+            candidate, selected = self.editor.undo(self.original_path, external=resolver.settings if resolver else None)
             self.accept_package(candidate)
             self.selected_asset = selected
             self.edit_notice = "已撤销替换。"

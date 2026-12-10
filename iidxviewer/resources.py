@@ -243,7 +243,7 @@ def load_ifs_files(package, cancelled):
         package.files[name] = asset
 
 
-def open_package(path: Path, cancelled=lambda: False, *, origin=None) -> Package:
+def open_package(path: Path, cancelled=lambda: False, *, origin=None, external=None) -> Package:
     if path.suffix.lower()=='.moc3' or path.name.lower().endswith('.model3.json'):
         from .live2d import open_live2d
         return open_live2d(path)
@@ -265,7 +265,7 @@ def open_package(path: Path, cancelled=lambda: False, *, origin=None) -> Package
             load_ifs_files(package, cancelled)
             from .afp import load_animations
             package.animations, package.warnings = load_animations(
-                package, cancelled, origin=origin)
+                package, cancelled, origin=origin, external=external)
         elif ext == ".ssp":
             from .ssp import SSPArchive
             package.format = "ssp"

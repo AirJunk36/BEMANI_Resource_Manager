@@ -322,7 +322,7 @@ def load_movie(package, name):
     return movie
 
 
-def load_animations(package, cancelled, *, origin=None):
+def load_animations(package, cancelled, *, origin=None, external=None):
     animations, warnings = [], []
     movies = []
     for name in package.files:
@@ -336,7 +336,7 @@ def load_animations(package, cancelled, *, origin=None):
             warnings.append(f"{name}：{exc}")
     if movies:
         from .afp_imports import AfpResolver
-        package.afp_resolver = AfpResolver(package, movies, origin or package.path, cancelled)
+        package.afp_resolver = AfpResolver(package, movies, origin or package.path, cancelled, external)
         for movie in movies:
             package.afp_resolver.link(movie)
     for movie in movies:

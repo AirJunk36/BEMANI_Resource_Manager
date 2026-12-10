@@ -148,6 +148,15 @@
       <ComboBox x:Name="ResolutionChoice" MinWidth="100" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="预览分辨率"><x:String>720p</x:String><x:String>1080p</x:String><x:String>720p（竖屏）</x:String><x:String>1080p（竖屏）</x:String><x:String>480p</x:String></ComboBox>
       <ComboBox x:Name="FpsChoice" MinWidth="74" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="0" SelectionChanged="Fps_Changed" AutomationProperties.Name="动画帧率"><x:String>60 FPS</x:String><x:String>120 FPS</x:String></ComboBox>
       <ComboBox x:Name="RendererChoice" MinWidth="65" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="渲染方式"><x:String>CPU</x:String><x:String>GPU</x:String></ComboBox>
+      <DropDownButton x:Name="ExternalAssetsMenu" Content="外部素材" Visibility="Collapsed" AutomationProperties.Name="外部素材">
+       <DropDownButton.Flyout>
+        <MenuFlyout>
+         <MenuFlyoutItem Text="自动" Click="ExternalAssetsAuto_Click"/>
+         <MenuFlyoutItem Text="自选…" Click="ExternalAssetsManual_Click"/>
+         <MenuFlyoutItem Text="关闭补齐" Click="ExternalAssetsOff_Click"/>
+        </MenuFlyout>
+       </DropDownButton.Flyout>
+      </DropDownButton>
      </local:WrapPanel>
     </Grid>
     <Grid x:Name="PreviewGrid" Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="Preview_SizeChanged">

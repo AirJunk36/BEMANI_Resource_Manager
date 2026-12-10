@@ -6,7 +6,8 @@ using Windows.Storage.Pickers;
 
 namespace IIDXResourceViewer;
 
-public sealed record ExportContext(string Path, string Context_path, List<string> Protected_roots, List<string> Hidden_layers,JsonElement? Live2d_pose=null,bool Modified=false);
+public sealed record ExportContext(string Path, string Context_path, List<string> Protected_roots, List<string> Hidden_layers,JsonElement? Live2d_pose=null,bool Modified=false,
+    ExternalAssetSettings? External_assets=null);
 public sealed record SongVisuals(string Title, string? Bga_path, string? Layer_path, double Bga_offset, string Layer_animation);
 public sealed record LayerChoice(int Id, string Name) { public string DisplayName=>Id==-2?Tr(Name):Name; }
 public sealed record LayerState(string Id,string Name) { public string DisplayName=>Tr(Name); }
@@ -21,13 +22,15 @@ public sealed class BackgroundCore : IDisposable
     private ExportContext context;
     public BackgroundCore(string home, ExportContext context) { this.context = context; Backend = new(home, background:true); }
     public async Task Open() {
-        _ = await Backend.Request<JsonElement>("open", new() { ["path"] = context.Path, ["context_path"] = context.Context_path, ["protected_roots"] = context.Protected_roots });
+        var args = new Dictionary<string, object> { ["path"] = context.Path, ["context_path"] = context.Context_path, ["protected_roots"] = context.Protected_roots };
+        if (context.External_assets is not null) args["external_assets"] = context.External_assets;
+        _ = await Backend.Request<JsonElement>("open", args);
         if(context.Live2d_pose is {ValueKind:JsonValueKind.Array} pose&&pose.GetArrayLength()>0)
             _ = await Backend.Request<JsonElement>("live2d_edit",new(){["operation"]="pose",["keys"]=pose});
     }
     public async Task OpenSong(string path, string? workingPath = null) {
         _ = await Backend.Request<JsonElement>("open", new() { ["path"] = workingPath ?? path, ["context_path"] = path, ["protected_roots"] = context.Protected_roots });
-        context = context with { Path = workingPath ?? path, Context_path = path };
+        context = context with { Path = workingPath ?? path, Context_path = path, External_assets = null };
     }
     public Task<T> Request<T>(string method, Dictionary<string,object>? args = null) {
         args = args is null ? new() : new(args); args["context_path"] = context.Context_path;

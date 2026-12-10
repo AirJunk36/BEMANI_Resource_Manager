@@ -244,6 +244,32 @@ final class ViewerModel: ObservableObject {
         else if let a = info.assets.first(where: { $0.kind == "图片" || $0.kind == "视频" || $0.kind == "音频" }) ?? info.assets.first { selectedItem = "f:\(a.id)" }
     }
 
+    func externalAssetChoices() async throws -> ExternalAssetCatalog {
+        try await decodedRequest(ExternalAssetCatalog.self, "external_assets")
+    }
+
+    func setExternalAssets(_ mode: ExternalAssetMode, paths: [String] = []) async {
+        guard let current = package?.external_assets, !working,
+              current.mode != mode || current.paths != paths else { return }
+        pause()
+        generation += 1; pendingFrame = nil; renderBusy = false; pickToken = nil
+        let token = generation
+        let desired = Int(frame)
+        working = true
+        defer { working = false }
+        do {
+            let settings: [String: Any] = ["mode": mode.rawValue, "paths": paths]
+            let reply = try await decodedRequest(ExternalAssetUpdate.self, "set_external_assets",
+                                                ["external_assets": settings])
+            guard generation == token, var info = package else { return }
+            info.external_assets = reply.external_assets
+            info.animations = reply.animations
+            package = info
+            selectedLayerID = nil; selectedLayerBounds = nil; showLayers = false
+            await render(desired)
+        } catch { if generation == token { fail(error) } }
+    }
+
     func selectItem() async {
         defer { mediaControls.refresh() }
         clearPreview()

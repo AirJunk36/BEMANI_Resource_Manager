@@ -1,4 +1,5 @@
 """Resolve AP2 movie and texture references against the original game version."""
+from dataclasses import dataclass
 from itertools import chain
 import os
 from pathlib import Path, PurePosixPath
@@ -18,6 +19,15 @@ SHARED = (
 VERSION = re.compile(r"^(?:\d{1,2}[_ -]|sdvx(?:[_ -]|$))", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class ExternalAssets:
+    mode: str = "auto"
+    paths: tuple = ()
+
+    def info(self):
+        return dict(mode=self.mode, paths=[str(path) for path in self.paths])
+
+
 def label(name):
     name = PurePosixPath(name.replace("\\", "/")).name.casefold()
     path = PurePosixPath(name)
@@ -32,13 +42,15 @@ def host_import(source, symbol):
 
 
 class AfpResolver:
-    def __init__(self, package, movies, origin, cancelled):
+    def __init__(self, package, movies, origin, cancelled, external=None):
         self.primary = ref(package)
         self.origin = Path(origin).resolve()
         self.root = next((parent for parent in self.origin.parents if VERSION.match(parent.name)),
                          next((parent for parent in self.origin.parents if parent.name.casefold() == "data"),
                               self.origin.parent))
         self.cancelled = cancelled
+        self.settings = self.selection(external)
+        self.local_movies = movies
         self.archives = {}
         self.movies = {(id(package), "afp/" + movie.name): movie for movie in movies}
         self.linked = set()
@@ -46,6 +58,36 @@ class AfpResolver:
         self.companions = {}
         self.files = {}
         self.index = None
+        self.choices = None
+
+    def selection(self, external=None):
+        if isinstance(external, ExternalAssets):
+            return external
+        external = external or {}
+        mode = external.get("mode", "auto")
+        if mode not in {"auto", "manual", "off"}:
+            raise ValueError("外部素材模式无效")
+        if mode != "manual":
+            return ExternalAssets(mode)
+        paths = tuple(dict.fromkeys(Path(path).resolve() for path in external.get("paths", ())))
+        if not paths:
+            raise ValueError("请选择外部素材")
+        if any(path == self.origin or not path.is_relative_to(self.root) or path.suffix.casefold() not in ARCHIVES
+               for path in paths):
+            raise ValueError("请选择列表中的外部素材")
+        return ExternalAssets(mode, paths)
+
+    def configure(self, settings):
+        self.settings = settings
+        self.linked.clear()
+        self.prepared.clear()
+        self.files.clear()
+        for movie in self.movies.values():
+            if movie is not None:
+                movie.links.clear()
+                movie.warnings.difference_update(tuple(w for w in movie.warnings if w.startswith("缺少外部素材：")))
+        for movie in self.local_movies:
+            self.link(movie)
 
     def close(self):
         for archive in self.archives.values():
@@ -53,6 +95,7 @@ class AfpResolver:
                 archive.close()
         self.archives.clear()
         self.movies.clear()
+        self.local_movies.clear()
         self.files.clear()
         self.companions.clear()
 
@@ -157,7 +200,10 @@ class AfpResolver:
             match = self.export(primary, name, symbol)
             if match:
                 return match
-        for path in self.archive_paths(package, name, SHARED, scan=True):
+        paths = self.settings.paths
+        if self.settings.mode == "auto":
+            paths = self.archive_paths(package, name, SHARED, scan=True)
+        for path in paths:
             archive = self.archive(path)
             if archive is not None:
                 match = self.export(archive, name, symbol)
@@ -191,29 +237,80 @@ class AfpResolver:
             self.files[key] = self.search_file(owner, filename)
         return self.files[key]
 
-    def search_file(self, owner, filename):
-        primary = self.primary()
-        if primary is not None and owner is not primary and filename in primary.files:
-            return primary, primary.files[filename]
+    def companion_paths(self, owner):
         key = id(owner)
         if key not in self.companions:
-            stem = (self.origin if owner is primary else owner.path).stem.casefold()
+            stem = (self.origin if owner is self.primary() else owner.path).stem.casefold()
             base, _, suffix = stem.rpartition("_")
             if suffix not in LANGUAGE_SUFFIXES:
                 base = stem
             family = tuple(name for name in (base, *(f"{base}_{language}" for language in LANGUAGE_SUFFIXES))
                            if name != stem)
             self.companions[key] = tuple(self.archive_paths(owner, "", (*family, *SHARED)))
-        paths = self.archive_paths(owner, label(filename))
-        for path in chain(self.companions[key], paths):
+        return self.companions[key]
+
+    def search_file(self, owner, filename):
+        primary = self.primary()
+        if primary is not None and owner is not primary and filename in primary.files:
+            return primary, primary.files[filename]
+        paths = self.settings.paths
+        if self.settings.mode == "auto":
+            paths = chain(self.companion_paths(owner), self.archive_paths(owner, label(filename)))
+        for path in paths:
             archive = self.archive(path)
             if archive is not None and filename in archive.files:
                 return archive, archive.files[filename]
         return None
 
+    def candidates(self):
+        """List only same-version packs that supply a reference in the opened resource."""
+        if self.choices is not None:
+            return self.choices
+        primary = self.primary()
+        definitions = {(kind, name) for movie in self.local_movies for kind, name in movie.definitions.values()
+                       if kind in {"image", "shape"}}
+        filenames = set()
+        magic = primary.files.get("magic")
+        endian = ">" if magic and magic.read() == b"NGPF" else "<"
+        for kind, name in definitions:
+            if kind == "image":
+                filenames.add("tex/" + name.removesuffix(".png") + ".png")
+                continue
+            filename = "geo/" + name
+            if filename not in primary.files:
+                filenames.add(filename)
+                continue
+            try:
+                filenames.update("tex/" + texture.removesuffix(".png") + ".png"
+                                 for texture in read_shape(primary.files[filename].read(), endian, names_only=True))
+            except (ValueError, OSError):
+                continue
+        filenames.difference_update(primary.files)
+        imports = {(label(source), symbol) for movie in self.local_movies for source, symbol in movie.imports.values()
+                   if label(source) and not host_import(source, symbol)}
+        imports = sorted((name, symbol) for name, symbol in imports if not self.export(primary, name, symbol))
+        paths = dict.fromkeys(self.companion_paths(primary)) if filenames or imports else {}
+        for filename in sorted(filenames):
+            paths.update(dict.fromkeys(self.archive_paths(primary, label(filename))))
+        for name, _ in imports:
+            paths.update(dict.fromkeys(self.archive_paths(primary, name, SHARED, scan=True)))
+        choices = []
+        for path in paths:
+            self.check()
+            archive = self.archive(path)
+            if archive is None:
+                continue
+            matches = filenames.intersection(archive.files)
+            matches.update(f"{name} / {symbol}" for name, symbol in imports if self.export(archive, name, symbol))
+            if matches:
+                choices.append(dict(path=str(path), relative=path.relative_to(self.root).as_posix(),
+                                    matches=sorted(matches)))
+        self.choices = choices
+        return choices
+
     def prepare(self, movie):
         """Cache late texture and geometry references before the first frame."""
-        if id(movie) in self.prepared:
+        if self.settings.mode == "off" or id(movie) in self.prepared:
             return
         self.prepared.add(id(movie))
         primary = self.primary()

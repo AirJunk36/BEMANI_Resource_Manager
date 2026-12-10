@@ -10,7 +10,10 @@ final class BackgroundCore {
         self.context = context; backend = try Backend(home: home, background: true)
     }
     func open() async throws {
-        _ = try await backend.request("open", ["path": context["path"]!, "context_path": context["context_path"] ?? context["path"]!, "protected_roots": context["protected_roots"] ?? []])
+        var args: [String: Any] = ["path": context["path"]!, "context_path": context["context_path"] ?? context["path"]!,
+                                   "protected_roots": context["protected_roots"] ?? []]
+        args["external_assets"] = context["external_assets"]
+        _ = try await backend.request("open", args)
         if let pose=context["live2d_pose"] as? [[String:Any]],!pose.isEmpty {
             _ = try await backend.request("live2d_edit",["operation":"pose","keys":pose])
         }

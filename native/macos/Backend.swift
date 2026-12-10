@@ -180,7 +180,7 @@ struct AssetItem: Decodable, Identifiable {
 struct PackageInfo: Decodable {
     let path: String
     var assets: [AssetItem]
-    let animations: [AnimationItem]
+    var animations: [AnimationItem]
     let warnings: [String]
     let modified: Bool?
     let change_count: Int?
@@ -193,6 +193,7 @@ struct PackageInfo: Decodable {
     var sdvx_song: Bool? = nil
     var song_title: String? = nil
     var song_artist: String? = nil
+    var external_assets: ExternalAssetSettings? = nil
     var displayTitle: String {
         let title=[URL(fileURLWithPath:path).lastPathComponent,song_title ?? "",song_artist ?? ""].filter { !$0.isEmpty }.joined(separator:" · ")
         return modified==true ? exportName(title,fallback:"resource",replaced:true) : title

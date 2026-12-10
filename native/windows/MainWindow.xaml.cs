@@ -201,7 +201,7 @@ public sealed partial class MainWindow : Window
     }
     private void ApplyLanguage() {
         Title=Tr("BEMANI素材管理器");I18n.RefreshChoices(Root);I18n.RefreshChoices(SettingsPanel);I18n.Apply(Root);I18n.Apply(SettingsPanel);
-        RefreshPreviewLabel();songPreviewPane?.RefreshLanguage();
+        RefreshPreviewLabel(); RefreshExternalAssetMenu(); songPreviewPane?.RefreshLanguage();
         localizing=true;
         try {
             AccentChoice.ItemsSource=null;AccentChoice.ItemsSource=AccentPalette.Options;AccentChoice.SelectedItem=Accents.Selected;
@@ -253,6 +253,7 @@ public sealed partial class MainWindow : Window
     private void UpdateEditing()
     {
         AnimationInfoButton.IsEnabled = animation is not null && !working;
+        RefreshExternalAssetMenu();
         LayerTab.IsEnabled = animation is not null && !working;
         EditMenu.IsEnabled = package is not null && !working && package.Format!="live2d";
         ReplaceAssetMenuItem.IsEnabled = asset?.Replaceable == true && !working;

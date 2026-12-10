@@ -56,6 +56,7 @@ struct ViewerWindow: View {
     var layoutObserver: (([String: CGRect]) -> Void)? = nil
     var controlLayoutObserver: (([String: [CGRect]]) -> Void)? = nil
     @State private var showHelp = false
+    @State private var showExternalAssets = false
     @State private var collapsedCategories: Set<String> = []
 
     private func categoryHeader(_ name: String, count: Int) -> some View {
@@ -86,6 +87,15 @@ struct ViewerWindow: View {
                     Picker(tr("渲染方式"), selection: $model.renderMode) {
                         Text(tr("CPU")).tag("cpu"); Text(tr("GPU")).tag("gpu")
                     }.frame(width: 58).help(tr(model.renderer?.hardware == true ? model.renderer?.device ?? "" : model.renderer?.reason ?? "CPU"))
+                    if let settings = model.package?.external_assets {
+                        Menu {
+                            Button(tr("自动")) { Task { await model.setExternalAssets(.auto) } }
+                            Button(tr("自选…")) { model.pause(); showExternalAssets = true }
+                            Button(tr("关闭补齐")) { Task { await model.setExternalAssets(.off) } }
+                        } label: {
+                            Text(tr("外部素材") + " · " + tr(settings.mode.title))
+                        }.disabled(model.working).accessibilityIdentifier("externalAssets")
+                    }
                 }.pickerStyle(.menu).labelsHidden().controlSize(.mini).font(.caption).foregroundStyle(.secondary).fixedSize()
             } else if let a = model.asset {
                 Text(tr(a.details.isEmpty ? a.kind : a.details)).font(.caption).foregroundStyle(.secondary)
@@ -274,6 +284,7 @@ struct ViewerWindow: View {
             SongStudioHost(model:model) { SongExportView(studio:$0) }
         }
         .sheet(isPresented: $model.showLiveEditor) { Live2DEditor(model: model) }
+        .sheet(isPresented: $showExternalAssets) { ExternalAssetPicker(model: model) }
         .sheet(isPresented: $model.showVideoExport) {
             if let job = model.videoJob { VideoExportProgress(job:job,visible:$model.showVideoExport) }
         }
