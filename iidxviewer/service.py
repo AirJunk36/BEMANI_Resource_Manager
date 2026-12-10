@@ -354,9 +354,9 @@ class ResourceService:
                 "selected_asset": self.selected_asset, "edit_notice": self.edit_notice, "engine": self.engine,"format":p.format,"song_preview":song_preview,
                 "sdvx_song":bool(sdvx)}
 
-    def open(self, path):
+    def open(self, path, *, origin=None):
         path = Path(path).resolve()
-        package = open_package(self.editor.path(path))
+        package = open_package(self.editor.path(path), origin=origin or path)
         if not path.is_relative_to(self.cache.resolve()):
             self.protected_roots.add(path.parent)
         self.engine = detect(path, package.format)
@@ -560,7 +560,7 @@ class ResourceService:
             return {"root": str(self.root), "files": [{"path": str(e.path), "relative": e.relative, "name": e.path.name, "version": e.version, "kind": e.kind, "size": e.size, "song_title": title} for e,title in annotate(entries)]}
         if method == "open":
             self.protected_roots.update(Path(p).resolve() for p in request.get('protected_roots',[]))
-            return self.open(request["path"])
+            return self.open(request["path"], origin=request.get("context_path"))
         if method == "probe_engine":
             return detect(request["path"])
         if not self.package:

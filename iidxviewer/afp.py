@@ -11,6 +11,7 @@ import math
 import struct
 from functools import cached_property
 from collections import OrderedDict
+import weakref
 
 
 class Reader:
@@ -78,6 +79,31 @@ class Movie:
     definitions: dict
     exports: list
     warnings: set = field(default_factory=set)
+    imports: dict = field(default_factory=dict)
+    links: dict = field(default_factory=dict)
+    owner: object = field(default=None, repr=False)
+
+    def asset_package(self, default):
+        return (self.owner() if self.owner else None) or default
+
+    def definition(self, character):
+        if definition := self.definitions.get(character):
+            return self, definition
+        if character not in self.links:
+            return None
+        movie = self
+        seen = set()
+        while (id(movie), character) not in seen:
+            seen.add((id(movie), character))
+            if definition := movie.definitions.get(character):
+                return movie, definition
+            if character not in movie.links:
+                break
+            reference, character = movie.links[character]
+            movie = reference()
+            if movie is None:
+                break
+        return None
 
 
 @dataclass
@@ -89,13 +115,20 @@ class Animation:
     @cached_property
     def length(self):
         # Root timelines can be a one-frame wrapper around a longer sprite.
-        def duration(tl, visited):
+        def duration(movie, tl, visited):
             if id(tl) in visited:
                 return 1
             visited = visited | {id(tl)}
-            children = [self.movie.definitions.get(v.get("character")) for c, v in tl.tags if c == 127]
-            return max([len(tl.frames), 1] + [duration(d[1], visited) for d in children if d and d[0] == "sprite"])
-        return duration(self.timeline, set())
+            length = max(len(tl.frames), 1)
+            for code, placement in tl.tags:
+                if code != 127 or "character" not in placement:
+                    continue
+                resolved = movie.definition(placement["character"])
+                if resolved and resolved[1][0] == "sprite":
+                    child, (_, timeline) = resolved
+                    length = max(length, duration(child, timeline, visited))
+            return length
+        return duration(self.movie, self.timeline, set())
 
 
 class AP2:
@@ -249,37 +282,60 @@ class AP2:
     def parse(self):
         root = self.container(self.r.u32(36))
         exports = []
-        count, imports = self.r.values("HH", 32)
+        count, groups = self.r.values("HH", 32)
         for i in range(count):
             cid, ref = self.r.values("HH", self.r.u32(40) + i * 4)
             exports.append((cid, self.string(ref)))
-        if imports:
-            self.warnings.add("缺少外部素材时，图层可能不全")
+        imports = {}
+        if groups:
+            table = self.r.u32(44)
+            offset = table + groups * 4
+            for group in range(groups):
+                source, items = self.r.values("HH", table + group * 4)
+                source = self.string(source)
+                for _ in range(items):
+                    cid, symbol = self.r.values("HH", offset)
+                    imports[cid] = (source, self.string(symbol))
+                    offset += 4
         rect = self.r.values("hhhh", 16)
         fps = self.r.values("i", 24)[0] / 1024 if self.r.u32(12) & 2 else self.r.values("f", 24)[0]
-        movie = Movie(self.name, root, rect, fps if 1 <= fps <= 240 else 60, self.definitions, exports, self.warnings)
+        movie = Movie(self.name, root, rect, fps if 1 <= fps <= 240 else 60,
+                      self.definitions, exports, self.warnings, imports)
         movie.string = self.string
         return movie
 
 
-def load_animations(package, cancelled):
+def load_movie(package, name):
+    script = package.files.get("afp/bsi/" + name[4:])
+    data = restore(package.files[name].read(), script.read() if script else b"")
+    movie = AP2(data, name[4:]).parse()
+    movie.owner = weakref.ref(package)
+    return movie
+
+
+def load_animations(package, cancelled, *, origin=None):
     animations, warnings = [], []
-    for name, asset in package.files.items():
+    movies = []
+    for name in package.files:
         if not name.startswith("afp/") or name.count("/") != 1 or name.endswith(".xml"):
             continue
         if cancelled():
             raise InterruptedError()
-        script = package.files.get("afp/bsi/" + name[4:])
         try:
-            data = restore(asset.read(), script.read() if script else b"")
-            movie = AP2(data, name[4:]).parse()
-            animations.append(Animation(movie.name, movie, movie.root))
-            for cid, export in movie.exports:
-                definition = movie.definitions.get(cid)
-                if definition and definition[0] == "sprite" and definition[1] is not movie.root:
-                    animations.append(Animation(f"{movie.name} / {export}", movie, definition[1]))
+            movies.append(load_movie(package, name))
         except Exception as exc:
             warnings.append(f"{name}：{exc}")
+    if movies:
+        from .afp_imports import AfpResolver
+        package.afp_resolver = AfpResolver(package, movies, origin or package.path, cancelled)
+        for movie in movies:
+            package.afp_resolver.link(movie)
+    for movie in movies:
+        animations.append(Animation(movie.name, movie, movie.root))
+        for cid, export in movie.exports:
+            definition = movie.definitions.get(cid)
+            if definition and definition[0] == "sprite" and definition[1] is not movie.root:
+                animations.append(Animation(f"{movie.name} / {export}", movie, definition[1]))
     # The engine tries the package's own entry name before other AFP files.
     # Lexicographic archive order can otherwise select a small component such
     # as frame_layer2 when opening title.ifs.

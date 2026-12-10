@@ -326,7 +326,7 @@
   "缺少动画标签：{0}": "Missing animation label: {0}",
   "动画帧跳转超出限制": "Animation frame jump limit exceeded",
   "列表已截断": "List truncated",
-  "缺少外部素材时，图层可能不全": "Layers may be incomplete without external assets",
+  "缺少外部素材：{0} / {1}": "Missing external asset: {0} / {1}",
   "正在读取…": "Loading…",
   "文件夹": "Folder",
   "开始": "Start",

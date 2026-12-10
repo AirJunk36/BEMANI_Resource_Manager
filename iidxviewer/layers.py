@@ -89,7 +89,7 @@ class LayerControls:
                 source = ('tex/' + data + '.png') if kind == 'image' else 'geo/' + data if kind == 'shape' else '分组'
                 self.add(key, parent, child.name or (PurePosixPath(source).name if kind != 'sprite' else '动态图层'), source, level)
                 if kind == 'shape':
-                    for name, _, _ in scene.shape(data):
+                    for name, _, _, _ in scene.shape(data, child.movie.asset_package(scene.package)):
                         if name:
                             self.add(texture_key(key, name), key, name, 'tex/' + name + '.png', level + 1)
                 walk(child, key, level + 1)

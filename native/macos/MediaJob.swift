@@ -10,7 +10,7 @@ final class BackgroundCore {
         self.context = context; backend = try Backend(home: home, background: true)
     }
     func open() async throws {
-        _ = try await backend.request("open", ["path": context["path"]!, "protected_roots": context["protected_roots"] ?? []])
+        _ = try await backend.request("open", ["path": context["path"]!, "context_path": context["context_path"] ?? context["path"]!, "protected_roots": context["protected_roots"] ?? []])
         if let pose=context["live2d_pose"] as? [[String:Any]],!pose.isEmpty {
             _ = try await backend.request("live2d_edit",["operation":"pose","keys":pose])
         }
@@ -26,7 +26,7 @@ final class BackgroundCore {
     }
     func stop() { backend.stop() }
     func openSong(path: String, workingPath: String? = nil) async throws {
-        _ = try await backend.request("open",["path":workingPath ?? path,"protected_roots":context["protected_roots"] ?? []])
+        _ = try await backend.request("open",["path":workingPath ?? path,"context_path":path,"protected_roots":context["protected_roots"] ?? []])
         try Task.checkCancellation()
         context["path"] = workingPath ?? path; context["context_path"] = path;context["modified"] = workingPath != nil && workingPath != path
     }

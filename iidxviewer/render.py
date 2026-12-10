@@ -30,15 +30,16 @@ class SceneRenderer:
         self.image_bytes = 0
         self.issues = self.scene.issues
 
-    def texture(self, name, mul=(1, 1, 1, 1), add=(0, 0, 0, 0)):
+    def texture(self, name, mul=(1, 1, 1, 1), add=(0, 0, 0, 0), package=None):
         # Quantize colors for stable keys during fades, and bound decoded copies.
         mul = tuple(round(v, 3) for v in mul)
         add = tuple(round(v, 3) for v in add)
-        key = name, mul, add
+        package = package or self.package
+        key = id(package), name, mul, add
         if key in self.images:
             self.images.move_to_end(key)
             return self.images[key]
-        image = self.package.texture(name)
+        image = package.texture(name)
         if image is None:
             self.issues.add(f"缺少纹理：{name}")
             return None
@@ -153,7 +154,7 @@ class SceneRenderer:
                     3:QPainter.CompositionMode.CompositionMode_Multiply,
                     4:QPainter.CompositionMode.CompositionMode_Screen}.get(draw.blend)
             if mode is not None:painter.setCompositionMode(mode)
-            image = self.texture(draw.texture,draw.multiply,draw.add) if draw.texture else None
+            image = self.texture(draw.texture,draw.multiply,draw.add,draw.package) if draw.texture else None
             color = QColor(*[max(0,min(255,round((a+b)*255))) for a,b in zip(draw.multiply,draw.add)])
             for index in range(0,len(draw.vertices)-2,3):
                 vertices=draw.vertices[index:index+3]

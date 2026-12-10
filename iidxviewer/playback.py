@@ -16,8 +16,12 @@ BUILTINS = METHODS | {'Math','Object','Array','MovieClip','Color','String','Bool
 
 
 class Clip:
-    def __init__(self, engine, definition, parent=None, spec=None):
+    def __init__(self, engine, definition, parent=None, spec=None, movie=None):
         self.engine, self.definition, self.parent = engine, definition, parent
+        authored = parent.movie if parent else engine.movie
+        self.movie = movie if movie is not None else authored
+        if parent and self.movie is not authored:
+            engine.issues.update(self.movie.warnings)
         self.spec=dict(spec or {})
         from .layers import layer_key
         self.layer_key = layer_key(parent.layer_key, self.spec.get('depth', 0), self.spec.get('character', -1)) if parent else 'root'
@@ -27,7 +31,7 @@ class Clip:
         self.loaded=False
         self.depth=(parent.depth+1) if parent else 0
         name=self.spec.get('name','')
-        self.name=engine.movie.string(name) if isinstance(name,int) and hasattr(engine.movie,'string') else str(name)
+        self.name=authored.string(name) if isinstance(name,int) and hasattr(authored,'string') else str(name)
         self.events=self.spec.get('events',[])
         self.frame_gate=None;self.rect_mask=None;self.set_frame_value=None
 
@@ -56,6 +60,13 @@ class Clip:
             frame=self.pending
         self.pending=None;self.engine.issues.add('动画帧跳转超出限制')
 
+    def resolve(self, spec):
+        character = spec.get('character')
+        result = self.movie.definition(character)
+        if result is None and character not in self.movie.imports:
+            self.engine.issues.add(f"缺少角色定义：{character}")
+        return result
+
     def apply_frame(self, frame):
         if not self.timeline:return
         sequential=self.loaded and frame==self.frame+1
@@ -77,15 +88,15 @@ class Clip:
             if getattr(child,'dynamic',False) and depth not in state and depth not in removed:children[depth]=child
         for depth,spec in state.items():
             old=self.children.get(depth)
-            definition=self.engine.movie.definitions.get(spec.get('character'))
-            if definition is None:
-                self.engine.issues.add(f"缺少角色定义：{spec.get('character','?')}");continue
+            resolved=self.resolve(spec)
+            if resolved is None:continue
+            movie,definition=resolved
             if self.depth>=32:
                 self.engine.issues.add('动画递归超出限制');continue
             if old and depth not in replacements and old.spec.get('character')==spec.get('character') and old.spec.get('start')==spec.get('start'):
                 old.spec=dict(spec);old.events=spec.get('events',old.events);children[depth]=old
             else:
-                child=Clip(self.engine,definition,self,spec);children[depth]=child
+                child=Clip(self.engine,definition,self,spec,movie);children[depth]=child
         for depth,child in self.children.items():
             if children.get(depth) is not child:self.engine.events(child,4)
         self.children=children
@@ -108,9 +119,9 @@ class Clip:
                 depth=value['depth'];old=self.children.get(depth)
                 if value['flags']&1 and old is None:continue
                 spec=apply_placement(old.spec if old else {},value,frame)
-                definition=self.engine.movie.definitions.get(spec.get('character'))
-                if definition is None:
-                    self.engine.issues.add(f"缺少角色定义：{spec.get('character','?')}");continue
+                resolved=self.resolve(spec)
+                if resolved is None:continue
+                movie,definition=resolved
                 if self.depth>=32:
                     self.engine.issues.add('动画递归超出限制');continue
                 if old and value['flags']&1 and old.spec.get('character')==spec.get('character'):
@@ -120,7 +131,7 @@ class Clip:
                     if value['flags']&8:old.variables.pop('_alpha',None)
                 else:
                     if old:self.engine.events(old,4)
-                    child=Clip(self.engine,definition,self,spec)
+                    child=Clip(self.engine,definition,self,spec,movie)
                     self.children[depth]=child;child.initialized=True;child.load(0,True);self.engine.events(child,1)
 
     def advance(self):
@@ -197,17 +208,19 @@ class Playback:
             frame,clip.pending=clip.pending,None;clip.load(frame)
         for child in list(clip.children.values()):self.settle(child)
 
-    def execute(self, data, clip):
+    def execute(self, data, clip, movie=None):
+        movie = movie if movie is not None else clip.movie
+        key = id(movie), data
         try:
-            if data not in self.programs:
-                self.programs[data]=Program(data,getattr(self.movie,'string',lambda ref:str(ref)))
-            self.vm.execute(self.programs[data],clip)
+            if key not in self.programs:
+                self.programs[key]=Program(data,getattr(movie,'string',str))
+            self.vm.execute(self.programs[key],clip)
         except (ValueError,TypeError,IndexError,KeyError,OverflowError,RecursionError) as error:
             self.issues.add('素材脚本：'+str(error))
 
     def events(self, clip, flag):
         for trigger,data in clip.events:
-            if trigger&flag:self.execute(data,clip)
+            if trigger&flag:self.execute(data,clip,clip.parent.movie if clip.parent else clip.movie)
 
     def frame(self, target):
         if target<self.tick:self.reset()
@@ -290,7 +303,7 @@ class Playback:
     def clone(self,clip,name,depth):
         if isinstance(clip,Clip) and clip.parent:
             if len(clip.parent.children)>=4096:raise ValueError('动态动画实例数量超限')
-            created=Clip(self,clip.definition,clip.parent,dict(clip.spec, depth=depth+16384));created.name=name
+            created=Clip(self,clip.definition,clip.parent,dict(clip.spec, depth=depth+16384),clip.movie);created.name=name
             created.dynamic=True
             created.frame_gate=clip.frame_gate;created.rect_mask=clip.rect_mask;created.set_frame_value=clip.set_frame_value
             created.variables=dict(clip.variables);clip.parent.children[depth+16384]=created;created.load(0,True)
@@ -299,17 +312,22 @@ class Playback:
 
     def dimensions(self,clip):
         kind,data=clip.definition
-        key=kind,id(data) if kind=='sprite' else data
+        owner=clip.movie.asset_package(self.package)
+        key=id(clip.movie),kind,id(data) if kind=='sprite' else data
         if key not in self.bounds:
             if kind=='image':
-                image=self.package.texture(data);size=image.size if image else (0,0)
+                source=self.package.texture_source(data,owner) or owner
+                image=source.texture(data);size=image.size if image else (0,0)
             elif kind=='sprite':
-                x0,x1,y0,y1=self.movie.rect;size=x1-x0,y1-y0
+                x0,x1,y0,y1=clip.movie.rect;size=x1-x0,y1-y0
             else:
                 from .afp import read_shape
-                asset=self.package.files.get('geo/'+data)
-                magic=self.package.files.get('magic')
-                shape=read_shape(asset.read(),'>' if magic and magic.read()==b'NGPF' else '<') if asset else None
+                match=self.package.lookup_file('geo/'+data,owner)
+                shape=None
+                if match:
+                    source,asset=match
+                    magic=source.files.get('magic')
+                    shape=read_shape(asset.read(),'>' if magic and magic.read()==b'NGPF' else '<')
                 points=shape.vertices if shape else []
                 size=(max(x for x,y in points)-min(x for x,y in points),max(y for x,y in points)-min(y for x,y in points)) if points else (0,0)
             self.bounds[key]=size
@@ -402,12 +420,13 @@ class Playback:
         if name in {'removeMovieClip','removeChild'}:self.remove(first if isinstance(first,Clip) else obj);return UNDEFINED
         if name in {'duplicateMovieClip','cloneSprite'}:return self.clone(obj,text(first),int(number(args[1])) if len(args)>1 else 0)
         if name in {'attachMovie','createEmptyMovieClip'}:
-            exported=next((cid for cid,lib in self.movie.exports if lib==first),None)
-            definition=self.movie.definitions.get(exported) if name=='attachMovie' else ('sprite',type(self.movie.root)([],[]))
-            if definition is not None:
+            exported=next((cid for cid,lib in obj.movie.exports if lib==first),None)
+            resolved=obj.movie.definition(exported) if name=='attachMovie' else (obj.movie,('sprite',type(obj.movie.root)([],[])))
+            if resolved is not None:
+                movie,definition=resolved
                 if len(obj.children)>=4096:raise ValueError('动态动画实例数量超限')
                 depth=int(number(args[2])) if len(args)>2 else int(number(args[1])) if len(args)>1 else 0
-                created=Clip(self,definition,obj,dict(depth=depth+16384,character=exported if exported is not None else -1));created.name=text(args[1] if name=='attachMovie' and len(args)>1 else first)
+                created=Clip(self,definition,obj,dict(depth=depth+16384,character=exported if exported is not None else -1),movie);created.name=text(args[1] if name=='attachMovie' and len(args)>1 else first)
                 created.dynamic=True;obj.children[depth+16384]=created;created.load(0,True)
                 if len(args)>3 and isinstance(args[3],dict):created.variables.update(args[3])
                 return created

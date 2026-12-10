@@ -1,0 +1,143 @@
+"""Exercise the AP2 import table and rendered ownership across real IFS containers."""
+from pathlib import Path
+import shutil
+import struct
+import tempfile
+import unittest
+
+from PIL import Image
+from PySide6.QtGui import QGuiApplication
+
+from iidxviewer.animation_inspection import describe
+from iidxviewer.gpu import GpuDevice, GpuSceneRenderer, GpuUnavailable
+from iidxviewer.picking import pick
+from iidxviewer.render import SceneRenderer
+from iidxviewer.resources import open_package
+from tests.test_replacements import make_ifs
+
+
+def tag(code, payload):
+    return struct.pack("<I", code << 22 | len(payload)) + payload
+
+
+def placement(character):
+    return tag(127, struct.pack("<IHHHxx", 2, 1, 0, character))
+
+
+def timeline(*tags, frames=1):
+    header = struct.pack("<HHIIIII", 0, 0, frames, len(tags), 0, 24, 24 + frames * 4)
+    return header + struct.pack("<I", len(tags) << 20) + bytes(4 * (frames - 1)) + b"".join(tags)
+
+
+def movie(root, strings, export=None, imports=()):
+    if export:
+        exports = struct.pack("<HH", *export)
+    else:
+        exports = b""
+    groups = b"".join(struct.pack("<HH", source, len(entries)) for source, entries in imports)
+    entries = b"".join(struct.pack("<HH", *entry) for _, group in imports for entry in group)
+    header = bytearray(56)
+    string_table = b""
+    for value in strings:
+        string_table += value.encode() + b"\0"
+        string_table += bytes(-len(string_table) % 4)
+    assert len(header) == 56
+    struct.pack_into("<I", header, 0, 0xC1D0B2FF)
+    struct.pack_into("<hhhhf", header, 16, 0, 16, 0, 16, 60)
+    export_at = len(header) + len(root)
+    import_at = export_at + len(exports)
+    struct.pack_into("<HHIIIII", header, 32, bool(exports), len(imports), len(header),
+                     export_at, import_at, import_at + len(groups) + len(entries), len(string_table))
+    return header + root + exports + groups + entries + string_table
+
+
+def pack(path, afp, texture=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        (folder / "afp").mkdir()
+        (folder / "afp" / path.stem).write_bytes(afp)
+        if texture:
+            (folder / "tex").mkdir()
+            Image.new("RGBA", (16, 16), texture).save(folder / "tex" / "tile.png")
+        make_ifs(folder, path)
+
+
+class ExternalAssetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def test_shared_sprite_uses_provider_scope_in_preview_export_and_picking(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            version = project / "26_ROOTAGE" / "data" / "graphic"
+            original = version / "0" / "title.ifs"
+            provider = version / "1" / "shared.ifs"
+            wrong = project / "33_Sparkle_Shower" / "data" / "graphic" / "shared.ifs"
+            # ID 1 refers to an imported sprite in title and to a different
+            # texture inside shared. The same texture name exists in both.
+            child = timeline(placement(1), frames=2)
+            sprite = tag(121, struct.pack("<HH", 0, 7) + child)
+            image = tag(131, struct.pack("<IHH", 0, 1, 0))
+            shared = movie(timeline(image, sprite), ("tile", "effect"), export=(7, 8))
+            imports = ((0, ((1, 8),)), (16, ((2, 24),)))
+            pack(original, movie(timeline(placement(1)), ("shared", "effect", "aeplib", "aeplib"), imports=imports), "blue")
+            pack(provider, shared, "green")
+            pack(wrong, shared, "red")
+            before = original.read_bytes(), provider.read_bytes(), wrong.read_bytes()
+
+            copy = project / "temporary" / "title.ifs"
+            copy.parent.mkdir()
+            shutil.copyfile(original, copy)
+            package = open_package(copy, origin=original)
+            try:
+                self.assertEqual(package.source_files, [copy])
+                animation = package.animations[0]
+                self.assertEqual(animation.length, 2)
+                self.assertEqual(animation.movie.warnings, set())
+                renderer = SceneRenderer(package, animation)
+                self.assertEqual(renderer.render(0).pixelColor(4, 4).getRgb(), (0, 128, 0, 255))
+                self.assertEqual(pick(renderer.scene, 0, .25, .25)[0], "root/1:1/1:1")
+                row = describe(package, animation, original, None)["layers"][0]
+                self.assertEqual((row["kind"], row["children"][0]["source"]), ("sprite", "tex/tile.png"))
+                try:
+                    device = GpuDevice()
+                except GpuUnavailable:
+                    device = None
+                if device:
+                    try:
+                        gpu = GpuSceneRenderer(package, animation, device)
+                        self.assertEqual(gpu.render(0).pixelColor(4, 4).getRgb(), (0, 128, 0, 255))
+                    finally:
+                        device.close()
+                renderer.close()
+            finally:
+                package.close()
+            self.assertEqual((original.read_bytes(), provider.read_bytes(), wrong.read_bytes()), before)
+
+            provider.unlink()
+            package = open_package(original)
+            try:
+                self.assertEqual(package.animations[0].movie.warnings, {"缺少外部素材：shared / effect"})
+                self.assertIsNone(package.animations[0].movie.definition(1))
+            finally:
+                package.close()
+
+    def test_missing_texture_uses_same_version_common_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            version = Path(temp) / "20_tricoro" / "data" / "graphic"
+            source = version / "0" / "title.ifs"
+            common = version / "1" / "common.ifs"
+            image = tag(131, struct.pack("<IHH", 0, 1, 0))
+            pack(source, movie(timeline(image, placement(1)), ("tile",)))
+            pack(common, movie(timeline(), ()), "yellow")
+            package = open_package(source)
+            try:
+                renderer = SceneRenderer(package, package.animations[0])
+                self.assertEqual(renderer.render(0).pixelColor(4, 4).getRgb(), (255, 255, 0, 255))
+                self.assertFalse(renderer.issues)
+                self.assertNotIn("tex/tile.png", package.files)
+                renderer.close()
+            finally:
+                package.close()

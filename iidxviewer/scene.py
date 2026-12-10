@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 import math
 
-from .afp import display_list, read_shape
+from .afp import read_shape
 from .playback import Playback
 
 IDENTITY = (1., 0., 0., 1., 0., 0.)
@@ -27,6 +27,7 @@ class Draw:
     masks: tuple = ()
     layer: str = ''
     inverted_mask: bool = False
+    package: object = None
 
 
 def clip_polygon(vertices, polygon):
@@ -56,12 +57,12 @@ class Scene:
         if self.playback:
             self.playback.close()
         self.playback = self.package = self.animation = self.controls = None
-        self.shapes.clear(); self.geometry.clear(); self.sizes.clear(); self.atlases.clear(); self.masks.clear();self.rect_masks.clear()
+        self.texture_sources.clear(); self.geometry.clear(); self.sizes.clear(); self.atlases.clear(); self.masks.clear();self.rect_masks.clear()
 
     def __init__(self, package, animation):
         self.package, self.animation = package, animation
         self.issues = set(animation.movie.warnings)
-        self.shapes, self.geometry = {}, {}
+        self.texture_sources, self.geometry = {}, {}
         self.sizes = {}
         self.masks = {}
         self.rect_masks={}
@@ -77,33 +78,51 @@ class Scene:
         self.show_host_gauge=self.actor_index is not None
         self.suppress_host_gauge=False
         self.controls = None
-        self.atlases = dict(package.atlas_regions)
-        for asset in package.assets:
-            if asset.kind == "图集" and hasattr(asset.source, "images"):
-                for sprite in asset.source.images:
-                    self.atlases[sprite.name.removesuffix(".png")] = (asset.source.img_size, (sprite.imgrect[0], sprite.imgrect[2]))
+        self.atlases = {}
 
-    def texture(self, name):
-        image = self.package.texture(name)
+    def atlas(self, package):
+        key = id(package)
+        if key not in self.atlases:
+            regions = dict(package.atlas_regions)
+            for asset in package.assets:
+                if asset.kind == "图集" and hasattr(asset.source, "images"):
+                    for sprite in asset.source.images:
+                        regions[sprite.name.removesuffix(".png")] = (
+                            asset.source.img_size, (sprite.imgrect[0], sprite.imgrect[2]))
+            self.atlases[key] = regions
+        return self.atlases[key]
+
+    def texture_package(self, name, owner):
+        key = id(owner), name
+        if key not in self.texture_sources:
+            self.texture_sources[key] = self.package.texture_source(name, owner) or owner
+        return self.texture_sources[key]
+
+    def texture(self, name, owner=None):
+        image = (owner or self.package).texture(name)
         if image is None:
             self.issues.add("缺少纹理：" + name)
         return image
 
-    def size(self, name):
-        if name not in self.sizes:
-            image = self.texture(name)
-            self.sizes[name] = image.size if image is not None else None
-        return self.sizes[name]
+    def size(self, name, owner=None):
+        key = id(owner), name
+        if key not in self.sizes:
+            image = self.texture(name, owner)
+            self.sizes[key] = image.size if image is not None else None
+        return self.sizes[key]
 
-    def shape(self, name):
-        shape_name = name
-        if name in self.geometry:
-            return self.geometry[name]
-        asset = self.package.files.get("geo/" + name)
-        if asset is None:
+    def shape(self, name, owner=None):
+        owner = owner or self.package
+        key = id(owner), name
+        if key in self.geometry:
+            return self.geometry[key]
+        match = self.package.lookup_file("geo/" + name, owner)
+        if match is None:
             self.issues.add("缺少几何：" + name)
+            self.geometry[key] = []
             return []
-        magic = self.package.files.get("magic")
+        source, asset = match
+        magic = source.files.get("magic")
         shape = read_shape(asset.read(), ">" if magic and magic.read() == b"NGPF" else "<")
         draws = []
         for kind, flags, tex, color, indices in shape.primitives:
@@ -117,10 +136,11 @@ class Scene:
                 self.issues.add(f"未还原的几何图元：{kind}")
                 continue
             name = shape.names[tex] if tex < len(shape.names) and shape.uvs else None
-            image = self.texture(name) if name else None
+            texture_owner = self.texture_package(name, source) if name else None
+            image = self.texture(name, texture_owner) if name else None
             if name and image is None:
                 continue
-            atlas, origin = self.atlases.get(name, (image.size if image else (1, 1), (0, 0)))
+            atlas, origin = self.atlas(texture_owner).get(name, (image.size, (0, 0))) if name else ((1, 1), (0, 0))
             vertices = []
             for tri in triangles:
                 if name and any(i >= len(shape.uvs) for i in tri):
@@ -131,8 +151,8 @@ class Scene:
                     u, v = shape.uvs[i] if name else (.5, .5)
                     vertices.append((x, y, (u*atlas[0]-origin[0])/image.width if name else .5,
                                      (v*atlas[1]-origin[1])/image.height if name else .5))
-            draws.append((name, tuple(vertices), tuple(c/255 for c in color)))
-        self.geometry[shape_name] = draws
+            draws.append((name, tuple(vertices), tuple(c/255 for c in color), texture_owner))
+        self.geometry[key] = draws
         return draws
 
     def timeline(self, clip, matrix, multiply, add, blend, depth, output, inherited_masks=(), digit=None):
@@ -175,27 +195,33 @@ class Scene:
             mode = obj.get("blend", blend)
             if mode not in AFP_BLENDS:self.issues.add(f'未识别的 AFP 混合模式：{mode}')
             kind, data = definition
+            owner = child.movie.asset_package(self.package)
             number=getattr(child,'hp_digit',digit)
             if child.name=='body' and self.actor_index is not None:
                 self.draw_actor(child,transform,mul,plus,masks,target)
             elif kind == "sprite":
                 self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number)
             elif kind == "image":
-                size = self.size(data)
+                texture_owner = self.texture_package(data, owner)
+                size = self.size(data, texture_owner)
                 if size:
                     w, h = size
                     vertices = ((0,0,0,0),(w,0,1,0),(0,h,0,1),(0,h,0,1),(w,0,1,0),(w,h,1,1))
-                    target.append(Draw(data, vertices, transform, mul, plus, AFP_BLENDS.get(mode,0), masks, child.layer_key))
+                    target.append(Draw(data, vertices, transform, mul, plus, AFP_BLENDS.get(mode,0), masks, child.layer_key,
+                                       package=texture_owner if texture_owner is not self.package else None))
             else:
-                for name, vertices, color in self.shape(data):
-                    if number is not None and name=='hp_num0':name=f'hp_num{number}'
+                for name, vertices, color, texture_owner in self.shape(data, owner):
+                    if number is not None and name=='hp_num0':
+                        name=f'hp_num{number}'
+                        texture_owner=self.texture_package(name, texture_owner)
                     from .layers import texture_key
                     if self.controls and self.controls.hidden and name:
                         if texture_key(child.layer_key, name) in self.controls.hidden:
                             continue
                     tint = mul if name else tuple(a*b for a,b in zip(mul,color))
                     target.append(Draw(name, vertices, transform, tint, plus, AFP_BLENDS.get(mode,0), masks,
-                                       texture_key(child.layer_key, name) if name else child.layer_key))
+                                       texture_key(child.layer_key, name) if name else child.layer_key,
+                                       package=texture_owner if texture_owner is not self.package else None))
             if is_mask:active_masks.append((mask_end,mask_id))
 
     def draw_actor(self, marker, matrix, multiply, add, masks, output):

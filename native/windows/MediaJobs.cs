@@ -21,12 +21,12 @@ public sealed class BackgroundCore : IDisposable
     private ExportContext context;
     public BackgroundCore(string home, ExportContext context) { this.context = context; Backend = new(home, background:true); }
     public async Task Open() {
-        _ = await Backend.Request<JsonElement>("open", new() { ["path"] = context.Path, ["protected_roots"] = context.Protected_roots });
+        _ = await Backend.Request<JsonElement>("open", new() { ["path"] = context.Path, ["context_path"] = context.Context_path, ["protected_roots"] = context.Protected_roots });
         if(context.Live2d_pose is {ValueKind:JsonValueKind.Array} pose&&pose.GetArrayLength()>0)
             _ = await Backend.Request<JsonElement>("live2d_edit",new(){["operation"]="pose",["keys"]=pose});
     }
     public async Task OpenSong(string path, string? workingPath = null) {
-        _ = await Backend.Request<JsonElement>("open", new() { ["path"] = workingPath ?? path, ["protected_roots"] = context.Protected_roots });
+        _ = await Backend.Request<JsonElement>("open", new() { ["path"] = workingPath ?? path, ["context_path"] = path, ["protected_roots"] = context.Protected_roots });
         context = context with { Path = workingPath ?? path, Context_path = path };
     }
     public Task<T> Request<T>(string method, Dictionary<string,object>? args = null) {

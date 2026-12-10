@@ -99,12 +99,16 @@ class Package:
     atlas_regions: dict = field(default_factory=dict)
     format: str = "single"
     source_files: list = field(default_factory=list)
+    afp_resolver: object = field(default=None, repr=False)
     _image_cache: OrderedDict = field(default_factory=OrderedDict)
     _image_bytes: int = 0
 
     def close(self):
         self._image_cache.clear()
         self._image_bytes=0
+        if self.afp_resolver is not None:
+            resolver, self.afp_resolver = self.afp_resolver, None
+            resolver.close()
         if self.archive:
             if isinstance(self.archive, IFS):
                 seen = set()
@@ -120,6 +124,18 @@ class Package:
             else:
                 self.archive.close()
 
+    def lookup_file(self, name, owner=None):
+        owner = owner if owner is not None else self
+        if name in owner.files:
+            return owner, owner.files[name]
+        if self.afp_resolver is not None:
+            return self.afp_resolver.find_file(owner, name)
+        return None
+
+    def texture_source(self, name, owner=None):
+        match = self.lookup_file("tex/" + name.removesuffix(".png") + ".png", owner)
+        return match[0] if match else None
+
     def texture(self, name: str):
         name = name.removesuffix(".png")
         if name in self._image_cache:
@@ -127,7 +143,8 @@ class Package:
             return self._image_cache[name]
         obj = self.files.get(f"tex/{name}.png")
         if obj is None:
-            return None
+            source = self.texture_source(name) if self.afp_resolver else None
+            return source.texture(name) if source is not None else None
         im = obj.image()
         # Bounded decoded texture memory; the archive stays lazily loaded.
         self._image_cache[name] = im
@@ -205,7 +222,28 @@ def audio_assets(data: bytes, name: str) -> list[Asset]:
     raise ValueError("无法识别音频容器")
 
 
-def open_package(path: Path, cancelled=lambda: False) -> Package:
+def load_ifs_files(package, cancelled):
+    package.format = "ifs"
+    package.archive = IFS(str(package.path), super_abort_if_bad=True)
+    for f in package.archive.tree.all_files:
+        if cancelled():
+            raise InterruptedError()
+        name = f.full_path.replace("\\", "/").lstrip("/")
+        if isinstance(f, ImageFile):
+            kind = "图片"
+            details = f"{f.img_size[0]} × {f.img_size[1]} · {f.format}"
+        elif isinstance(f, ImageCanvas):
+            kind, details = "图集", f"{f.img_size[0]} × {f.img_size[1]}"
+        else:
+            ext = Path(name).suffix.lower()
+            kind = "文件" if ext == ".ssp" else "音频包" if ext in {".2dx", ".sd9", ".s3p"} else "音频" if ext in AUDIO_EXT else "视频" if ext in MEDIA_EXT else "文件"
+            details = ""
+        asset = Asset(name, kind, f, getattr(f, "size", 0) or 0, details, edit_target={"kind": "ifs"})
+        package.assets.append(asset)
+        package.files[name] = asset
+
+
+def open_package(path: Path, cancelled=lambda: False, *, origin=None) -> Package:
     if path.suffix.lower()=='.moc3' or path.name.lower().endswith('.model3.json'):
         from .live2d import open_live2d
         return open_live2d(path)
@@ -224,26 +262,10 @@ def open_package(path: Path, cancelled=lambda: False) -> Package:
             bpm = f"{min(chart.bpms):g}" if min(chart.bpms) == max(chart.bpms) else f"{min(chart.bpms):g}–{max(chart.bpms):g}"
             package.assets.append(Asset(path.name,"文件",path,path.stat().st_size,f"VOX {chart.version} · {bpm} BPM"))
         elif ext == ".ifs" or renamed_ifs:
-            package.format = "ifs"
-            package.archive = IFS(str(path), super_abort_if_bad=True)
-            for f in package.archive.tree.all_files:
-                if cancelled():
-                    raise InterruptedError()
-                name = f.full_path.replace("\\", "/").lstrip("/")
-                if isinstance(f, ImageFile):
-                    kind = "图片"
-                    details = f"{f.img_size[0]} × {f.img_size[1]} · {f.format}"
-                elif isinstance(f, ImageCanvas):
-                    kind, details = "图集", f"{f.img_size[0]} × {f.img_size[1]}"
-                else:
-                    ext = Path(name).suffix.lower()
-                    kind = "文件" if ext == ".ssp" else "音频包" if ext in {".2dx", ".sd9", ".s3p"} else "音频" if ext in AUDIO_EXT else "视频" if ext in MEDIA_EXT else "文件"
-                    details = ""
-                asset = Asset(name, kind, f, getattr(f, "size", 0) or 0, details, edit_target={"kind": "ifs"})
-                package.assets.append(asset)
-                package.files[name] = asset
+            load_ifs_files(package, cancelled)
             from .afp import load_animations
-            package.animations, package.warnings = load_animations(package, cancelled)
+            package.animations, package.warnings = load_animations(
+                package, cancelled, origin=origin)
         elif ext == ".ssp":
             from .ssp import SSPArchive
             package.format = "ssp"

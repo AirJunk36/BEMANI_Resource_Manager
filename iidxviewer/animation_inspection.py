@@ -86,9 +86,6 @@ def describe(package, animation, source, engine, dll_result=None, dll_error=None
     if getattr(animation, 'legacy', False):
         return describe_legacy(animation, source, engine, max_layers)
     movie = animation.movie
-    exports = {}
-    for character, name in movie.exports:
-        exports.setdefault(character, []).append(name)
     source_name = 'afp/'+movie.name
     selected = next((cid for cid, definition in movie.definitions.items()
                      if definition[0] == 'sprite' and definition[1] is animation.timeline), None)
@@ -100,7 +97,7 @@ def describe(package, animation, source, engine, dll_result=None, dll_error=None
                   dll=dll_result, dll_error=dll_error)
     count = 0
     shape_textures = {}
-    def walk(timeline, path, visiting):
+    def walk(movie, timeline, path, visiting):
         nonlocal count
         if id(timeline) in visiting:
             return []
@@ -129,36 +126,47 @@ def describe(package, animation, source, engine, dll_result=None, dll_error=None
                     if 'name' in value:
                         name = value['name']
                         row['instance_name'] = movie.string(name) if isinstance(name, int) and hasattr(movie, 'string') else str(name)
+        exports = {}
+        for character, name in movie.exports:
+            exports.setdefault(character, []).append(name)
         rows = []
         for (depth, character), values in sorted(usages.items()):
             if count >= max_layers:
                 result['truncated'] = True
                 break
             count += 1
-            definition = movie.definitions.get(character)
-            kind, data = definition if definition else ('missing', None)
-            row = dict(values, path=path+[depth], kind=kind, exports=exports.get(character, []), children=[])
+            resolved = movie.definition(character)
+            provider, (kind, data) = resolved if resolved else (movie, ('missing', None))
+            names = exports.get(character, [])
+            if character in movie.imports:
+                names = [*names, movie.imports[character][1]]
+            row = dict(values, path=path+[depth], kind=kind, exports=names, children=[])
             if kind == 'sprite':
                 row['frames'] = len(data.frames)
-                row['children'] = walk(data, path+[depth], visiting)
+                row['children'] = walk(provider, data, path+[depth], visiting)
             elif kind == 'image':
                 row['source'] = 'tex/'+data.removesuffix('.png')+'.png'
             elif kind == 'shape':
                 row['source'] = 'geo/'+data
-                if data not in shape_textures:
-                    asset = package.files.get(row['source'])
-                    magic = package.files.get('magic')
-                    try:
-                        shape = read_shape(asset.read(), '>' if magic and magic.read()==b'NGPF' else '<') if asset else None
-                        shape_textures[data] = sorted({'tex/'+shape.names[tex].removesuffix('.png')+'.png'
-                                                       for _, _, tex, _, _ in shape.primitives if tex < len(shape.names)}) if shape else []
-                    except (ValueError, IndexError):
-                        shape_textures[data] = []
-                row['textures'] = shape_textures[data]
+                owner = provider.asset_package(package)
+                key = id(owner), data
+                if key not in shape_textures:
+                    match = package.lookup_file(row['source'], owner)
+                    shape_textures[key] = []
+                    if match:
+                        archive, asset = match
+                        magic = archive.files.get('magic')
+                        try:
+                            shape = read_shape(asset.read(), '>' if magic and magic.read()==b'NGPF' else '<')
+                            shape_textures[key] = sorted({'tex/'+shape.names[tex].removesuffix('.png')+'.png'
+                                                          for _, _, tex, _, _ in shape.primitives if tex < len(shape.names)})
+                        except (ValueError, IndexError):
+                            pass
+                row['textures'] = shape_textures[key]
             rows.append(row)
         return rows
     if hasattr(animation.timeline, 'tags'):
-        result['layers'] = walk(animation.timeline, [], set())
+        result['layers'] = walk(movie, animation.timeline, [], set())
     return result
 
 

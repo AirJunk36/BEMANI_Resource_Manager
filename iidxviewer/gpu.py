@@ -222,9 +222,10 @@ class GpuDevice:
         def compile_draws(draws,prefix=(),is_mask=False):
             commands=[]
             for draw in draws:
-                texture=self.texture(package,draw.texture)
+                owner=draw.package or package
+                texture=self.texture(owner,draw.texture)
                 if texture is None:continue
-                if draw.texture:used.add((id(package),draw.texture))
+                if draw.texture:used.add((id(owner),draw.texture))
                 mode=0 if is_mask else draw.blend
                 if mode not in {0,1,2,3,4,5,6,8,9,10,11}:
                     scene.issues.add(f'未还原的混合模式：{mode}');mode=0

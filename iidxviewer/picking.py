@@ -27,7 +27,8 @@ def pick(scene, frame, u, v):
             return 0.
         px, py = point[0] - tx, point[1] - ty
         px, py = (d*px - c*py)/determinant, (a*py - b*px)/determinant
-        image = scene.texture(draw.texture) if draw.texture else None
+        texture = draw.package.texture if draw.package is not None else scene.texture
+        image = texture(draw.texture) if draw.texture else None
         if draw.texture and image is None:
             return 0.
         opacity = 0.
