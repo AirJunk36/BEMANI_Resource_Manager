@@ -1,11 +1,14 @@
 """Verify BMS conversion, custom registration and the read-only game boundary."""
 from pathlib import Path
+import hashlib
+import json
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
-from iidxviewer import bms, bms_import, musicdb
+from iidxviewer import bms, bms_import, bms_table, musicdb
 from iidxviewer.resources import audio_assets, open_package
 from iidxviewer.song import chart_events, note_keysound, sound_events
 
@@ -101,3 +104,50 @@ class BmsImportTests(unittest.TestCase):
             bms_import.export_pack([row], self.database, 91002, self.game, self.cache)
         self.assertEqual(list(self.output.iterdir()), [])
         self.assertEqual(self.database.read_bytes(), self.original)
+
+    def test_folder_autofill_respects_difficulty_and_play_mode(self):
+        generic = CHART.replace("#DIFFICULTY 3\n", "")
+        normal = self.source / "SP-Normal.BME"
+        normal.write_text(generic.replace("テスト", "テスト [SP NORMAL]"), encoding="utf-8")
+        duplicate = self.source / "unused.bml"
+        duplicate.write_text(CHART, encoding="utf-8")
+        double = self.source / "right-is-empty.bms"
+        double.write_text(generic + "#PLAYER 3\n#SUBTITLE DP ANOTHER\n", encoding="utf-8")
+        (self.source / "._chart.bme").write_bytes(b"ignored")
+        (self.source / "readme.txt").write_text("ignored")
+
+        info = bms_import.list_import([], self.database, folder=self.source)
+        self.assertEqual(info["title"], "テスト")
+        self.assertEqual({item["file"]: (item["slot"], item["included"]) for item in info["charts"]},
+                         {"chart.bme": (0, True), "SP-Normal.BME": (1, True),
+                          "right-is-empty.bms": (8, True), "unused.bml": (0, False)})
+
+    def test_table_matches_file_hash_and_keeps_right_side_as_dp(self):
+        double = self.source / "generic.bms"
+        double.write_text(CHART.replace("#DIFFICULTY 3\n", "") + "#00221:01\n", encoding="utf-8")
+        digest = hashlib.sha256(double.read_bytes()).hexdigest()
+        pages = {
+            "https://example.com/list/": '<meta name="bmstable" content="header.json">',
+            "https://example.com/list/header.json": json.dumps({"symbol": "★", "data_url": "../data.json"}),
+            "https://example.com/data.json": json.dumps([
+                {"sha256": digest, "level": "12", "difficulty": "normal"},
+                {"md5": "0" * 32, "title": "テスト", "difficulty": "another"},
+            ]),
+        }
+        with patch.object(bms_table, "download", side_effect=lambda url: (url, pages[url])):
+            info = bms_import.list_import([], self.database, folder=self.source, table_url="https://example.com/list/")
+        items = {item["file"]: item for item in info["charts"]}
+        self.assertEqual(info["table_matches"], 1)
+        self.assertEqual((items["generic.bms"]["slot"], items["generic.bms"]["table_level"]), (7, "★12"))
+        self.assertEqual((items["chart.bme"]["slot"], items["chart.bme"]["table_level"]), (0, ""))
+
+    def test_default_database_and_other_game_directory_protection(self):
+        other = self.root / "other" / "data" / "info" / "0" / self.database.name
+        other.parent.mkdir(parents=True)
+        other.write_bytes(self.original)
+        with patch.object(bms_import, "BUILT_IN_DB", self.database):
+            self.assertEqual(bms_import.inspect_target(None).path, self.database.resolve())
+            with self.assertRaisesRegex(ValueError, "请选择游戏目录之外"):
+                bms_import.export_pack([{"path": self.chart, "slot": 0, "level": 8}], None,
+                                       91002, other.parents[3], self.cache)
+        self.assertEqual(other.read_bytes(), self.original)

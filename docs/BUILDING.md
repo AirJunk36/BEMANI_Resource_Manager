@@ -51,6 +51,10 @@ Before distributing binaries, follow the [third-party source and license
 requirements](../THIRD_PARTY_NOTICES.md#binary-distributions). Optional Live2D
 components have [additional requirements](LIVE2D.md).
 
+For a personal build with a built-in IIDX 34 reference, place your
+`music_data.bin` at `bms-reference/data/info/0/music_data.bin` before packaging.
+The file is local to the build. You can also select a reference in the app.
+
 ## Tests and shaders
 
 ```sh

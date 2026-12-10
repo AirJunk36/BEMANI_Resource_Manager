@@ -36,6 +36,13 @@ foreach ($name in @('backend.py','requirements.txt','iidxviewer','LICENSE','COPY
     Copy-Item -LiteralPath (Join-Path $paths.home $name) -Destination $bundle -Recurse -Force
 }
 $venv = Join-Path $paths.home '.venv'
+$reference = 'bms-reference\data\info\0\music_data.bin'
+$referenceSource = Join-Path $sharedProject $reference
+if (Test-Path -LiteralPath $referenceSource -PathType Leaf) {
+    $referenceDestination = Join-Path $bundle $reference
+    New-Item -ItemType Directory -Force -Path (Split-Path $referenceDestination) | Out-Null
+    Copy-Item -LiteralPath $referenceSource -Destination $referenceDestination
+}
 $site = Join-Path $venv 'Lib\site-packages'
 $exclude = @('PySide6\qml','PySide6\include','PySide6\typesystems','PySide6\lib','shiboken6\include','lxml\includes') | ForEach-Object { Join-Path $site $_ }
 & robocopy.exe $venv (Join-Path $bundle '.venv') /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP /XD $exclude | Out-Null

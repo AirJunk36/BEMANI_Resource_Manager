@@ -5,6 +5,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 import re
 import struct
@@ -15,6 +16,9 @@ EXTENSIONS = {".bms", ".bme", ".bml"}
 AUDIO_EXTENSIONS = {".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus"}
 LANES = {"1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 7, "8": 5, "9": 6}
 SLOTS = ((3, 1, 0, 2, 4), (9, 7, 6, 8, 10))
+DIFFICULTIES = dict(beginner=1, normal=2, hyper=3, another=4, insane=5, leggendaria=5)
+SHORT_DIFFICULTIES = dict(b=1, n=2, h=3, a=4, i=5, l=5)
+CHART_TAG = re.compile(r"(?:[\[(]([^\[\]()]+)[\])]|\s+-\s+([^\[\]()]+))\s*$")
 DATA = re.compile(r"^#(\d{3})([0-9A-Z]{2})\s*:\s*(\S+)\s*$", re.I)
 HEADER = re.compile(r"^#([0-9A-Z]+)\s+(.+?)\s*$", re.I)
 PAIR = re.compile(r"(?:[0-9A-Z]{2})+", re.I)
@@ -38,7 +42,8 @@ class Chart:
     genre: str
     subtitle: str
     level: int
-    difficulty: int
+    difficulty: int | None
+    player: str
     initial_bpm: Fraction
     bpms: list
     bars: list[int]
@@ -49,9 +54,42 @@ class Chart:
     video: Path | None
     stops: int
 
-    @property
+    @cached_property
     def double(self):
-        return any(note.side for note in self.notes)
+        if self.player == "3" or any(note.side for note in self.notes):
+            return True
+        if self.player in {"1", "2", "4"}:
+            return False
+        mode = " ".join((self.path.stem, self.subtitle, chart_tag(self.title)))
+        return bool(re.search(r"(?<![a-z0-9])(?:dp[bnhail]?|(?:10|14)\s*k(?:ey)?s?)(?![a-z0-9])", mode, re.I))
+
+
+def difficulty_id(value):
+    value = str(value).strip().casefold()
+    if value in {"1", "2", "3", "4", "5"}:
+        return int(value)
+    return DIFFICULTIES.get(value)
+
+
+def named_difficulty(value):
+    for token in reversed(re.findall(r"[a-z0-9]+", value.casefold())):
+        if token in DIFFICULTIES:
+            return DIFFICULTIES[token]
+        if len(token) == 3 and token[:2] in {"sp", "dp"} and token[-1] in SHORT_DIFFICULTIES:
+            return SHORT_DIFFICULTIES[token[-1]]
+    return None
+
+
+def chart_tag(title):
+    match = CHART_TAG.search(title)
+    return (match[1] or match[2]) if match else ""
+
+
+def song_title(title):
+    title = title.strip()
+    if named_difficulty(chart_tag(title)):
+        return CHART_TAG.sub("", title).strip() or title
+    return title
 
 
 def contents(path):
@@ -256,22 +294,12 @@ def load(path):
             return round(float(headers.get(key, default)))
         except (ValueError, OverflowError):
             return default
-    return Chart(path, headers.get("TITLE", path.stem), headers.get("ARTIST", ""),
-                 headers.get("GENRE", ""), headers.get("SUBTITLE", ""), max(1, min(12, integer("PLAYLEVEL", 7))),
-                 integer("DIFFICULTY", 3), initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, stops)
-
-
-def assign_slots(charts):
-    assigned = {}
-    for chart in sorted(charts, key=lambda item: (item.double, item.level, item.path.name.casefold())):
-        candidates = SLOTS[chart.double]
-        index = min(5, max(1, chart.difficulty)) - 1
-        free = sorted((i for i, slot in enumerate(candidates) if slot not in assigned),
-                      key=lambda i: (abs(i-index), i))
-        if not free:
-            raise ValueError("同一游玩模式最多可导入五张谱面")
-        assigned[candidates[free[0]]] = chart
-    return dict(sorted(assigned.items()))
+    title, subtitle = headers.get("TITLE", path.stem), headers.get("SUBTITLE", "")
+    difficulty = (difficulty_id(headers.get("DIFFICULTY")) or named_difficulty(subtitle)
+                  or named_difficulty(chart_tag(title)) or named_difficulty(path.stem))
+    return Chart(path, title, headers.get("ARTIST", ""), headers.get("GENRE", ""), subtitle,
+                 max(1, min(12, integer("PLAYLEVEL", 7))), difficulty, headers.get("PLAYER", ""),
+                 initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, stops)
 
 
 def bpm_fields(bpm):

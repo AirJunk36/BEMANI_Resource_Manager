@@ -27,6 +27,7 @@ obj/
 *.icns
 
 # Game data, private test fixtures and archived working copies
+/bms-reference/
 BEMANI_Resource_Manager/
 TestData/
 fixtures/

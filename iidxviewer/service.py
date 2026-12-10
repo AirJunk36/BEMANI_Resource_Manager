@@ -592,10 +592,11 @@ class ResourceService:
             return detect(request["path"])
         if method == "bms_import_info":
             from .bms_import import list_import
-            return list_import(request["charts"], request["database"])
+            return list_import(request.get("charts", []), request.get("database"), folder=request.get("folder"),
+                               table_url=request.get("table_url"))
         if method == "bms_export":
             from .bms_import import export_pack
-            return export_pack(request["charts"], request["database"], int(request["song_id"]),
+            return export_pack(request["charts"], request.get("database"), int(request["song_id"]),
                                request["output"], self.cache, include_bga=request.get("include_bga", True))
         if not self.package:
             raise ValueError("请先打开资源文件")

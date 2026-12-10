@@ -186,6 +186,10 @@ def embed_core(home, resources):
     shutil.copy2(home / 'backend.py', target)
     shutil.copy2(home / 'requirements.txt', target)
     shutil.copytree(home / 'iidxviewer', target / 'iidxviewer', ignore=lambda directory,names: ignored(directory,names) + ([] if os.environ.get('IIDX_INCLUDE_LIVE2D') == '1' else ['Live2DCubismCore.dll']))
+    reference = Path('bms-reference/data/info/0/music_data.bin')
+    if (home / reference).is_file():
+        (target / reference).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(home / reference, target / reference)
     env = dict(os.environ, PYTHONHOME=str(target / 'Python.framework/Versions/Current'),
                PYTHONPATH=str(target / 'site-packages') + ':' + str(target), PYTHONNOUSERSITE='1',
                PYTHONDONTWRITEBYTECODE='1', QT_QPA_PLATFORM='offscreen', QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM='1',

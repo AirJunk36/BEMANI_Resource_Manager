@@ -3,7 +3,7 @@
 IIDX layouts were cross-checked against BMS2IIDX and local IIDX 33/34 data.
 """
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +17,7 @@ DATABASES = {"music_data.bin", "music_omni.bin"}
 VERSIONS = {32, 33, 34}
 AUDIO_RATE = 44100
 DIFFICULTY_OFFSET = {3: 0, 1: 1, 0: 2, 2: 3, 4: 4, 9: 5, 7: 6, 6: 7, 8: 8, 10: 9}
+BUILT_IN_DB = Path(__file__).resolve().parent.parent / "bms-reference/data/info/0/music_data.bin"
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,10 @@ class Target:
 
 
 def inspect_target(path):
+    if not path:
+        if not BUILT_IN_DB.is_file():
+            raise ValueError("内置曲库不可用，请选择参考曲库")
+        path = BUILT_IN_DB
     path = Path(path).resolve()
     info = path.parent.parent if path.parent.name in {"0", "1"} else path.parent
     root = info.parent
@@ -88,26 +93,72 @@ def song_exists(target, mid):
                for path in (root / directory / stem, *(root / directory).glob(stem + ".*")))
 
 
-def list_import(charts, database):
+def folder_charts(folder):
+    try:
+        files = [path for path in Path(folder).iterdir() if not path.name.startswith(".")
+                 and path.suffix.casefold() in bms.EXTENSIONS and path.is_file()]
+    except OSError:
+        files = []
+    if not files:
+        raise ValueError("文件夹内没有 BMS、BME 或 BML 谱面")
+    return sorted(files, key=lambda path: (path.name.casefold(), path.name))
+
+
+def chart_choices(charts, ratings):
+    choices = []
+    for double, slots in enumerate(bms.SLOTS):
+        identified, unknown = [], []
+        for chart in charts:
+            if chart.double != double:
+                continue
+            rating = ratings.get(chart.path)
+            difficulty = (rating.difficulty if rating else None) or chart.difficulty
+            (identified if difficulty else unknown).append((chart, rating, difficulty))
+        used = set()
+
+        def add(chart, rating, slot, included):
+            choices.append(dict(path=str(chart.path), file=chart.path.name, notes=len(chart.notes), slot=slot,
+                                level=chart.level, included=included, table_level=rating.label if rating else "",
+                                slots=[dict(id=i, name=bms.slot_name(i)) for i in slots]))
+
+        for chart, rating, difficulty in identified:
+            slot = slots[difficulty - 1]
+            add(chart, rating, slot, slot not in used)
+            used.add(slot)
+
+        # Reserve explicitly named slots first, then order the remaining charts by rating and level.
+        preference = (2, 1, 3, 0, 4) if len(unknown) == 1 else (1, 2, 3, 0, 4) if len(unknown) < 4 else range(5)
+        free = iter(sorted([i for i in preference if slots[i] not in used][:len(unknown)]))
+        unknown.sort(key=lambda item: (item[1].order if item[1] and item[1].order is not None else item[0].level,
+                                       item[0].level, len(item[0].notes), item[0].path.name.casefold()))
+        for chart, rating, _ in unknown:
+            index = next(free, None)
+            add(chart, rating, slots[2 if index is None else index], index is not None)
+    order = {slot: index for index, slot in enumerate(bms.SLOTS[0] + bms.SLOTS[1])}
+    return sorted(choices, key=lambda item: (order[item["slot"]], not item["included"], item["file"].casefold()))
+
+
+def list_import(charts, database, *, folder=None, table_url=None):
     target = inspect_target(database)
-    parsed = load_charts(charts)
+    parsed = load_charts(folder_charts(folder) if folder else charts, for_export=False)
+    matched = {}
+    if table_url:
+        from .bms_table import ratings
+        matched = ratings(table_url, [chart.path for chart in parsed])
     occupied = occupied_ids(target)
     default_id = next((mid for mid in range(99999, 89999, -1)
                        if mid not in occupied and not song_exists(target, mid)), None)
     return dict(version=target.version, default_id=default_id, occupied=sorted(occupied),
-                title=parsed[0].title, artist=parsed[0].artist,
-                charts=[dict(path=str(chart.path), file=chart.path.name, notes=len(chart.notes),
-                             slot=slot, level=chart.level,
-                             slots=[dict(id=i, name=bms.slot_name(i)) for i in bms.SLOTS[chart.double]])
-                        for slot, chart in bms.assign_slots(parsed).items()])
+                title=bms.song_title(parsed[0].title), artist=parsed[0].artist,
+                table_matches=len(matched) if table_url else None, charts=chart_choices(parsed, matched))
 
 
-def load_charts(charts):
+def load_charts(charts, *, for_export=True):
     paths = list(dict.fromkeys(Path(path).resolve() for path in charts))
-    if not 1 <= len(paths) <= 10:
+    if not paths or (for_export and len(paths) > 10):
         raise ValueError("请选择同一首歌曲的一至十张 BMS 谱面")
     parsed = [bms.load(path) for path in paths]
-    if len({(chart.title.strip(), chart.artist.strip()) for chart in parsed}) != 1:
+    if len({(bms.song_title(chart.title).casefold(), chart.artist.strip().casefold()) for chart in parsed}) != 1:
         raise ValueError("请选择同一首歌曲的 BMS 谱面")
     return parsed
 
@@ -216,7 +267,9 @@ def export_pack(rows, database, song_id, output, cache, *, include_bga=True):
             raise ValueError("难度槽重复、游玩模式不匹配或等级不在 1–12")
         slots[slot], levels[slot] = chart, level
     folder = Path(output).resolve()
-    if not folder.is_dir() or folder.is_relative_to(target.install):
+    inside_game = any((parent / "data" / "info" / branch / "music_data.bin").is_file()
+                      for parent in (folder, *folder.parents) for branch in ("0", "1", "."))
+    if not folder.is_dir() or folder.is_relative_to(target.install) or inside_game:
         raise ValueError("请选择游戏目录之外的输出文件夹")
     stem = f"{song_id:05d}"
     destination = folder / ("BMS_" + stem)
@@ -247,7 +300,8 @@ def export_pack(rows, database, song_id, output, cache, *, include_bga=True):
         branch = target.path.parent.name if target.path.parent.name in {"0", "1"} else "0"
         table = staged / "info" / branch / "music_omni.bin"
         table.parent.mkdir(parents=True)
-        table.write_bytes(new_database(target, song_id, slots, levels, parsed[0]))
+        metadata = replace(parsed[0], title=bms.song_title(parsed[0].title))
+        table.write_bytes(new_database(target, song_id, slots, levels, metadata))
         videos = {chart.video for chart in parsed if chart.has_bga}
         if include_bga and len(videos) == 1 and None not in videos:
             movie = staged / "movie" / f"{stem}.mp4"
@@ -272,5 +326,5 @@ def export_pack(rows, database, song_id, output, cache, *, include_bga=True):
             except BaseException:
                 destination.rmdir()
                 raise
-    return dict(title=parsed[0].title, artist=parsed[0].artist, song_id=song_id, folder=str(destination),
+    return dict(title=metadata.title, artist=metadata.artist, song_id=song_id, folder=str(destination),
                 files=[str(destination / path) for path in relative], warnings=warnings)
