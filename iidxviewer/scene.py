@@ -8,6 +8,7 @@ from .playback import Playback
 IDENTITY = (1., 0., 0., 1., 0., 0.)
 # AFP's enum differs from Cubism's internal modes 5/6.
 AFP_BLENDS = {0:0,3:3,4:8,5:10,6:11,8:8,9:9,13:0,0x46:9,0x4f:8}
+LOCAL_TEXTURE_UVS = 0x40  # GE2D coordinates within a sprite's uvrect.
 
 
 def compose(parent, child):
@@ -155,7 +156,21 @@ class Scene:
             image = self.texture(name, texture_owner) if name else None
             if name and image is None:
                 continue
-            atlas, origin = self.atlas(texture_owner).get(name, (image.size, (0, 0))) if name else ((1, 1), (0, 0))
+            if name and flags & LOCAL_TEXTURE_UVS:
+                # Language packs can place the sprite anywhere on their atlas.
+                # GE2D already uses sprite-relative UVs for this primitive.
+                texture = texture_owner.files.get("tex/" + name.removesuffix(".png") + ".png")
+                image_rect = getattr(texture.source, "imgrect", None) if texture else None
+                uv_rect = getattr(texture.source, "uvrect", None) if texture else None
+                if image_rect and uv_rect:
+                    x0, x1, y0, y1 = uv_rect
+                    scale = x1 - x0, y1 - y0
+                    offset = x0 - image_rect[0], y0 - image_rect[2]
+                else:
+                    scale, offset = image.size, (0, 0)
+            elif name:
+                scale, origin = self.atlas(texture_owner).get(name, (image.size, (0, 0)))
+                offset = -origin[0], -origin[1]
             vertices = []
             for tri in triangles:
                 if name and any(i >= len(shape.uvs) for i in tri):
@@ -164,8 +179,8 @@ class Scene:
                 for i in tri:
                     x, y = shape.vertices[i]
                     u, v = shape.uvs[i] if name else (.5, .5)
-                    vertices.append((x, y, (u*atlas[0]-origin[0])/image.width if name else .5,
-                                     (v*atlas[1]-origin[1])/image.height if name else .5))
+                    vertices.append((x, y, (u*scale[0]+offset[0])/image.width if name else .5,
+                                     (v*scale[1]+offset[1])/image.height if name else .5))
             draws.append((name, tuple(vertices), tuple(c/255 for c in color), texture_owner))
         self.geometry[key] = draws
         return draws

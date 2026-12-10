@@ -54,7 +54,7 @@ def movie(root, strings, export=None, imports=()):
     return header + root + exports + groups + entries + string_table
 
 
-def pack(path, afp, texture=None, texture_name="tile"):
+def pack(path, afp, texture=None, texture_name="tile", *, shape=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -63,7 +63,26 @@ def pack(path, afp, texture=None, texture_name="tile"):
         if texture:
             (folder / "tex").mkdir()
             Image.new("RGBA", (16, 16), texture).save(folder / "tex" / f"{texture_name}.png")
+        if shape is not None:
+            (folder / "geo").mkdir()
+            (folder / "geo" / (path.stem + "_shape1")).write_bytes(shape)
         make_ifs(folder, path)
+
+
+def geometry(flags, coords):
+    vertices = struct.pack("<8f", 2, 3, 14, 3, 2, 15, 14, 15)
+    u0, v0, u1, v1 = coords
+    uvs = struct.pack("<8f", u0, v0, u1, v0, u0, v1, u1, v1)
+    header = bytearray(52)
+    struct.pack_into("<I", header, 0, 0x47453244)
+    struct.pack_into("<5H", header, 20, 4, 4, 0, 1, 1)
+    names = len(header) + len(vertices) + len(uvs)
+    primitive = names + 4
+    indices = primitive + 16
+    struct.pack_into("<5I", header, 32, len(header), len(header) + len(vertices), 0, names, primitive)
+    return (header + vertices + uvs + struct.pack("<I", indices + 12)
+            + struct.pack("<BBBBHH4BI", 4, flags, 0, 0, 6, 0, 255, 255, 255, 255, indices)
+            + struct.pack("<6H", 0, 1, 2, 2, 1, 3) + b"label\0")
 
 
 class ExternalAssetTests(unittest.TestCase):
@@ -168,3 +187,40 @@ class ExternalAssetTests(unittest.TestCase):
                 renderer.close()
             finally:
                 package.close()
+
+    def test_external_shape_uses_authored_uv_space_and_placement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            folder = base / "33_Sparkle_Shower" / "data" / "graphic" / "0"
+            source = folder / "card.ifs"
+            files = base / "language"
+            tex = files / "tex"
+            tex.mkdir(parents=True)
+            sprite = Image.new("RGBA", (16, 16), "green")
+            sprite.paste("orange", (2, 2, 8, 14))
+            sprite.paste("purple", (8, 2, 14, 14))
+            sprite.save(tex / "label.png")
+            (tex / "texturelist.xml").write_text(
+                '<texturelist><texture name="labels" format="argb8888rev">'
+                '<size __type="2s32">64 64</size><image name="label">'
+                '<imgrect __type="4s32">48 80 24 56</imgrect>'
+                '<uvrect __type="4s32">52 76 28 52</uvrect></image></texture></texturelist>',
+                encoding="utf-8")
+            folder.mkdir(parents=True)
+            make_ifs(files, folder / "card_j.ifs")
+            shape = tag(132, struct.pack("<HH", 0, 1))
+            afp = movie(timeline(shape, placement(1)), ())
+            for flags, coords in [(0x43, (0, 0, 1, 1)), (0x03, (26/64, 14/64, 38/64, 26/64))]:
+                with self.subTest(flags=flags):
+                    pack(source, afp, shape=geometry(flags, coords))
+                    package = open_package(source)
+                    renderer = SceneRenderer(package, package.animations[0])
+                    try:
+                        frame = renderer.render(0)
+                        self.assertEqual(frame.pixelColor(3, 4).getRgb(), (255, 165, 0, 255))
+                        self.assertEqual(frame.pixelColor(12, 13).getRgb(), (128, 0, 128, 255))
+                        self.assertEqual(frame.pixelColor(0, 0).alpha(), 0)
+                        self.assertEqual(pick(renderer.scene, 0, .25, .25)[1], [2/16, 3/16, 12/16, 12/16])
+                    finally:
+                        renderer.close()
+                        package.close()
