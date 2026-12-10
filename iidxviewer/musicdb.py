@@ -5,7 +5,7 @@ import re
 import struct
 
 VARIATIONS = {0: 'SPH', 1: 'SPN', 2: 'SPA', 3: 'SPB', 4: 'SPL',
-              5: 'DPB', 6: 'DPH', 7: 'DPN', 8: 'DPA', 10: 'DPL'}
+              5: 'DPB', 6: 'DPH', 7: 'DPN', 8: 'DPA', 9: 'DPB', 10: 'DPL'}
 LEGACY_IDS={728:320,796:388,828:420}
 
 
@@ -34,7 +34,8 @@ def id_offset(stride,version):
 
 
 def data_root(original):
-    return next((p for p in Path(original).resolve().parents if p.name.lower() == 'data'), None)
+    return next((p for p in Path(original).resolve().parents
+                 if p.name.lower() == 'data' or p.parent.name.lower() == 'data_mods'), None)
 
 
 def file_id(original):
@@ -63,13 +64,21 @@ def database(path, size, stamp):
     data = Path(path).read_bytes()
     if len(data)>32*1024*1024:raise ValueError('曲库过大')
     if data[:4] != b'IIDX' and len(data) >= 64:
-        key = b'subnimix'
-        decoded = bytes(v ^ key[i % 8] for i, v in enumerate(data[:64])) + data[64:]
+        decoded = xor_header(data)
         if decoded[:4]==b'IIDX':data=decoded
         elif (legacy:=decode_eout(data)) is not None:data=legacy
         else:
             from .legacy_codecs import decrypt_cbc_cts
             data=decrypt_cbc_cts(data,Path(path).stem)
+    return database_layout(data)
+
+
+def xor_header(data):
+    key = b'subnimix'
+    return bytes(value ^ key[i % len(key)] for i, value in enumerate(data[:64])) + data[64:]
+
+
+def database_layout(data):
     if data[:4] != b'IIDX' or len(data) < 16:
         raise ValueError('曲库格式无效')
     version = struct.unpack_from('<I', data, 4)[0]

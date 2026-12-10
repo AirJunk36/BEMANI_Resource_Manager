@@ -15,7 +15,8 @@ import numpy as np
 RATE = 44100
 MAX_SECONDS = 1800
 CHART_NAMES = {0: 'SP HYPER', 1: 'SP NORMAL', 2: 'SP ANOTHER', 3: 'SP BEGINNER',
-               4: 'SP LEGGENDARIA', 5: 'DP BEGINNER', 6: 'DP HYPER', 7: 'DP NORMAL', 8: 'DP ANOTHER', 10: 'DP LEGGENDARIA'}
+               4: 'SP LEGGENDARIA', 5: 'DP BEGINNER', 6: 'DP HYPER', 7: 'DP NORMAL', 8: 'DP ANOTHER',
+               9: 'DP BEGINNER', 10: 'DP LEGGENDARIA'}
 BANK_EXTENSIONS={'.2dx','.s3p'}
 
 
@@ -144,6 +145,11 @@ def timebase(events, original):
         if match:
             version = int(match[1])
             return 1000.0 if version >= 15 else 60.05 if version == 14 else 59.95 if version == 13 else 59.94
+    if "data_mods" in Path(original).parts:
+        from .musicdb import metadata
+        record = metadata(original)
+        if record and record["version"] >= 15:
+            return 1000.0
     # Unlabelled copies: use measure spacing and BPM to distinguish frames/ms.
     bpm = next((v / d for _, t, d, v in events if t == 4 and d and v), None)
     bars = sorted({tm for tm, t, side, _ in events if t == 12 and side == 0 and tm < 0x7fffffff})

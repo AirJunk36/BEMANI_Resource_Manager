@@ -9,6 +9,7 @@ An unofficial browser and editor for local BEMANI resources on macOS and Windows
 - Preview and replace images, animations, audio and BGA.
 - Search songs by title, composer or ID, and preview full songs with BGA and Layer.
 - Export audio, images and MP4/GIF animations.
+- Convert BMS charts into standalone Omnimix packs for IIDX 32–34.
 - Edit Live2D models with real-time preview; see [runtime requirements](docs/LIVE2D.md).
 
 Supports English and Chinese. Changes are saved as copies.

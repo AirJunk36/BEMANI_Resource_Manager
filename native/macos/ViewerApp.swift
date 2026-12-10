@@ -57,6 +57,7 @@ struct ViewerWindow: View {
     var controlLayoutObserver: (([String: [CGRect]]) -> Void)? = nil
     @State private var showHelp = false
     @State private var showExternalAssets = false
+    @State private var showBmsImport = false
     @State private var collapsedCategories: Set<String> = []
 
     private func categoryHeader(_ name: String, count: Int) -> some View {
@@ -253,6 +254,7 @@ struct ViewerWindow: View {
             ToolbarItemGroup {
                 Button(action: model.chooseFolder) { Label(tr("打开目录"), systemImage: "folder.badge.plus") }
                 Button(action: model.chooseFile) { Label(tr("打开文件"), systemImage: "doc.badge.plus") }
+                Button { model.pause(); showBmsImport = true } label: { Label(tr("转换 BMS…"), systemImage: "music.note") }
                 Menu {
                     Button(tr("替换素材…")) { model.chooseReplacement(whole: false) }.disabled(!model.canReplaceAsset)
                     Button(tr("替换资源文件…")) { model.chooseReplacement(whole: true) }
@@ -285,6 +287,7 @@ struct ViewerWindow: View {
         }
         .sheet(isPresented: $model.showLiveEditor) { Live2DEditor(model: model) }
         .sheet(isPresented: $showExternalAssets) { ExternalAssetPicker(model: model) }
+        .sheet(isPresented: $showBmsImport) { BmsImportView(home: model.home) }
         .sheet(isPresented: $model.showVideoExport) {
             if let job = model.videoJob { VideoExportProgress(job:job,visible:$model.showVideoExport) }
         }

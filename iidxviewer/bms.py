@@ -1,0 +1,330 @@
+"""Read text BMS charts and encode their timing and keysound events as IIDX .1."""
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from fractions import Fraction
+from pathlib import Path, PurePosixPath
+import re
+import struct
+
+from .song import CHART_NAMES, MAX_SECONDS
+
+EXTENSIONS = {".bms", ".bme", ".bml"}
+AUDIO_EXTENSIONS = {".wav", ".ogg", ".mp3", ".flac", ".m4a", ".opus"}
+LANES = {"1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 7, "8": 5, "9": 6}
+SLOTS = ((3, 1, 0, 2, 4), (9, 7, 6, 8, 10))
+DATA = re.compile(r"^#(\d{3})([0-9A-Z]{2})\s*:\s*(\S+)\s*$", re.I)
+HEADER = re.compile(r"^#([0-9A-Z]+)\s+(.+?)\s*$", re.I)
+PAIR = re.compile(r"(?:[0-9A-Z]{2})+", re.I)
+JUDGE_WINDOWS = (240, 250, 255, 3, 8, 18)
+
+
+@dataclass(frozen=True)
+class Note:
+    time: int
+    side: int
+    lane: int
+    sample: Path
+    hold: int = 0
+
+
+@dataclass
+class Chart:
+    path: Path
+    title: str
+    artist: str
+    genre: str
+    subtitle: str
+    level: int
+    difficulty: int
+    initial_bpm: Fraction
+    bpms: list
+    bars: list[int]
+    notes: list[Note]
+    background: list
+    end: int
+    has_bga: bool
+    video: Path | None
+    stops: int
+
+    @property
+    def double(self):
+        return any(note.side for note in self.notes)
+
+
+def contents(path):
+    if path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("BMS 谱面文件过大")
+    raw = path.read_bytes()
+    for codec in (("utf-16",) if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "cp932", "gb18030")):
+        try:
+            return raw.decode(codec)
+        except UnicodeError:
+            continue
+    raise ValueError("无法识别 BMS 文本编码")
+
+
+def rational(value, *, limit=65535):
+    if len(value) > 48:
+        raise ValueError("BMS 数值无效")
+    try:
+        result = Fraction(value)
+    except (ValueError, ZeroDivisionError):
+        raise ValueError("BMS 数值无效") from None
+    if not 0 < result <= limit:
+        raise ValueError("BMS 数值无效")
+    return result
+
+
+def read_lines(path):
+    headers, measures, rows = {}, {}, []
+    units = 0
+    for line in contents(path).splitlines():
+        line = line.strip()
+        if match := DATA.fullmatch(line):
+            measure, channel, value = int(match[1]), match[2].upper(), match[3].upper()
+            if channel == "02":
+                measures[measure] = rational(value, limit=64) * 4
+                continue
+            if not PAIR.fullmatch(value):
+                raise ValueError(f"BMS 小节 {measure} 的数据无效")
+            units += len(value) // 2
+            if units > 500000:
+                raise ValueError("BMS 谱面事件过多")
+            rows.append((measure, channel, value))
+        elif match := HEADER.fullmatch(line):
+            key = match[1].upper()
+            if key in {"RANDOM", "SETRANDOM", "IF", "ELSEIF", "SWITCH", "SETRSWITCH", "CASE"}:
+                raise ValueError("暂不支持带随机分支的 BMS 谱面")
+            headers[key] = match[2]
+    return headers, measures, rows
+
+
+def referenced_file(folder, filename, *, audio=False):
+    parts = PurePosixPath(filename.strip().strip('"').replace("\\", "/"))
+    if parts.is_absolute() or ".." in parts.parts or any(":" in p for p in parts.parts):
+        raise ValueError(f"BMS 素材路径无效：{filename}")
+    path = folder
+    for index, part in enumerate(parts.parts):
+        exact = path / part
+        if not exact.exists():
+            try:
+                siblings = list(path.iterdir())
+                matches = [p for p in siblings if p.name.casefold() == part.casefold()]
+                if not matches and audio and index == len(parts.parts) - 1:
+                    matches = [p for p in siblings if p.suffix.casefold() in AUDIO_EXTENSIONS
+                               and p.stem.casefold() == Path(part).stem.casefold()]
+            except OSError:
+                matches = []
+            if len(matches) != 1:
+                raise ValueError(f"缺少 BMS 素材：{filename}")
+            exact = matches[0]
+        path = exact.resolve()
+        if not path.is_relative_to(folder):
+            raise ValueError(f"BMS 素材路径无效：{filename}")
+    if not path.is_file():
+        raise ValueError(f"缺少 BMS 素材：{filename}")
+    return path
+
+
+def load(path):
+    path = Path(path).resolve(strict=True)
+    if path.suffix.lower() not in EXTENSIONS or not path.is_file():
+        raise ValueError("请选择 BMS、BME 或 BML 谱面")
+    headers, measures, rows = read_lines(path)
+    if not rows:
+        raise ValueError("BMS 没有谱面事件")
+    if headers.get("LNTYPE", "1") != "1" or headers.get("LNMODE", "1") not in {"0", "1"}:
+        raise ValueError("暂不支持此 BMS 长按类型")
+    initial_bpm = rational(headers.get("BPM", "130"), limit=32767)
+    bars = [Fraction(0)]
+    for i in range(max(row[0] for row in rows) + 1):
+        bars.append(bars[-1] + measures.get(i, 4))
+    points = defaultdict(dict)
+    for measure, channel, value in rows:
+        if channel not in {"01", "03", "04", "06", "07", "08", "09", "0A"}:
+            if channel[0] in "DE" and value.strip("0"):
+                raise ValueError("暂不支持带地雷的 BMS 谱面")
+            if channel[0] not in "1256":
+                continue
+            if channel[1] not in LANES:
+                if value.strip("0"):
+                    raise ValueError(f"不支持 BMS 轨道 {channel}")
+                continue
+        count = len(value) // 2
+        for pos in range(count):
+            item = value[2*pos:2*pos+2]
+            if item == "00":
+                continue
+            beat = bars[measure] + (bars[measure+1] - bars[measure]) * Fraction(pos, count)
+            if channel == "01":
+                points[beat].setdefault(channel, []).append(item)
+            else:
+                points[beat][channel] = item
+
+    files = {}
+
+    def sample(code):
+        if code not in files:
+            filename = headers.get("WAV" + code)
+            if not filename:
+                raise ValueError(f"BMS 未定义键音 WAV{code}")
+            files[code] = referenced_file(path.parent, filename, audio=True)
+        return files[code]
+
+    hold_start, last_note = {}, {}
+    notes, background, bpms, bga = [], [], [], []
+    last_beat, elapsed, bpm = Fraction(0), 0.0, initial_bpm
+    bar_times = []
+    stops = 0
+    for beat in sorted(set(points).union(bars)):
+        elapsed += float((beat - last_beat) * 60000 / bpm)
+        if elapsed > MAX_SECONDS * 1000:
+            raise ValueError("BMS 谱面超过 30 分钟")
+        tick = round(elapsed)
+        j = bisect_left(bars, beat)
+        if j < len(bars) and bars[j] == beat:
+            bar_times.append(tick)
+        objects = points.get(beat, {})
+        if "08" in objects:
+            bpm = rational(headers.get("BPM" + objects["08"], ""), limit=32767)
+            bpms.append((tick, bpm))
+        elif "03" in objects:
+            try:
+                bpm = Fraction(int(objects["03"], 16))
+            except ValueError:
+                raise ValueError("BMS 直接 BPM 无效") from None
+            bpms.append((tick, bpm))
+        background.extend((tick, sample(item)) for item in objects.get("01", ()))
+        for channel, item in objects.items():
+            if channel in {"04", "06", "07", "0A"}:
+                bga.append((tick, channel, item))
+            if channel[0] not in "1256":
+                continue
+            side, lane = int(channel[0] in "26"), LANES[channel[1]]
+            key = side, lane
+            if channel[0] in "56":
+                if key in hold_start:
+                    idx = hold_start.pop(key)
+                    duration = tick - notes[idx].time
+                    if not 0 < duration <= 32767:
+                        raise ValueError("BMS 长按时长超出 IIDX 格式范围")
+                    notes[idx] = replace(notes[idx], hold=duration)
+                    continue
+                hold_start[key] = len(notes)
+            elif item == headers.get("LNOBJ", "").upper():
+                idx = last_note.pop(key, None)
+                if idx is None or notes[idx].hold or not 0 < tick - notes[idx].time <= 32767:
+                    raise ValueError("BMS 长按终点无效")
+                notes[idx] = replace(notes[idx], hold=tick - notes[idx].time)
+                continue
+            else:
+                last_note[key] = len(notes)
+            notes.append(Note(tick, side, lane, sample(item)))
+        if "09" in objects:
+            length = rational(headers.get("STOP" + objects["09"], ""))
+            bpms.append((tick, Fraction(1)))
+            elapsed += float(length * 60000 / (48 * bpm))
+            bpms.append((round(elapsed), bpm))
+            stops += 1
+        last_beat = beat
+    if hold_start:
+        raise ValueError("BMS 长按缺少终点")
+    if not notes:
+        raise ValueError("BMS 没有可演奏的音符")
+    notes.sort(key=lambda note: (note.time, note.side, note.lane))
+    ends = {}
+    for note in notes:
+        key = note.side, note.lane
+        if note.time <= ends.get(key, -1):
+            raise ValueError("BMS 同轨音符重叠")
+        ends[key] = note.time + note.hold
+    if len(notes) > 32767:
+        raise ValueError("BMS 音符数量超出 IIDX 格式范围")
+    video = None
+    if len(bga) == 1 and bga[0][:2] == (0, "04"):
+        value = headers.get("BMP" + bga[0][2], "")
+        if Path(value).suffix.lower() in {".mp4", ".m4v", ".wmv", ".avi", ".mov", ".webm", ".mpg", ".mpeg"}:
+            try:
+                video = referenced_file(path.parent, value)
+            except ValueError:
+                pass
+    def integer(key, default):
+        try:
+            return round(float(headers.get(key, default)))
+        except (ValueError, OverflowError):
+            return default
+    return Chart(path, headers.get("TITLE", path.stem), headers.get("ARTIST", ""),
+                 headers.get("GENRE", ""), headers.get("SUBTITLE", ""), max(1, min(12, integer("PLAYLEVEL", 7))),
+                 integer("DIFFICULTY", 3), initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, stops)
+
+
+def assign_slots(charts):
+    assigned = {}
+    for chart in sorted(charts, key=lambda item: (item.double, item.level, item.path.name.casefold())):
+        candidates = SLOTS[chart.double]
+        index = min(5, max(1, chart.difficulty)) - 1
+        free = sorted((i for i, slot in enumerate(candidates) if slot not in assigned),
+                      key=lambda i: (abs(i-index), i))
+        if not free:
+            raise ValueError("同一游玩模式最多可导入五张谱面")
+        assigned[candidates[free[0]]] = chart
+    return dict(sorted(assigned.items()))
+
+
+def bpm_fields(bpm):
+    for denominator in (1, 10, 100):
+        value = round(bpm * denominator)
+        if 1 <= value <= 32767 and abs(bpm - Fraction(value, denominator)) <= Fraction(1, 200):
+            return denominator, value
+    raise ValueError("BMS BPM 超出 IIDX 格式范围")
+
+
+def chart_blob(chart, sample_ids, durations):
+    counts = [sum(note.side == side for note in chart.notes) for side in (0, 1)]
+    events = [(0, 16, side, count) for side, count in enumerate(counts)]
+    events.append((0, 5, 4, 4))
+    events.extend((0, 8, n, value) for n, value in enumerate(JUDGE_WINDOWS))
+    tempos = {0: chart.initial_bpm, **dict(chart.bpms)}
+    events.extend((tick, 4, *bpm_fields(bpm)) for tick, bpm in tempos.items())
+    for bar in sorted(set(chart.bars)):
+        events.append((bar, 12, 0, 0))
+        if chart.double:
+            events.append((bar, 12, 1, 0))
+    events.extend((tick, 7, 0, sample_ids[path]) for tick, path in chart.background)
+    current, preceding = {}, {}
+    for note in chart.notes:
+        lane = (note.side, note.lane)
+        sound = sample_ids[note.sample]
+        if current.get(lane) != sound:
+            change = (preceding[lane] + note.time + 1) // 2 if lane in preceding else 0
+            events.append((change, note.side + 2, note.lane, sound))
+            current[lane] = sound
+        events.append((note.time, note.side, note.lane, note.hold))
+        preceding[lane] = note.time
+    end = max(chart.end, max((tick + durations[path] for tick, path in chart.background), default=0),
+              max(note.time + max(note.hold, durations[note.sample]) for note in chart.notes)) + 1500
+    if end > MAX_SECONDS * 1000:
+        raise ValueError("BMS 谱面超过 30 分钟")
+    events.append((end, 6, 0, 0))
+    if chart.double:
+        events.append((end, 6, 1, 0))
+    order = {16: 0, 4: 1, 5: 2, 8: 3, 2: 4, 3: 4, 12: 5, 7: 6, 0: 7, 1: 7, 6: 8}
+    events.sort(key=lambda e: (e[0], order[e[1]]))
+    events.append((0x7fffffff, 0, 0, 0))
+    return b"".join(struct.pack("<iBBH", *event) for event in events)
+
+
+def write_1(slots, sample_ids, durations):
+    header, data = bytearray(96), bytearray()
+    for slot, chart in slots.items():
+        blob = chart_blob(chart, sample_ids, durations)
+        struct.pack_into("<II", header, slot * 8, len(header) + len(data), len(blob))
+        data.extend(blob)
+    return header + data
+
+
+def slot_name(slot):
+    return CHART_NAMES[slot]

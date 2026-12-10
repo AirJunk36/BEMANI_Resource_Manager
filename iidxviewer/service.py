@@ -590,6 +590,13 @@ class ResourceService:
             return self.open(request["path"], origin=request.get("context_path"), external=request.get("external_assets"))
         if method == "probe_engine":
             return detect(request["path"])
+        if method == "bms_import_info":
+            from .bms_import import list_import
+            return list_import(request["charts"], request["database"])
+        if method == "bms_export":
+            from .bms_import import export_pack
+            return export_pack(request["charts"], request["database"], int(request["song_id"]),
+                               request["output"], self.cache, include_bga=request.get("include_bga", True))
         if not self.package:
             raise ValueError("请先打开资源文件")
         if method=='info':return self.info()

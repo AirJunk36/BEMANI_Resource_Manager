@@ -33,6 +33,7 @@
     <Button Style="{StaticResource HeaderButton}" Click="File_Click" AutomationProperties.Name="打开文件">
      <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="OpenFile"/><TextBlock Text="打开文件"/></StackPanel>
     </Button>
+      <Button x:Name="BmsImportButton" Style="{StaticResource HeaderButton}" Content="转换 BMS…" Click="BmsImport_Click"/>
       <DropDownButton x:Name="ExportMenu" Style="{StaticResource HeaderDropDownButton}" Content="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}"><DropDownButton.Flyout><MenuFlyout>
        <MenuFlyoutItem Text="当前帧 PNG" Tag="frame" Click="Export_Click"/>
        <MenuFlyoutItem Text="动画 WebP" Tag="webp" Click="Export_Click"/>

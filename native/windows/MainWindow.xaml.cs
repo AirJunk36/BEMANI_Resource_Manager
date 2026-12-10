@@ -239,6 +239,7 @@ public sealed partial class MainWindow : Window
     {
         working = value; BusyRing.IsActive = value;
         ExportMenu.IsEnabled = !value; FilesList.IsEnabled = !value; ContentsList.IsEnabled = !value;
+        BmsImportButton.IsEnabled = !value;
         UpdateEditing();
         if (message is not null) Status.Text = Tr(message);
     }
