@@ -3,7 +3,7 @@ import math
 import random
 
 from .actions import CONSTANTS, Function, Program, Ref, UNDEFINED, VM, number, text, truth
-from .afp import apply_placement, display_list
+from .afp import PLACEMENT_3D_BASIS, apply_placement, display_list
 
 METHODS = frozenset({'play','stop','gotoAndPlay','gotoAndStop','nextFrame','prevFrame','getInstanceAtDepth',
                     'getChildAt','getChildByName','getDepth','removeMovieClip','removeChild','duplicateMovieClip',
@@ -127,7 +127,9 @@ class Clip:
                 if old and value['flags']&1 and old.spec.get('character')==spec.get('character'):
                     old.spec=spec;old.events=spec.get('events',old.events)
                     if value['flags']&4:
-                        for name in ['_x','_y','_xscale','_yscale','_rotation','_width','_height']:old.variables.pop(name,None)
+                        for name in ('_x','_y'):old.variables.pop(name,None)
+                    if value['flags']&4 or value['flags']&PLACEMENT_3D_BASIS and 'scale' in value:
+                        for name in ('_xscale','_yscale','_rotation','_width','_height'):old.variables.pop(name,None)
                     if value['flags']&8:old.variables.pop('_alpha',None)
                 else:
                     if old:self.engine.events(old,4)

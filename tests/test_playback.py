@@ -179,6 +179,22 @@ class PlaybackTests(unittest.TestCase):
         e.frame(1)
         self.assertEqual(image.render_spec()['position'],(12,3))
 
+    def test_3d_basis_keyframe_opens_edge_on_sprite_without_losing_position(self):
+        raw = struct.pack("<IHHI9i", 0x14002009, 1, 2, 0xffffffff,
+                          1024, 0, 0, 0, 1024, 0, 0, 0, 1024)
+        update = AP2(bytes(56), 'fixture').placement(raw)
+        child = timeline([[place(2, scale=(0, 1), position=(14, 7))], [(127, update)]])
+        package, animation = fixture(child)
+        self.assertEqual(display_list(child, 1)[1]['position'], (14, 7))
+        self.assertEqual(display_list(child, 1)[1]['scale'], (1, 1))
+        engine = Playback(package, animation, set())
+        instance = engine.root.children[1].children[1]
+        self.assertEqual(instance.render_spec()['scale'], (0, 1))
+        instance.variables['_xscale'] = 0
+        engine.frame(1)
+        self.assertEqual(instance.render_spec()['scale'], (1, 1))
+        self.assertEqual(instance.render_spec()['position'], (14, 7))
+
     def test_all_five_families_and_pe_bounds(self):
         self.assertEqual([family(n) for n in [9,17,18,19,20,24,25,26,27,34]],['9-17','9-17','18-19','18-19','20-24','20-24','25-26','25-26','27+','27+'])
         for data in [b'',b'MZ'+bytes(100),b'MZ'+bytes(58)+b'\xff'*4]:

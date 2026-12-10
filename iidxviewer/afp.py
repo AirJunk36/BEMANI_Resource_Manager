@@ -13,6 +13,8 @@ from functools import cached_property
 from collections import OrderedDict
 import weakref
 
+PLACEMENT_3D_BASIS = 0x10000000
+
 
 class Reader:
     def __init__(self, data, endian="<"):
@@ -219,7 +221,13 @@ class AP2:
         if flags & 0x100000:
             take("H")
         p = (p + 3) & ~3
-        if flags & (0x8000000 | 0x10000000):
+        if flags & 0x8000000:
+            p += 4  # Z translation is not needed for the affine projection.
+        if flags & PLACEMENT_3D_BASIS and p + 36 <= len(data):
+            basis = take("9i")
+            out.setdefault("scale", (basis[0] / 1024, basis[4] / 1024))
+            out.setdefault("skew", (basis[1] / 1024, basis[3] / 1024))
+        if flags & (0x8000000 | PLACEMENT_3D_BASIS):
             self.warnings.add("三维变换仅预览二维部分")
         if flags & 0x20000000:
             self.warnings.add("HSV 颜色变换尚未还原")
@@ -350,19 +358,21 @@ def load_animations(package, cancelled, *, origin=None):
 
 def apply_placement(previous, value, frame):
     """Apply AP2 control groups; carried matrix/colour fields replace a group."""
-    update = dict(previous) if value['flags'] & 1 else {}
+    flags = value['flags']
+    update = dict(previous) if flags & 1 else {}
     matrix = {'scale', 'skew', 'position'}
     colour = {'multiply', 'add'}
-    if value['flags'] & 4:
+    if flags & 4:
         # A 3D placement updates XY without replacing the held 2D basis.
-        for key in ({'position'} if value['flags'] & 0x04000000 else matrix):
+        for key in ({'position'} if flags & 0x04000000 else matrix):
             update.pop(key, None)
+    if flags & (4 | PLACEMENT_3D_BASIS):
         update.update((k, v) for k, v in value.items() if k in matrix)
-    if value['flags'] & 8:
+    if flags & 8:
         for key in colour:
             update.pop(key, None)
         update.update((k, v) for k, v in value.items() if k in colour)
-    if 'character' in value and (value['character'] != previous.get('character') or not value['flags'] & 1):
+    if 'character' in value and (value['character'] != previous.get('character') or not flags & 1):
         update['start'] = frame
     update.update((k, v) for k, v in value.items() if k not in matrix | colour)
     update.setdefault('start', frame)
