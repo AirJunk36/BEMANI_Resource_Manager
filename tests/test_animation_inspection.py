@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,6 +8,7 @@ from types import SimpleNamespace
 
 from iidxviewer.afp import Animation, Movie, Timeline
 from iidxviewer.animation_inspection import describe, game_usage, text_report
+from iidxviewer.dll_inspection import parallels_vm
 from iidxviewer.resources import Package
 from iidxviewer.service import ResourceService
 
@@ -76,6 +79,24 @@ class AnimationInspectionTests(unittest.TestCase):
         self.assertEqual(report['entry'],'legacy')
         self.assertEqual(report['layers'][0]['children'][0]['source'],'tex/cell_0.png')
         self.assertIn('索引记录 0',text_report(report))
+
+    def test_parallels_uses_running_windows_only_and_respects_override(self):
+        vm = dict(name="Windows 11 (2)", status="running", ostemplate="win-11")
+        guests = [vm, dict(vm, name="Other", status="suspended"), dict(vm, name="Linux", ostemplate="linux")]
+        with patch.dict(os.environ, {"IIDX_WINDOWS_VM": ""}), patch("iidxviewer.dll_inspection.run_worker") as run:
+            run.return_value.stdout = json.dumps(guests).encode()
+            self.assertEqual(parallels_vm("prlctl"), "Windows 11 (2)")
+            self.assertEqual(run.call_args.args[0][1], "list")
+            run.return_value.stdout = json.dumps(guests + [dict(vm, name="Windows test")]).encode()
+            with self.assertRaisesRegex(ValueError, "IIDX_WINDOWS_VM"):
+                parallels_vm("prlctl")
+            run.return_value.stdout = b'[]'
+            with self.assertRaisesRegex(ValueError, "Parallels"):
+                parallels_vm("prlctl")
+            os.environ["IIDX_WINDOWS_VM"] = "Test"
+            run.reset_mock()
+            self.assertEqual(parallels_vm("prlctl"), "Test")
+            run.assert_not_called()
 
     def test_dll_reading_is_explicit_and_cached_per_package(self):
         package, animation = fixture();package.animations=[animation]

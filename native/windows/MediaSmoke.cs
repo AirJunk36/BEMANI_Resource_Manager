@@ -10,6 +10,63 @@ namespace IIDXResourceViewer;
 
 public sealed partial class MainWindow
 {
+    private async Task CheckChartPreviews(string testRoot)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(testRoot,"charts-"+Guid.NewGuid())).FullName;
+        var wav = Path.Combine(folder,"notes.wav");
+        using (var file = new BinaryWriter(File.Create(wav))) {
+            const int bytes = 44100*2*4;
+            file.Write("RIFF"u8); file.Write(bytes+36); file.Write("WAVEfmt "u8); file.Write(16);
+            file.Write((short)1); file.Write((short)1); file.Write(44100); file.Write(88200);
+            file.Write((short)2); file.Write((short)16); file.Write("data"u8); file.Write(bytes);
+            file.Write(new byte[bytes]);
+        }
+        var path = Path.Combine(folder,"test.bms");
+        File.WriteAllText(path,"#TITLE Demo\n#BPM 120\n#WAV01 notes.wav\n#00001:01\n#00051:01000100\n#00122:0101\n");
+        SongPreviewHost.Visibility = Visibility.Visible;
+        PreviewGrid.Visibility = Visibility.Collapsed;
+        try {
+            using (var bms = new BmsChartPreview()) {
+                SongPreviewHost.Children.Add(bms);
+                try {
+                    await bms.Load(home,path);
+                    if (bms.Chart.Timeline is not { Layout:"dp",Notes.Length:3 } data || bms.Player.Source is null ||
+                        new ChartTrack(data.Notes).Visible(0.5,0.9).Length != 1)
+                        throw new Exception("BMS long note or audio missing");
+                    await AwaitState(()=>bms.Player.PlaybackSession.NaturalDuration.TotalSeconds>=4,"BMS mixed audio");
+                    await AwaitState(()=>bms.Chart.Seek.IsEnabled && bms.Chart.Seek.ActualWidth>80,"BMS seek controls");
+                    bms.Chart.Seek.Value=.6;
+                    await AwaitState(()=>Math.Abs(bms.Chart.Position-.6)<.05,"BMS paused seek");
+                    string capture=Path.Combine(testRoot,"chart-bms.png"); File.WriteAllBytes(capture,[]);
+                    await CapturePreview(capture,bms);
+                } finally { SongPreviewHost.Children.Remove(bms); }
+            }
+            File.WriteAllText(Path.Combine(folder,"notes_3e.vox"),
+                "#FORMAT VERSION\n13\n#END\n#BPM INFO\n001,01,00 120 4\n#END\n"+
+                "#TRACK3\n001,03,00 72 0\n#END\n#TRACK7\n001,04,00 48 0\n#END\n"+
+                "#TRACK1\n001,01,00 0.0 1 0 0\n001,04,00 1.0 2 0 0\n#END\n"+
+                "#TRACK8\n001,03,00 1.0 1 0 0\n002,02,00 0.2 2 0 0\n#END\n");
+            using var pane = new SongStudioPane(home,new ExportContext(wav,wav,[folder],[]),"gpu",InitializePicker,_=>{},previewOnly:true);
+            SongPreviewHost.Children.Add(pane);
+            try {
+                await pane.OpenPreview();
+                pane.ChartPreview.IsChecked = true;
+                await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline is { Layout:"sdvx",Lasers.Length:2,Notes.Length:2 },
+                    "SDVX laser and button preview");
+                pane.Player.IsMuted = true; pane.Player.Play();
+                await AwaitState(()=>pane.ChartView!.Position>.35,"chart follows preview clock");
+                pane.Player.Pause(); await Task.Delay(160);
+                if (Math.Abs(pane.ChartView!.Position-pane.Player.PlaybackSession.Position.TotalSeconds)>.08)
+                    throw new Exception("SDVX chart kept moving after pause");
+                string capture=Path.Combine(testRoot,"chart-sdvx.png"); File.WriteAllBytes(capture,[]);
+                await CapturePreview(capture,pane);
+            } finally { SongPreviewHost.Children.Remove(pane); }
+        } finally {
+            SongPreviewHost.Visibility = Visibility.Collapsed;
+            PreviewGrid.Visibility = Visibility.Visible;
+        }
+    }
+
     private async Task CheckSongControlBackground()
     {
         if (PreviewGrid.Visibility != Visibility.Collapsed || SongPreviewHost.Visibility != Visibility.Visible ||
@@ -77,7 +134,16 @@ public sealed partial class MainWindow
             if(videoBounds.Bottom>bounds.Top-8)throw new Exception("Video covers the preview footer at "+height);
         }
         SongPreviewHost.Height=double.NaN;localizedPane.LayerStates.Visibility=stateVisibility;localizedPane.LayerGauge.Visibility=gaugeVisibility;Root.UpdateLayout();
+        if (localizedPane.ChartView is not null || localizedPane.ChartPreview.Content as string!="Chart preview")
+            throw new Exception("Chart should be opt-in and localized");
+        localizedPane.ChartPreview.IsChecked=true;
+        await AwaitState(()=>!localizedPane.IsBusy && localizedPane.ChartView?.Timeline is { Layout:"sp",Notes.Length:>0 } &&
+            localizedPane.ChartView.ActualHeight>30,"IIDX chart preview");
+        if (!ReferenceEquals(localizedSource,localizedPane.Player.Source)) throw new Exception("Chart toggle reloaded audio");
+        string chartImage=Path.Combine(testRoot,"chart-preview.png"); File.WriteAllBytes(chartImage,[]);
+        await CapturePreview(chartImage);
         I18n.SetLanguage("zh-Hans",false);ApplyLanguage();
+        if (localizedPane.ChartPreview.Content as string!="谱面预览") throw new Exception("Chart label did not switch language");
         if(PreviewTitle.Text!="完整乐曲预览"||localizedPane.StatusText!="就绪")throw new Exception("Song preview did not restore Chinese");
         if (songPreviewPane!.BGAPlayback.IsChecked == true || songPreviewPane.LayerPlayback.IsChecked == true || !songPreviewPane.HasPreviewUI)
             throw new Exception("Main song preview did not default to audio");
@@ -85,6 +151,10 @@ public sealed partial class MainWindow
         songPreviewPane.BGAPlayback.IsChecked = true;
         await AwaitState(() => songPreviewPane is { IsBusy:false } && songPreviewPane.Player.PlaybackSession.NaturalVideoWidth > 0,"main BGA checkbox");
         await CheckSongControlBackground();
+        if (localizedPane.ChartView!.ActualWidth<=0 || localizedPane.PlayerPanel.ActualWidth<=0)
+            throw new Exception("Movie or chart disappeared in side-by-side preview");
+        localizedPane.ChartPreview.IsChecked=false;
+        if (localizedPane.ChartView is not null) throw new Exception("Chart did not close");
         if (songPreviewPane!.Player.PlaybackSession.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing) throw new Exception("BGA checkbox started paused playback");
         songPreviewPane.LayerPlayback.IsChecked = true;
         await AwaitState(() => songPreviewPane is { IsBusy:false } && songPreviewPane.LayerAnimations.SelectedItem is LayerChoice { Id:-2, Name:"跟随谱面" },"main Layer checkbox");
@@ -92,6 +162,7 @@ public sealed partial class MainWindow
         await AwaitState(() => songPreviewPane is null && !working && previewKind == "audio","leave main song preview");
         if (PreviewGrid.Visibility != Visibility.Visible || SongPreviewHost.Visibility != Visibility.Collapsed || !BackgroundChoice.IsEnabled)
             throw new Exception("The resource preview background did not return");
+        await CheckChartPreviews(testRoot);
         using (var s3pPane = new SongStudioPane(home,await Request<ExportContext>("export_context"),"gpu",InitializePicker,_ => {})) {
             if (s3pPane.HasPreviewUI) throw new Exception("Export window still contains a player");
             await s3pPane.Initialize(true);
@@ -201,6 +272,7 @@ public sealed partial class MainWindow
                 ["unmapped_layer_follow_chart"] = true,
                 ["complete_song_row_and_visual_checkboxes"] = true, ["export_player_removed"] = true,
                 ["song_preview_language_switch_preserves_player"] = true,
+                ["iidx_sdvx_bms_chart_preview"] = true, ["chart_seek_pause"] = true,
                 ["cancellation_seconds"] = watch.Elapsed.TotalSeconds, ["screenshot"] = image };
         } finally { SmokeTrace("song studio close"); dialog.Hide(); await shown; mediaDialogOpen = false; }
     }

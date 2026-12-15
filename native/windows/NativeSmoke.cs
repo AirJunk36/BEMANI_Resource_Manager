@@ -372,6 +372,29 @@ public sealed partial class MainWindow
             }
             checks["legacy_encrypted_audio_native_playback"] = true;
             checks["native_play_pause_icons"] = true;
+            string resident = Environment.GetEnvironmentVariable("IIDX_RESIDENT_TITLE") ??
+                System.IO.Path.Combine(dataRoot, "31_EPOLIS", "contents", "data", "graphic", "0", "title.ifs");
+            if (File.Exists(resident)) {
+                await Open(resident);
+                await AwaitState(() => animation?.Name == "title" && !rendering && !working, "RESIDENT title");
+                await Render(373);
+                if (frame != 373 || PreviewImage.Source is not WriteableBitmap titleImage)
+                    throw new Exception("RESIDENT frame did not load");
+                using (var pixels = titleImage.PixelBuffer.AsStream()) {
+                    var bytes = new byte[checked(titleImage.PixelWidth * titleImage.PixelHeight * 4)];
+                    pixels.ReadExactly(bytes);
+                    for (int i = 3; i < bytes.Length; i += 4)
+                        if (bytes[i] != 255) throw new Exception("Transparent gap in the RESIDENT title backdrop");
+                }
+                string shot = System.IO.Path.Combine(testRoot, "resident-preview.png");
+                File.WriteAllBytes(shot, Array.Empty<byte>());
+                await CapturePreview(shot);
+                TogglePlay();
+                await AwaitState(() => frame > 397, "RESIDENT playback");
+                Pause();
+                await AwaitState(() => !rendering, "RESIDENT playback settle");
+                checks["resident_opaque_preview"] = true;
+            }
             string inspectSource = System.IO.Path.Combine(dataRoot, "33_Sparkle_Shower", "data", "graphic", "0", "title.ifs");
             if (File.Exists(inspectSource) && File.Exists(System.IO.Path.Combine(dataRoot, "33_Sparkle_Shower", "afp-core.dll"))) {
                 string inspectedHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(inspectSource)));

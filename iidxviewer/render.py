@@ -7,7 +7,8 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPolygonF, QTr
 
 
 def qimage(image):
-    image = image.convert("RGBA")
+    if image.mode != "RGBA":
+        image = image.convert("RGBA")
     # QImage borrows the Python buffer. Keep it alive until the deep copy ends;
     # an inline tobytes() temporary can be freed before .copy() allocates.
     pixels = image.tobytes()

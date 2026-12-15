@@ -1,0 +1,145 @@
+"""The viewer follows the audio clock for IIDX, SDVX and pending BMS imports."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import wave
+
+from iidxviewer.chart_preview import iidx_timeline, vox_timeline
+from iidxviewer.sdvx_chart import Chart
+from iidxviewer.service import ResourceService
+from iidxviewer.song import judgement_timing, source
+from tests.test_sdvx import VOX
+from tests.test_song import chart_file, pcm
+
+
+class ChartPreviewTests(unittest.TestCase):
+    def test_iidx_distinguishes_both_decks_scratch_hcn_and_autoplay(self):
+        data = chart_file([(-1,0,3,0), (0,4,2,255), (0,12,0,0), (0,12,1,0), (0,2,0,1),
+                           (0,7,0,7), (100,0,107,400), (200,0,6,0), (200,1,0,100),
+                           (400,1,7,0), (500,0,8,0), (3000,6,0,0)])
+        result = iidx_timeline(data, 1, '33_test/song.ifs')
+        self.assertEqual(result['layout'], 'dp')
+        self.assertEqual(result['notes'], [(.1,.5,0), (.2,.2,7), (.2,.3,8), (.4,.4,15)])
+        self.assertEqual(result['bars'], [0])
+        self.assertEqual(result['tempos'], [(0,127.5)])
+
+    def test_legacy_chart_uses_frame_clock(self):
+        data = chart_file([(0,4,1,120), (60,0,0,60)])
+        result = iidx_timeline(data, 1, '12_test/song.2dx')
+        self.assertEqual(result['layout'], 'sp')
+        self.assertEqual(result['notes'], [(60/59.94,120/59.94,1)])
+        with self.assertRaisesRegex(ValueError, '没有可预览'):
+            iidx_timeline(chart_file([(0,7,0,1)]), 1, '12_test/song.2dx')
+
+    def test_vox_buttons_lasers_stops_and_tempo(self):
+        chart = Chart(VOX + """#TRACK3
+002,01,00 48 0
+#END
+#TRACK6
+003,01,00 0 0
+#END
+#TRACK7
+003,02,00 24 0
+#END
+#TRACK1
+001,01,00 0.1 1 0 0 1 4
+001,02,00 0.9 0 0 0
+001,02,00 0.2 2 0 0
+002,01,00 0.8 1 0 0
+002,03,00 0.8 2 0 0
+#END
+#TRACK8
+001,02,00 0.0 1 0 0
+001,03,00 1.0 2 0 0
+#END
+""")
+        result = vox_timeline(chart)
+        self.assertEqual(result['layout'], 'sdvx')
+        self.assertEqual(result['notes'], [(.5,1,4), (2,2.75,0), (3.25,3.25,3), (4.25,4.75,5)])
+        self.assertEqual(result['bars'], [0,2,3.25,7.25])
+        self.assertEqual(result['tempos'], [(0,120), (2.25,60)])
+        self.assertEqual(len(result['lasers']), 15)
+        self.assertIn((.5,.5,0,.9,.2), result['lasers'])
+        self.assertIn((.5,1,1,0,1), result['lasers'])
+        self.assertLess(result['lasers'][5][-1], .5)
+        self.assertFalse(any(t < 2 < u or t < 1.5 < u for t,u,*_ in result['lasers']))
+
+    def test_sdvx_audio_selects_requested_difficulty_or_external_vox(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root/'track.wav'
+            audio.write_bytes(pcm(100))
+            (root/'track_1n.vox').write_text(VOX)
+            other = root/'track_3e.vox'
+            other.write_text(VOX.replace('TRACK2', 'TRACK7'))
+            svc = ResourceService(root)
+            try:
+                svc.open(audio)
+                request = dict(method='chart_preview', chart=1)
+                self.assertEqual(svc.dispatch(request)['notes'][0][2], 4)
+                alt = svc.dispatch(dict(request, chart=3))
+                self.assertEqual(alt['notes'][0][2], 5)
+                self.assertEqual(alt, svc.dispatch(dict(request, chart_path=str(other))))
+                with self.assertRaisesRegex(ValueError, '有效谱面'):
+                    svc.dispatch(dict(request, chart=2))
+            finally:
+                svc.close()
+
+    def test_bms_import_preview_mixes_bgm_and_keys_without_writing_into_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            root = cache/'import'
+            root.mkdir()
+            path = root/'test.bme'
+            path.write_text("""#TITLE Preview
+#BPM 120
+#WAV01 key.wav
+#STOP01 48
+#00001:01
+#00016:01
+#00061:00010001
+#00109:01
+#00111:0001
+""")
+            (root/'key.wav').write_bytes(pcm(200))
+            snapshot = {p.name:p.read_bytes() for p in root.iterdir()}
+            svc = ResourceService(cache)
+            try:
+                result = svc.dispatch(dict(method='bms_chart_preview', path=str(path)))
+                self.assertEqual(result['layout'], 'dp')
+                self.assertEqual(result['notes'], [(0,0,0), (.5,1.5,8), (3.5,3.5,1)])
+                self.assertEqual(result['tempos'], [(0,120), (2,1), (2.5,120)])
+                reply = svc.dispatch(dict(method='prepare_bms_preview', path=str(path)))
+                self.assertEqual((reply['kind'],reply['events'],reply['samples']), ('audio',4,1))
+                with wave.open(reply['path'], 'rb') as wav:
+                    for at, amplitude in [(0,400), (.5,200), (1.5,0), (3.5,200)]:
+                        wav.setpos(round(at * wav.getframerate()))
+                        self.assertEqual(int.from_bytes(wav.readframes(1)[:2], 'little'), amplitude)
+                self.assertEqual(snapshot, {p.name:p.read_bytes() for p in root.iterdir()})
+            finally:
+                svc.close()
+
+    def test_real_iidx_banks_match_each_judgement_including_releases(self):
+        root = Path(os.environ.get('IIDX_GAME_ROOT',''))
+        path = root/'20_tricoro/data/sound/20032/20032.2dx'
+        if not path.is_file():
+            self.skipTest('IIDX fixture unavailable')
+        with tempfile.TemporaryDirectory() as directory:
+            svc = ResourceService(directory)
+            try:
+                svc.open(path)
+                charts = svc.dispatch(dict(method='song_info'))['charts']
+                layouts = set()
+                for choice in charts:
+                    chart = choice['id']
+                    args = dict(chart=chart, bank=choice.get('bank'))
+                    result = svc.dispatch(dict(method='chart_preview', **args))
+                    _, _, data = source(svc.package, path, **args)
+                    times, _, _ = judgement_timing(data,chart,path)
+                    visible = sorted(t for a,b,_ in result['notes'] for t in ((a,b) if a != b else (a,)))
+                    self.assertEqual(visible, times)
+                    layouts.add(result['layout'])
+                self.assertEqual(layouts, {'sp', 'dp'})
+            finally:
+                svc.close()

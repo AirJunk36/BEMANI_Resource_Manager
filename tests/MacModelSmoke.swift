@@ -227,7 +227,8 @@ struct MacModelSmoke {
             guard model.mediaTime > 0, try Data(contentsOf: original) == originalBytes else { fatalError("替换后播放/源文件保护失败") }
             print("Native replacement \(kind): AVPlayer duration \(model.mediaDuration), playback \(model.mediaTime); source unchanged")
         }
-        let inspected = model.home.deletingLastPathComponent().appendingPathComponent("33_Sparkle_Shower/data/graphic/0/title.ifs")
+        // bm2dx33.dll explicitly references /1/title.ifs. The /0/ pack can be a newer title.
+        let inspected = model.home.deletingLastPathComponent().appendingPathComponent("33_Sparkle_Shower/data/graphic/1/title.ifs")
         let inspectedBytes = try Data(contentsOf: inspected)
         await model.open(inspected.path); await model.selectItem()
         model.inspectAnimation()

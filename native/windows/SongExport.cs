@@ -41,6 +41,10 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private readonly ProgressRing ring = new() { Width = 22, Height = 22, IsActive = false };
     private readonly MediaPlayer player = new() { AutoPlay = false };
     private readonly MediaPlayerElement video = new() { AreTransportControlsEnabled = true, Stretch = Stretch.Uniform };
+    private readonly Grid stage = new();
+    private readonly CheckBox chartPreview = new() { Content=Tr("谱面预览"), VerticalAlignment=VerticalAlignment.Bottom };
+    private ChartPanel? chartPanel;
+    private (string Path, string? External, string? Bank, int Id)? loadedChart;
     private readonly StackPanel settings = new() { Spacing = 10 };
     private readonly StackPanel videoSettings = new() { Spacing = 10, Visibility = Visibility.Collapsed };
     private readonly ComboBox mode = new() { ItemsSource = new[] { "音频", "视频" }, SelectedIndex = 0, Width = 150, HorizontalAlignment = HorizontalAlignment.Right };
@@ -78,7 +82,9 @@ internal sealed class SongStudioPane : Grid, IDisposable
     internal Slider LayerGauge => layerGauge;
     internal CheckBox BGAPlayback => bga;
     internal CheckBox LayerPlayback => layer;
-    internal bool HasPreviewUI => Children.Contains(video);
+    internal bool HasPreviewUI => stage.Children.Contains(video);
+    internal CheckBox ChartPreview => chartPreview;
+    internal ChartPanel? ChartView => chartPanel;
     public bool VideoMode { get => mode.SelectedIndex == 1; set => mode.SelectedIndex = value ? 1 : 0; }
     public event Action? StateChanged;
     internal void RefreshLanguage() {
@@ -88,7 +94,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
                 var items=choice.ItemsSource;var selected=choice.SelectedItem;
                 choice.ItemsSource=null;choice.ItemsSource=items;choice.SelectedItem=selected;
             }
-            I18n.RefreshChoices(this);I18n.Apply(this);
+            I18n.RefreshChoices(this);I18n.Apply(this);chartPanel?.RefreshLanguage();
         } finally { updating=previous; }
     }
     private static NumberBox OffsetBox() => new() { Header = Tr("偏移（秒）"), Value = 0, Minimum = -1800, Maximum = 1800, Width = 125, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
@@ -117,7 +123,12 @@ internal sealed class SongStudioPane : Grid, IDisposable
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         video.SetMediaPlayer(player);
-        if (previewOnly) { Children.Add(video); player.IsLoopingEnabled = true; }
+        if (previewOnly) {
+            stage.ColumnDefinitions.Add(new());
+            stage.ColumnDefinitions.Add(new() { Width=new(0) });
+            stage.Children.Add(video); Children.Add(stage);
+            player.IsLoopingEnabled = true;
+        }
         else Children.Add(mode);
         player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(() => {
             if (!disposed && pendingPosition is TimeSpan position) { player.PlaybackSession.Position = position; pendingPosition = null; }
@@ -130,7 +141,11 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (previewOnly) {
             var loop = new CheckBox { Content = Tr("循环"), IsChecked = true };
             loop.Checked += (_, _) => player.IsLoopingEnabled = true; loop.Unchecked += (_, _) => player.IsLoopingEnabled = false;
-            settings.Children.Add(Row(charts,chooseChart,chartEffects)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer,blackKey)); settings.Children.Add(layers);
+            settings.Children.Add(Row(charts,chooseChart,chartPreview,chartEffects)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer,blackKey)); settings.Children.Add(layers);
+            chartPreview.Checked += async (_,_) => {
+                if (!disposed && !updating) await Run("正在读取谱面…", async token => await LoadChart(await Connect(token),token));
+            };
+            chartPreview.Unchecked += (_,_) => HideChart();
             allVisuals.Click += async (_,_) => await ToggleAllVisuals();
         } else {
             settings.Children.Add(audioSource); settings.Children.Add(originalLabel); settings.Children.Add(songSettings);
@@ -235,13 +250,42 @@ internal sealed class SongStudioPane : Grid, IDisposable
         await worker.Open(); token.ThrowIfCancellationRequested(); return worker;
     }
     private void Stop() { core?.Dispose(); core = null; workerChanged(null); }
-    public void Cancel() { revision++; player.Pause(); cancellation?.Cancel(); Stop(); SetBusy(false); status.Text = Tr("已取消"); }
+    public void Cancel() { revision++; player.Pause(); cancellation?.Cancel(); Stop(); chartPreview.IsChecked=false; SetBusy(false); status.Text = Tr("已取消"); }
+    private void HideChart() {
+        if (chartPanel is null) return;
+        chartPanel.Dispose(); stage.Children.Remove(chartPanel); chartPanel=null; loadedChart=null;
+        stage.ColumnDefinitions[1].Width=new(0); video.Visibility=Visibility.Visible;
+    }
+    private async Task LoadChart(BackgroundCore worker, CancellationToken token) {
+        if (!previewOnly || chartPreview.IsChecked != true || charts.SelectedItem is not SongChart choice) return;
+        if (chartPanel is null) {
+            chartPanel=new(player);
+            stage.Children.Add(chartPanel);
+        }
+        var panel = chartPanel;
+        // The chart can use the entire area when there is no movie.
+        stage.ColumnDefinitions[1].Width = VideoMode ? new(1,GridUnitType.Star) : new(0);
+        video.Visibility=VideoMode ? Visibility.Visible : Visibility.Collapsed;
+        SetColumn(panel,VideoMode ? 1 : 0);
+        var key=(songPath,chartPath,(banks.SelectedItem as SongBank)?.Id,choice.Id);
+        if (loadedChart == key) return;
+        loadedChart=null; panel.SetData(null);
+        try {
+            var data=await worker.Request<ChartTimeline>("chart_preview",Arguments());
+            token.ThrowIfCancellationRequested();
+            if (disposed || chartPanel!=panel) return;
+            panel.SetData(data); loadedChart=key;
+        } catch (Exception ex) when (!token.IsCancellationRequested && !disposed) {
+            panel.SetData(null,ex.Message);
+        }
+    }
     private static void Enable(UIElement element, bool value) {
         if (element is Control control) control.IsEnabled = value;
         else if (element is Panel panel) foreach (var child in panel.Children) Enable(child,value);
     }
     private void SetBusy(bool value) {
         IsBusy = value; mode.IsEnabled = !value; Enable(settings,!value); layerLoop.IsEnabled = !value && (layers.SelectedItem as LayerChoice)?.Id != -2;
+        chartPreview.IsEnabled = !value && charts.SelectedItem is SongChart;
         foreach (var button in commands.Children.OfType<Button>()) button.IsEnabled = !value;
         if (previewOnly) { bga.IsEnabled = !value && bgaPath.Length > 0; layer.IsEnabled = !value && layerPath.Length > 0; allVisuals.IsEnabled = !value && (bgaPath.Length > 0 || layerPath.Length > 0); cancelButton.IsEnabled = value; cancelButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
         blackKey.IsEnabled = !value && layer.IsChecked == true;
@@ -367,6 +411,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         var result = await worker.Request<PreviewReply>(movie ? "prepare_song_movie" : "prepare_song",args);
         token.ThrowIfCancellationRequested();
         if (result.Path is null) throw new IOException("预览未生成");
+        await LoadChart(worker,token); token.ThrowIfCancellationRequested();
         pendingPosition = position > TimeSpan.Zero ? position : null;
         player.Source = MediaSource.CreateFromUri(new Uri(result.Path)); if (autoplay) player.Play();
         status.Text = Tr(autoplay ? "播放中" : "就绪");

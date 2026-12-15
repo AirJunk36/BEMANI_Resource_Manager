@@ -42,6 +42,9 @@ final class SongStudio: NSObject, ObservableObject {
     @Published var bank = ""
     @Published var chart = -1
     @Published var chartPath: String?
+    @Published var showChart = false
+    @Published private(set) var chartData: ChartTimeline?
+    @Published private(set) var chartError = ""
     @Published var sdvxEffects = true
     @Published var bgaPath = ""
     @Published var layerPath = ""
@@ -89,6 +92,7 @@ final class SongStudio: NSObject, ObservableObject {
 
     var isSDVX: Bool { info.map { $0.sdvx == true } ?? (model.package?.sdvx_song == true) }
     var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart), isSDVX && sdvxEffects ? "fx" : ""] }
+    var chartSelection: [String] { showChart && chart >= 0 ? Array(audioSelection.dropLast()) : [] }
     var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
     var visualSelection: [String] {
         audioSelection + [useBGA ? bgaPath : "", useLayer ? layerPath : "", model.renderMode,
@@ -108,6 +112,7 @@ final class SongStudio: NSObject, ObservableObject {
         task?.cancel(); player.pause(); player.replaceCurrentItem(with:nil)
         keysoundPlayer.pause(); keysoundPlayer.replaceCurrentItem(with:nil)
         keysound = nil; audioSelectionLoaded = nil
+        showChart = false; chartData = nil; chartError = ""
         visualClock?.invalidate(); visualClock = nil
         poorDuration = 0; poorStarted = nil; seekPending = false; liveGauge = nil
         visualRevision += 1; visualReady = false; previewImage.frame = nil
@@ -314,6 +319,20 @@ final class SongStudio: NSObject, ObservableObject {
         try await Task.sleep(for:.milliseconds(40))
         while busy { try await Task.sleep(for:.milliseconds(30)) }
         try Task.checkCancellation()
+    }
+    func refreshChart() async {
+        let selection = chartSelection
+        chartData = nil; chartError = ""
+        guard !selection.isEmpty else { return }
+        do {
+            try await waitForStudio()
+            guard selection == chartSelection, let worker = core else { return }
+            let result = try await worker.decoded(ChartTimeline.self,"chart_preview",arguments())
+            guard !Task.isCancelled, selection == chartSelection, core === worker else { return }
+            chartData = result
+        } catch {
+            if !Task.isCancelled && selection == chartSelection { chartError = error.localizedDescription }
+        }
     }
     func refreshVisuals() async {
         visualRevision += 1

@@ -117,6 +117,17 @@ public sealed partial class MainWindow
             Title = Tr("转换 BMS"), PrimaryButtonText = Tr("导出 Omnimix 包"), CloseButtonText = Tr("取消"),
             Content = new ScrollViewer { Content = body, MaxHeight = 480 } };
         bool loading = false;
+        var options = dialog.Content;
+        BmsChartPreview? preview = null;
+        async Task PreviewChart(BmsChart chart) {
+            if (loading || preview is not null) return;
+            preview = new BmsChartPreview { Height=Math.Clamp(Root.XamlRoot.Size.Height-290,180,440) };
+            dialog.Title = new TextBlock { Text=chart.File, Tag="data", TextTrimming=TextTrimming.CharacterEllipsis };
+            dialog.PrimaryButtonText=""; dialog.IsPrimaryButtonEnabled=false;
+            dialog.CloseButtonText=Tr("返回");
+            dialog.Content=preview;
+            await preview.Load(home,chart.Path);
+        }
         HashSet<int> occupied = new();
 
         void Validate()
@@ -165,9 +176,14 @@ public sealed partial class MainWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var play = new Button { Content=Tr("预览"), Padding=new Thickness(8,4,8,4) };
+                ToolTipService.SetToolTip(play,Tr("预览谱面"));
+                play.Click += async (_,_) => await PreviewChart(chart);
                 row.Children.Add(include);
                 Grid.SetColumn(slot, 1); row.Children.Add(slot);
                 Grid.SetColumn(level, 2); row.Children.Add(level);
+                Grid.SetColumn(play, 3); row.Children.Add(play);
                 rows.Children.Add(row);
                 fields.Add((chart, include, slot, level));
                 slot.SelectionChanged += (_, _) => Validate();
@@ -211,10 +227,19 @@ public sealed partial class MainWindow
         fetch.Click += async (_, _) => await Refresh(database, table.Text.Trim());
         table.TextChanged += (_, _) => Validate();
         box.TextChanged += (_, _) => Validate();
-        dialog.Closing += (_, args) => { if (loading) args.Cancel = true; };
+        dialog.Closing += (_, args) => {
+            if (loading) args.Cancel = true;
+            if (preview is null) return;
+            args.Cancel = true;
+            preview.Dispose(); preview=null;
+            dialog.Title = Tr("转换 BMS"); dialog.Content=options;
+            dialog.PrimaryButtonText=Tr("导出 Omnimix 包"); dialog.CloseButtonText=Tr("取消");
+            Validate();
+        };
         Apply(source);
         Validate();
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
+        try { if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null; }
+        finally { preview?.Dispose(); }
         return new() {
             ["song_id"] = int.Parse(box.Text), ["include_bga"] = bga.IsChecked == true, ["database"] = database,
             ["charts"] = fields.Where(field => field.Include.IsChecked == true).Select(field => new Dictionary<string, object> {

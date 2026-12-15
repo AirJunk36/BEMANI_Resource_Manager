@@ -74,7 +74,7 @@ struct MacDisclosureSmoke {
         guard tableRows(panel) == 1 else { fatalError("Material groups did not collapse") }
         press(panel, id: "layer.fold.root"); try await settle(panel, window)
         guard tableRows(panel) > 1 else { fatalError("Root group did not expand") }
-        press(panel, label: "全部展开"); try await settle(panel, window)
+        press(panel, label: tr("全部展开")); try await settle(panel, window)
         guard tableRows(panel) == boxes else { fatalError("Material groups did not restore") }
         print("PASS: macOS material groups and all expand/collapse through native buttons")
         window.close()

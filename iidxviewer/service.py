@@ -199,6 +199,8 @@ class ResourceService:
         return key(kind,files,[str(context),chosen['id'],chart,hashlib.sha256(data or b'').hexdigest(),options,stamps])
 
     def clear_renderers(self):
+        if self.package and self.package.afp_resolver:
+            self.package.afp_resolver.stop_prefetch()
         for renderer in self.renderers.values():
             renderer.close()
         self.renderers.clear()
@@ -469,6 +471,13 @@ class ResourceService:
             if self.shared is None:
                 self.shared = SharedFrames(self.cache)
             reply = self.shared.write(image)
+            resolver = self.package.afp_resolver
+            if resolver and drawing.animation.length > 1:
+                if not getattr(drawing, "prefetched", False):
+                    resolver.prefetch(drawing.animation)
+                    drawing.prefetched = True
+                elif hardware:
+                    self.gpu.stage_texture(resolver)
             reply.update(frame=frame, warnings=sorted(drawing.issues)+self.package.warnings, renderer=renderer_info)
             return reply
         if key in self.frames:
@@ -594,6 +603,13 @@ class ResourceService:
             from .bms_import import list_import
             return list_import(request.get("charts", []), request.get("database"), folder=request.get("folder"),
                                table_url=request.get("table_url"), output=request.get("output"))
+        if method in {"bms_chart_preview", "prepare_bms_preview"}:
+            from .bms import load
+            from .chart_preview import bms_timeline, bms_audio
+            chart = load(Path(request["path"]))
+            if method == "bms_chart_preview":
+                return bms_timeline(chart)
+            return bms_audio(chart, self.file(".wav"), self.cache)
         if method == "bms_export":
             from .bms_import import export_pack
             return export_pack(request["charts"], request.get("database"), int(request["song_id"]),
@@ -709,6 +725,9 @@ class ResourceService:
             return self.song_visual_frame(request)
         if method == 'song_keysound':
             return self.song_keysound(request)
+        if method == 'chart_preview':
+            from .chart_preview import song_timeline
+            return song_timeline(self.package, request.get('context_path') or self.original_path, request)
         if method == 'prepare_song_movie':
             return self.prepare_song_movie(request)
         if method == 'export_song':

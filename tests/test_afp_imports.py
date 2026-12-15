@@ -1,5 +1,6 @@
 """Exercise the AP2 import table and rendered ownership across real IFS containers."""
 from pathlib import Path
+import os
 import shutil
 import struct
 import tempfile
@@ -147,6 +148,53 @@ class ExternalAssetTests(unittest.TestCase):
             finally:
                 package.close()
 
+    def test_texture_probe_skips_only_known_misses(self):
+        from iidxviewer.afp_imports import texture_manifest, texture_tags
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "33_test" / "data" / "graphic" / "0"
+            source = folder / "title.ifs"
+            unrelated = folder / "title_j.ifs"
+            image = tag(131, struct.pack("<IHH", 0, 1, 0))
+            pack(source, movie(timeline(image, placement(1)), ("bg_sky",)))
+            pack(unrelated, movie(timeline(), ()), "blue", "sky")
+            manifest = texture_manifest(unrelated)
+            self.assertTrue(any(tag in manifest for tag in texture_tags("tex/sky.png")))
+            self.assertFalse(texture_tags("tex/_canvas_bg.png"))
+            self.assertFalse(texture_tags("geo/bg"))
+            self.assertFalse(texture_tags("tex/空.png"))
+            package = open_package(source)
+            try:
+                resolver = package.afp_resolver
+                with patch.object(resolver, "archive", wraps=resolver.archive) as opened:
+                    self.assertIsNone(resolver.find_file(package, "tex/bg_sky.png"))
+                    opened.assert_not_called()
+                    self.assertIsNotNone(resolver.find_file(package, "tex/sky.png"))
+                    opened.assert_called_once_with(unrelated.resolve())
+            finally:
+                package.close()
+            unrelated.write_bytes(unrelated.read_bytes()[:22])
+            self.assertIsNone(texture_manifest(unrelated))
+
+    def test_resident_title_background_covers_shared_frame_and_export(self):
+        source = Path(os.environ.get("IIDX_GAME_ROOT", "")) / "31_EPOLIS/contents/data/graphic/0/title.ifs"
+        if not source.is_file():
+            self.skipTest("Local RESIDENT title required")
+        with tempfile.TemporaryDirectory() as cache:
+            service = ResourceService(cache)
+            try:
+                service.open(source)
+                for renderer in ("cpu", "gpu"):
+                    service.render(0, 373, renderer=renderer, resolution="1080p", transport="shared")
+                    preview = next(reversed(service.raw_frames.values()))
+                    self.assertEqual((preview.width(), preview.height()), (1920, 1080))
+                    self.assertTrue(all(preview.pixelColor(x, y).alpha() == 255
+                                        for x in (0, 100, 1820, 1919) for y in (0, 50, 1020, 1079)))
+                    export = service.render(0, 373, full=True, renderer=renderer)
+                    with Image.open(export["path"]) as image:
+                        self.assertEqual(image.convert("RGBA").getchannel("A").getextrema(), (255, 255))
+            finally:
+                service.shutdown()
+
     def test_missing_texture_uses_same_version_common_package(self):
         with tempfile.TemporaryDirectory() as temp:
             version = Path(temp) / "20_tricoro" / "data" / "graphic"
@@ -188,6 +236,48 @@ class ExternalAssetTests(unittest.TestCase):
                 renderer.close()
             finally:
                 package.close()
+
+    def test_shared_preview_prefetches_late_sprites_and_releases_jobs_on_switch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "33_test" / "data" / "graphic" / "0"
+            source, localized = folder / "title.ifs", folder / "title_j.ifs"
+            image = tag(131, struct.pack("<IHH", 0, 1, 0))
+            pack(source, movie(timeline(image, placement(1), frames=2, at=1), ("tile",)))
+            files = Path(temp) / "language"
+            tex = files / "tex"
+            tex.mkdir(parents=True)
+            Image.new("RGBA", (16, 16), "orange").save(tex / "tile.png")
+            (tex / "texturelist.xml").write_text(
+                '<texturelist><texture name="labels" format="argb8888rev">'
+                '<size __type="2s32">16 16</size><image name="tile">'
+                '<imgrect __type="4s32">0 32 0 32</imgrect></image></texture></texturelist>',
+                encoding="utf-8")
+            make_ifs(files,localized)
+            before = source.read_bytes(), localized.read_bytes()
+            service = ResourceService(temp)
+            try:
+                service.open(source)
+                service.render(0,0,transport="shared",renderer="cpu")
+                resolver = service.package.afp_resolver
+                provider = service.package.texture_source("tile")
+                sprite = provider.files["tex/tile.png"]
+                if hasattr(sprite.source.ifs_data, "_lock"):
+                    future = provider._pending_textures["tile"]
+                    self.assertEqual(future.result(timeout=3).getpixel((4,4)), (255,165,0,255))
+                    with patch.object(sprite, "image", side_effect=AssertionError("Late sprite was decoded twice")):
+                        service.render(0,1,transport="shared",renderer="cpu")
+                    self.assertFalse(provider._pending_textures)
+                service.external_assets(dict(external_assets=dict(mode="off")), apply=True)
+                self.assertIsNone(resolver.decoder)
+                self.assertFalse(resolver.warming)
+                result = service.render(0,1,transport="shared",renderer="cpu")
+                self.assertIn("缺少纹理：tile", result["warnings"])
+                service.external_assets(dict(external_assets=dict(mode="auto")), apply=True)
+                result = service.render(0,1,transport="shared",renderer="cpu")
+                self.assertNotIn("缺少纹理：tile", result["warnings"])
+            finally:
+                service.close()
+            self.assertEqual((source.read_bytes(), localized.read_bytes()), before)
 
     def test_external_shape_uses_authored_uv_space_and_placement(self):
         with tempfile.TemporaryDirectory() as temp:

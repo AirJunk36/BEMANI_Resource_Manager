@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A stable table keeps large packages out of SwiftUI's per-frame List diff.
 struct PackageList: NSViewRepresentable {
-    let model: ViewerModel
+    @ObservedObject var model: ViewerModel
     let language: String
 
     func makeCoordinator() -> Coordinator { Coordinator(model) }
@@ -43,19 +43,24 @@ struct PackageList: NSViewRepresentable {
         private var rows: [Row] = []
         private var collapsed: Set<String> = []
         private var revision = -1, search = "", language = ""
+        private var packagePath: String?
         private var selection: String?
         private var applying = false
         private weak var table: NSTableView?
         init(_ model: ViewerModel) { self.model = model }
 
         func update(_ table: NSTableView, language: String) {
-            let reload = revision != model.packageRevision || search != model.assetSearch || self.language != language
+            let reload = self.table !== table || revision != model.packageRevision || search != model.assetSearch || self.language != language
             guard reload || selection != model.selectedItem else { return }
             selection = model.selectedItem
             applying = true
             defer { applying = false }
             if reload {
                 self.table = table
+                if packagePath != model.package?.path {
+                    packagePath = model.package?.path
+                    if model.isSongPreview { collapsed.remove("预览") }
+                }
                 self.language = language
                 revision = model.packageRevision
                 search = model.assetSearch

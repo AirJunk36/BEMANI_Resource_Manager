@@ -30,6 +30,10 @@ enum PreviewGeometry {
 @MainActor
 final class PreviewState: ObservableObject {
     @Published var image: NSImage?
+}
+
+@MainActor
+final class PlaybackProgress: ObservableObject {
     @Published var timelineFrame = 0.0
     @Published var mediaTime = 0.0
     @Published var mediaDuration = 0.0
@@ -62,7 +66,14 @@ final class ViewerModel: ObservableObject {
         }
     }
     let preview = PreviewState()
-    var image: NSImage? { get { preview.image } set { preview.image = newValue } }
+    let progress = PlaybackProgress()
+    var image: NSImage? {
+        get { preview.image }
+        set {
+            if preview.image?.size != newValue?.size { objectWillChange.send() }
+            preview.image = newValue
+        }
+    }
     @Published var previewKind = "empty" { didSet { updateClock() } }
     @Published var text = ""
     @Published var title = "选择素材"
@@ -75,7 +86,7 @@ final class ViewerModel: ObservableObject {
     @Published var warnings: [String] = []
     @Published var working = false
     var frame: Double = 0
-    var timelineFrame: Double { get { preview.timelineFrame } set { preview.timelineFrame = newValue } }
+    var timelineFrame: Double { get { progress.timelineFrame } set { progress.timelineFrame = newValue } }
     @Published var isPlaying = false { didSet { updateClock(); mediaControls.refresh() } }
     @Published var loop = true
     @Published var speed = 1.0
@@ -84,8 +95,8 @@ final class ViewerModel: ObservableObject {
     @Published var previewResolution = "1080p"
     @Published var playbackFPS = ViewerModel.animationPlaybackFPS { didSet { updateClock() } }
     @Published var renderMode = "gpu"
-    var mediaTime: Double { get { preview.mediaTime } set { preview.mediaTime = newValue } }
-    var mediaDuration: Double { get { preview.mediaDuration } set { preview.mediaDuration = newValue } }
+    var mediaTime: Double { get { progress.mediaTime } set { progress.mediaTime = newValue } }
+    var mediaDuration: Double { get { progress.mediaDuration } set { progress.mediaDuration = newValue } }
     let player = AVPlayer()
     let home: URL
     var backend: Backend?
@@ -118,6 +129,7 @@ final class ViewerModel: ObservableObject {
     private var assetsByID: [Int: AssetItem] = [:]
     private(set) var packageRevision = 0
     private var clock: AnyCancellable?
+    private var animationClock: Task<Void,Never>?
     private var clockInterval: TimeInterval?
     private var lastTimelineUpdate = 0.0
 
@@ -158,8 +170,31 @@ final class ViewerModel: ObservableObject {
     }
 
     private func updateClock() {
-        let interval: TimeInterval? = isPlaying && animation != nil ? 1 / playbackFPS :
-            ["audio", "video"].contains(previewKind) ? (isPlaying ? 1.0 / 30 : 1.0 / 10) : nil
+        if isPlaying && animation != nil {
+            if animationClock == nil {
+                animationClock = Task { [weak self] in
+                    while !Task.isCancelled, let self, let animation = self.animation, self.isPlaying {
+                        // One request in flight. If it missed a deadline, immediately sample
+                        // the current frame instead of waiting for another full timer tick.
+                        let rate = max(1, self.playbackFPS * self.speed)
+                        let elapsed = max(0,ProcessInfo.processInfo.systemUptime - self.startTime)
+                        let index = Int(elapsed * rate)
+                        let deadline = self.startTime + Double(index + 1) / rate
+                        let desired = self.playbackFrame(animation,index)
+                        if desired != Int(self.frame) && !self.renderBusy { await self.render(desired) }
+                        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                        if remaining > 0 {
+                            try? await Task.sleep(for:.seconds(remaining),tolerance:.microseconds(300))
+                        } else {
+                            await Task.yield()
+                        }
+                    }
+                }
+            }
+        } else {
+            animationClock?.cancel(); animationClock = nil
+        }
+        let interval: TimeInterval? = ["audio", "video"].contains(previewKind) ? (isPlaying ? 1.0 / 30 : 1.0 / 10) : nil
         guard interval != clockInterval else { return }
         clock?.cancel(); clock = nil; clockInterval = interval
         if let interval {
@@ -211,6 +246,7 @@ final class ViewerModel: ObservableObject {
     }
 
     func open(_ path: String) async {
+        if path != package?.path && !assetSearch.isEmpty { assetSearch = "" }
         clearPreview(); package = nil; selectedItem = nil
         working = true; title = URL(fileURLWithPath: path).lastPathComponent
         openGeneration += 1
@@ -228,6 +264,8 @@ final class ViewerModel: ObservableObject {
         package = info; selectedItem = nil; warnings = info.warnings
         status = "\(info.assets.count) 个素材 · \(info.animations.count) 个动画"
         if let name = info.selected_asset, let a = info.assets.first(where: { $0.name == name }) { selectedItem = "f:\(a.id)" }
+        // Song IFS archives often list the binary .1 chart before the audio bank.
+        else if info.song_preview == true && info.format == "ifs" { selectedItem = "song" }
         else if let a = info.animations.first { selectedItem = "a:\(a.id)" }
         else if let a = info.assets.first(where: { $0.kind == "图片" || $0.kind == "视频" || $0.kind == "音频" }) ?? info.assets.first { selectedItem = "f:\(a.id)" }
     }
@@ -366,12 +404,15 @@ final class ViewerModel: ObservableObject {
             }
         }
         guard isPlaying, let a = animation, !renderBusy else { return }
-        var desired = baseFrame + Int((ProcessInfo.processInfo.systemUptime - startTime) * playbackFPS * speed)
-        if desired >= a.length {
-            if loop { desired %= a.length }
-            else { desired = a.length - 1; pause() }
-        }
+        let desired = playbackFrame(a, Int((ProcessInfo.processInfo.systemUptime - startTime) * playbackFPS * speed))
         if desired != Int(frame) { Task { await render(desired) } }
+    }
+    private func playbackFrame(_ animation: AnimationItem, _ index: Int) -> Int {
+        let desired = baseFrame + index
+        if desired < animation.length { return desired }
+        if loop { return desired % animation.length }
+        pause()
+        return animation.length - 1
     }
     func seekFrame(_ value: Double) { pause(); timelineFrame = value; mediaControls.refresh(); Task { await render(Int(value)) } }
     func step(_ delta: Int) { if let a = animation { seekFrame(Double(max(0, min(a.length - 1, Int(timelineFrame) + delta)))) } }

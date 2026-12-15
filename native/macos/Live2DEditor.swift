@@ -200,7 +200,7 @@ struct Live2DEditor: View {
                         Toggle(tr("循环"), isOn: $model.loop)
                         Button(tr("跟随动作")) {Task {await editor.flush();await editor.edit(["operation":"release"],refresh:false)}}.help(tr("取消预览参数的固定值"))
                     }
-                    LiveEditorTimeline(model: model, preview: model.preview)
+                    LiveEditorTimeline(model: model, preview: model.progress)
                 }.padding(12).frame(minWidth: 380, idealWidth: 570)
                 VStack(alignment: .leading, spacing: 12) {
                     Picker(tr("工具"), selection: $tab) { ForEach(tabs, id: \.self) { Text(tr($0)) } }.pickerStyle(.segmented)
@@ -457,7 +457,7 @@ private struct LiveEditorPreview: View {
 private struct LiveEditorTimeline: View {
     @ObservedObject private var appLanguage = AppLanguage.shared
     @ObservedObject var model: ViewerModel
-    @ObservedObject var preview: PreviewState
+    @ObservedObject var preview: PlaybackProgress
     var body: some View {
         Slider(value:Binding(get:{preview.timelineFrame},set:{value in model.pause();Task { await model.render(Int(value)) }}),in:0...Double(max(1,(model.animation?.length ?? 2)-1)))
     }

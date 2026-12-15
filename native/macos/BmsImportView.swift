@@ -43,6 +43,7 @@ struct BmsImportView: View {
     @State private var tableURL = ""
     @State private var source: Source?
     @State private var charts: [Chart] = []
+    @State private var previewChart: Chart?
     @State private var occupied: Set<Int> = []
     @State private var songID = ""
     @State private var includeBga = true
@@ -112,6 +113,8 @@ struct BmsImportView: View {
                             ForEach(chart.slots) { slot in Text(slot.name).tag(slot.id) }
                         }.labelsHidden().frame(width: 156)
                         Stepper("\(tr("等级")) \(chart.level)", value: $chart.level, in: 1...12).fixedSize()
+                        Button(tr("预览")) { previewChart = chart }
+                            .buttonStyle(.bordered).controlSize(.small).help(tr("预览谱面"))
                     }
                 }.frame(minHeight: 104, maxHeight: 225).disabled(busy)
                 HStack {
@@ -144,6 +147,9 @@ struct BmsImportView: View {
         }
         .padding(20).frame(width: 680)
         .interactiveDismissDisabled(busy)
+        .sheet(item:$previewChart) { chart in
+            BmsChartPreview(home:home, path:chart.path)
+        }
     }
 
     private func picker(_ label: String, _ value: String, action: @escaping () -> Void) -> some View {

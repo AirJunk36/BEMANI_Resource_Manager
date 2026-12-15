@@ -296,7 +296,11 @@ def export_song(package, original, target, cache, bank, chart, chart_path=None):
         raise ValueError('整曲请保存为 WAV')
     events, end, clock = triggers(data, chart, original)
     # Reuse edited track payloads when the currently open file is a sound bank.
-    sounds = keysounds(package, chosen)
+    return mix_events(keysounds(package, chosen), events, end, clock, target, cache)
+
+
+def mix_events(sounds, events, end, clock, target, cache):
+    """Mix timestamped, one-based sample IDs for both game banks and BMS folders."""
     positions = defaultdict(list)
     for seconds, sample in events:
         if not 1 <= sample <= len(sounds):

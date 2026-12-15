@@ -170,6 +170,10 @@ class SDVXTests(unittest.TestCase):
             svc = ResourceService(folder)
             try:
                 self.assertTrue(svc.open(path)['sdvx_song'])
+                visual = svc.dispatch(dict(method='chart_preview',chart=5))
+                self.assertEqual({n[2] for n in visual['notes']}, set(range(6)))
+                self.assertEqual({n[2] for n in visual['lasers']}, {0,1})
+                self.assertGreater(len(visual['bars']), 200)
                 reply = svc.dispatch(dict(method='prepare_song',chart=5))
                 self.assertGreater(reply['effects'],500)
                 self.assertAlmostEqual(reply['seconds'],188.8,places=1)

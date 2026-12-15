@@ -47,12 +47,17 @@ struct SongExportView: View {
             } }
             if previewOnly {
                 VStack(spacing:0) {
-                    if studio.showsVisuals {
-                        SongPicture(image:studio.previewImage)
+                    if studio.showsVisuals || studio.showChart {
+                        HStack(spacing:8) {
+                            if studio.showsVisuals { SongPicture(image:studio.previewImage) }
+                            if studio.showChart {
+                                ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError)
+                            }
+                        }
                     }
                     NativeMediaPlayer(player:studio.player)
-                        .frame(minHeight:studio.showsVisuals ? 48 : 160,
-                               maxHeight:studio.showsVisuals ? 48 : .infinity)
+                        .frame(minHeight:studio.showsVisuals || studio.showChart ? 48 : 160,
+                               maxHeight:studio.showsVisuals || studio.showChart ? 48 : .infinity)
                 }.layoutPriority(1)
             }
             ScrollView {
@@ -62,6 +67,8 @@ struct SongExportView: View {
                             HStack {
                                 Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
                                 Button(tr("选择谱面…")) { studio.choose("chart") }
+                                Toggle(tr("谱面预览"),isOn:$studio.showChart).toggleStyle(.checkbox)
+                                    .disabled(studio.chart < 0).fixedSize().accessibilityIdentifier("song.chart")
                             }
                             if studio.isSDVX {
                                 HStack {
@@ -146,6 +153,7 @@ struct SongExportView: View {
         }.padding(previewOnly ? 14 : 22).frame(width:previewOnly ? nil : 720).interactiveDismissDisabled(studio.busy)
             .task { if previewOnly { model.mediaControls.use(studio) }; studio.load(preview:previewOnly) }
             .task(id:studio.audioSelection) { if previewOnly { await studio.refreshPreviewAudio() } }
+            .task(id:studio.chartSelection) { if previewOnly { await studio.refreshChart() } }
             .task(id:studio.visualSelection) { if previewOnly { await studio.refreshVisuals() } }
             .onDisappear { studio.cancel(); if previewOnly { model.mediaControls.use(nil) } }
             .onChange(of:studio.originalAudio) { studio.changeAudioSource() }

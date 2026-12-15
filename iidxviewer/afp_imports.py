@@ -1,10 +1,18 @@
 """Resolve AP2 movie and texture references against the original game version."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from hashlib import md5
+from heapq import heappush, heappop
 from itertools import chain
 import os
 from pathlib import Path, PurePosixPath
 import re
 from weakref import ref
+
+from ifstools.handlers.node import Node
+from kbinxml.bytebuffer import ByteBuffer
+from kbinxml.sixbit import pack_sixbit
 
 from .afp import load_movie, read_shape
 from .resources import Package, load_ifs_files
@@ -34,6 +42,40 @@ def label(name):
     return path.stem if path.suffix in ARCHIVES | {".afp", ".swf", ".png"} else name
 
 
+def packed_tag(name):
+    data = ByteBuffer()
+    pack_sixbit(Node.sanitize_name(name), data)
+    return bytes(data.data)
+
+
+def texture_tags(filename):
+    # IFS uses either escaped filenames or MD5(sprite name) for texture entries.
+    match = re.fullmatch(r"tex/([a-zA-Z0-9_]{1,80})\.png", filename)
+    if not match or match[1].startswith("_canvas_"):
+        return ()
+    return packed_tag(filename[4:]), packed_tag(md5(match[1].encode()).hexdigest())
+
+
+def texture_manifest(path):
+    """Quick negative check only. Unknown formats and linked IFS use the full reader."""
+    try:
+        with path.open("rb") as stream:
+            header = stream.read(20)
+            if len(header) != 20 or header[:4] != b"\x6c\xad\x8f\x89":
+                return None
+            start = 36 if header[5] & 2 else 20
+            length = int.from_bytes(header[16:20], "big") - start
+            if not 0 < length <= 256 * 1024:
+                return None
+            stream.seek(start)
+            data = stream.read(length)
+            if len(data) == length and data.startswith(b"\xa0\x42") and packed_tag("_super_") not in data:
+                return data
+    except OSError:
+        pass
+    return None
+
+
 def host_import(source, symbol):
     library = label(source)
     return library in {"aeplib", "aplib", "asdlib"} and symbol.casefold() in {
@@ -52,9 +94,15 @@ class AfpResolver:
         self.settings = self.selection(external)
         self.local_movies = movies
         self.archives = {}
+        self.manifests = {}
         self.movies = {(id(package), "afp/" + movie.name): movie for movie in movies}
         self.linked = set()
-        self.prepared = set()
+        self.prepared = {}
+        self.byte_orders = {}
+        self.geometry = {}
+        self.geometry_bytes = 0
+        self.decoder = None
+        self.warming = deque()
         self.companions = {}
         self.files = {}
         self.index = None
@@ -78,10 +126,12 @@ class AfpResolver:
         return ExternalAssets(mode, paths)
 
     def configure(self, settings):
+        self.stop_prefetch()
         self.settings = settings
         self.linked.clear()
         self.prepared.clear()
         self.files.clear()
+        self.manifests.clear()
         for movie in self.movies.values():
             if movie is not None:
                 movie.links.clear()
@@ -90,6 +140,7 @@ class AfpResolver:
             self.link(movie)
 
     def close(self):
+        self.stop_prefetch()
         for archive in self.archives.values():
             if archive is not None:
                 archive.close()
@@ -97,7 +148,11 @@ class AfpResolver:
         self.movies.clear()
         self.local_movies.clear()
         self.files.clear()
+        self.manifests.clear()
         self.companions.clear()
+        self.prepared.clear()
+        self.geometry.clear()
+        self.byte_orders.clear()
 
     def check(self):
         if self.cancelled():
@@ -256,7 +311,14 @@ class AfpResolver:
         paths = self.settings.paths
         if self.settings.mode == "auto":
             paths = chain(self.companion_paths(owner), self.archive_paths(owner, label(filename)))
+        tags = texture_tags(filename) if self.settings.mode == "auto" else ()
         for path in paths:
+            if tags and path not in self.archives:
+                if path not in self.manifests and len(self.manifests) < 32:
+                    self.manifests[path] = texture_manifest(path)
+                manifest = self.manifests.get(path)
+                if manifest is not None and not any(tag in manifest for tag in tags):
+                    continue
             archive = self.archive(path)
             if archive is not None and filename in archive.files:
                 return archive, archive.files[filename]
@@ -310,30 +372,120 @@ class AfpResolver:
 
     def prepare(self, movie):
         """Cache late texture and geometry references before the first frame."""
-        if self.settings.mode == "off" or id(movie) in self.prepared:
+        if id(movie) in self.prepared:
             return
-        self.prepared.add(id(movie))
+        references = self.prepared[id(movie)] = {}
         primary = self.primary()
         owner = movie.asset_package(primary)
-        endians = {}
         for kind, name in movie.definitions.values():
             if kind == "image":
-                primary.texture_source(name, owner)
+                source, names = owner, (name,)
             elif kind == "shape":
                 match = primary.lookup_file("geo/" + name, owner)
                 if match is None:
                     continue
                 source, asset = match
                 try:
-                    if id(source) not in endians:
-                        magic = source.files.get("magic")
-                        endians[id(source)] = ">" if magic and magic.read() == b"NGPF" else "<"
-                    textures = read_shape(asset.read(), endians[id(source)], names_only=True)
+                    names = read_shape(*self.shape_data(source, asset), names_only=True)
                 except (ValueError, OSError):
                     continue
-                for texture in textures:
-                    primary.texture_source(texture, source)
+            else:
+                continue
+            references[kind, name] = [
+                (ref(package), texture.removesuffix(".png")) for texture in names
+                if (package := primary.texture_source(texture, source)) is not None]
         for reference, _ in movie.links.values():
             provider = reference()
             if provider is not None:
                 self.prepare(provider)
+
+    def shape_data(self, package, asset):
+        """Reuse the small GE2D records read while resolving external references."""
+        key = id(asset)
+        if key in self.geometry:
+            return self.geometry[key]
+        if id(package) not in self.byte_orders:
+            magic = package.files.get("magic")
+            self.byte_orders[id(package)] = ">" if magic and magic.read() == b"NGPF" else "<"
+        data = asset.read()
+        value = data, self.byte_orders[id(package)]
+        if self.geometry_bytes + len(data) <= 4 * 1024 * 1024:
+            self.geometry_bytes += len(data)
+            self.geometry[key] = value
+        return value
+
+    def texture_order(self, animation):
+        # Place tags are a cheap estimate of first use, including nested clips.
+        # No script execution or changes to the live display list.
+        pending = [(0, 0, animation.movie, animation.timeline)]
+        visited, order = set(), 0
+        while pending:
+            start, _, movie, timeline = heappop(pending)
+            if id(timeline) in visited:
+                continue
+            visited.add(id(timeline))
+            seen = set()
+            for tick, (first, count) in enumerate(timeline.frames):
+                for code, spec in timeline.tags[first:first + count]:
+                    if code != 127 or (character := spec.get('character')) is None or character in seen:
+                        continue
+                    seen.add(character)
+                    resolved = movie.definition(character)
+                    if resolved is None:
+                        continue
+                    provider, (kind, name) = resolved
+                    if kind == 'sprite':
+                        order += 1
+                        heappush(pending, (start + tick, order, provider, name))
+                    elif kind in ('shape', 'image'):
+                        for package, texture in self.prepared.get(id(provider), {}).get((kind, name), ()):
+                            yield start + tick, package, texture
+
+    def prefetch(self, animation):
+        """Decode only this movie's remaining IFS sprites, never GPU objects."""
+        self.stop_prefetch()
+        remaining = 128 * 1024 * 1024
+        for _, reference, name in sorted(self.texture_order(animation), key=lambda item:item[0]):
+            package = reference()
+            if package is None or name in package._image_cache or name in package._pending_textures:
+                continue
+            asset = package.files.get(f"tex/{name}.png")
+            source = asset.source if asset else None
+            # Some older ifstools builds do not serialize the archive's seek/read.
+            if not hasattr(getattr(source, "ifs_data", None), "_lock") or not hasattr(source, "img_size"):
+                continue
+            w, h = source.img_size
+            size = w * h * 4
+            if not 0 < size <= remaining:
+                continue
+            if self.decoder is None:
+                self.decoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ifs-texture")
+            package._pending_textures[name] = self.decoder.submit(asset.image)
+            self.warming.append((reference,name))
+            remaining -= size
+            if len(self.warming) >= 384:
+                break
+
+    def next_texture(self):
+        """Take one ready sprite for the next upload, without waiting on I/O."""
+        while self.warming:
+            reference, name = self.warming[0]
+            package = reference()
+            job = package._pending_textures.get(name) if package else None
+            if job and not job.done():
+                return None
+            self.warming.popleft()
+            if job and not job.cancelled() and job.exception() is None:
+                return package, name
+            if package:
+                package._pending_textures.pop(name, None)
+        return None
+
+    def stop_prefetch(self):
+        if self.decoder is not None:
+            self.decoder.shutdown(wait=True, cancel_futures=True)
+            self.decoder = None
+        for reference, name in self.warming:
+            if package := reference():
+                package._pending_textures.pop(name, None)
+        self.warming.clear()

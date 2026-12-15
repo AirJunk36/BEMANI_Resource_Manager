@@ -24,6 +24,26 @@ def run_worker(command, *, timeout, creationflags=0, input_data=None):
                           timeout=timeout, creationflags=creationflags)
 
 
+def parallels_vm(prlctl):
+    """Use an explicit VM or an unambiguous running Windows guest. Never boot one."""
+    if configured := os.environ.get('IIDX_WINDOWS_VM'):
+        return configured
+    result = run_worker([str(prlctl), 'list', '-j', '-o', 'name,status,ostemplate'], timeout=8)
+    try:
+        entries = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        entries = []
+    names = [vm['name'] for vm in entries if isinstance(vm, dict) and vm.get('name')
+             and vm.get('status') == 'running' and str(vm.get('ostemplate')).startswith('win-')]
+    if 'Windows 11' in names:
+        return 'Windows 11'
+    if len(names) > 1:
+        raise ValueError('多个 Windows 正在运行，请通过 IIDX_WINDOWS_VM 指定虚拟机')
+    if not names:
+        raise ValueError('读取 DLL 需登录 Parallels Windows')
+    return names[0]
+
+
 def windows_share(path):
     path = Path(path).resolve()
     parts = path.parts
@@ -71,6 +91,37 @@ def prepare_job(package, library):
     return dict(library_name=library.name, export=export, libraries=libraries, animations=animations)
 
 
+# Keep the command line below Parallels Tools' session limit. Run the installed
+# Windows helper and send only job data on stdin. The guest owns its temp copies.
+PARALLELS_INSPECT = r"""$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
+foreach($root in 'BEMANIResourceManager','BEMANI素材管理器'){
+  $cache="$env:LOCALAPPDATA\$root\runtime"
+  if(!(Test-Path $cache)){continue}
+  foreach($dir in (Get-ChildItem $cache -Directory | Sort-Object LastWriteTime -Descending)){
+    $base=$dir.FullName
+    $py="$base\.venv\Scripts\python.exe"
+    $worker="$base\iidxviewer\dll_worker.py"
+    if($dir.Name -notmatch '^[a-f0-9]{64}$' -or !(Test-Path "$base\.ready") -or
+       [IO.File]::ReadAllText("$base\.ready").Trim() -ne $dir.Name -or
+       !(Test-Path $py) -or !(Test-Path $worker)){continue}
+    $tmp=Join-Path ([IO.Path]::GetTempPath()) ('bemani-dll-'+[guid]::NewGuid())
+    $null=New-Item -ItemType Directory $tmp
+    try {
+      $job="$tmp\request.json"
+      [IO.File]::WriteAllBytes($job,[Convert]::FromBase64String([Console]::In.ReadToEnd()))
+      & $py -I -B $worker $job
+      $code=$LASTEXITCODE
+    } finally {Remove-Item -LiteralPath $tmp -Recurse -Force}
+    exit $code
+  }
+}
+'{"ok":false,"error":"请先在 Windows 中启动一次本软件"}'
+exit 1
+"""
+
+
 def inspect_package(package, library):
     job = prepare_job(package, library)
     worker = Path(__file__).with_name('dll_worker.py')
@@ -99,37 +150,10 @@ def inspect_package(package, library):
         # write access inside the signed app is needed for the helper/job.
         for item in job['libraries']:
             item['path'] = windows_share(item['path'])
-        payload = json.dumps(dict(worker=base64.b64encode(worker.read_bytes()).decode(),
-                                  request=base64.b64encode(json.dumps(job).encode()).decode())).encode()
-        script = r"""$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
-[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
-$env:PYTHONIOENCODING='utf-8'
-$root=Join-Path $env:LOCALAPPDATA 'BEMANI素材管理器\runtime'
-$python=$null
-if(Test-Path $root){
-  $python=Get-ChildItem $root -Directory | Sort-Object LastWriteTime -Descending |
-    ForEach-Object {Join-Path $_.FullName '.venv\Scripts\python.exe'} |
-    Where-Object {Test-Path $_} | Select-Object -First 1
-}
-if(!$python){throw '请先在 Windows 中启动一次本软件'}
-$payload=[Console]::In.ReadToEnd() | ConvertFrom-Json
-$copyDir=Join-Path ([IO.Path]::GetTempPath()) ('bemani-dll-'+[Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $copyDir | Out-Null
-try {
-  $worker=Join-Path $copyDir 'dll_worker.py'
-  $request=Join-Path $copyDir 'request.json'
-  [IO.File]::WriteAllBytes($worker,[Convert]::FromBase64String($payload.worker))
-  [IO.File]::WriteAllBytes($request,[Convert]::FromBase64String($payload.request))
-  & $python $worker $request (Join-Path $copyDir 'libraries')
-  $workerExit=$LASTEXITCODE
-} finally {
-  if(Test-Path -LiteralPath $copyDir){Remove-Item -LiteralPath $copyDir -Recurse -Force}
-}
-if($workerExit){exit $workerExit}
-"""
-        encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
-        command = [str(prlctl), 'exec', os.environ.get('IIDX_WINDOWS_VM', 'Windows 11'), '--current-user',
-                   'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded]
+        payload = base64.b64encode(json.dumps(job).encode())
+        encoded = base64.b64encode(PARALLELS_INSPECT.encode('utf-16-le')).decode('ascii')
+        command = [str(prlctl), 'exec', parallels_vm(prlctl), '--current-user',
+                   'powershell.exe', '-NoProfile', '-EncodedCommand', encoded]
         result = run_worker(command, timeout=60, input_data=payload)
     text = result.stdout.decode('utf-8-sig', 'replace')
     lines = [line.strip() for line in text.splitlines() if line.strip().startswith('{')]

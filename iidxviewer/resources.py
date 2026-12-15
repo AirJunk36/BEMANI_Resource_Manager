@@ -102,6 +102,7 @@ class Package:
     afp_resolver: object = field(default=None, repr=False)
     _image_cache: OrderedDict = field(default_factory=OrderedDict)
     _image_bytes: int = 0
+    _pending_textures: dict = field(default_factory=dict, repr=False)
 
     def close(self):
         self._image_cache.clear()
@@ -145,7 +146,15 @@ class Package:
         if obj is None:
             source = self.texture_source(name) if self.afp_resolver else None
             return source.texture(name) if source is not None else None
-        im = obj.image()
+        # Never queue a visible texture behind unrelated speculative work.
+        job = self._pending_textures.pop(name, None)
+        if job is None or job.cancel():
+            im = obj.image()
+        else:
+            try:
+                im = job.result()
+            except Exception:
+                im = obj.image()  # Report an error only if the normal read also fails.
         # Bounded decoded texture memory; the archive stays lazily loaded.
         self._image_cache[name] = im
         self._image_bytes+=im.width*im.height*4

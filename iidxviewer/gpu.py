@@ -106,6 +106,21 @@ class GpuDevice:
         self.pending.append((texture, qimage(image)))
         return texture
 
+    def stage_texture(self, resolver):
+        # QRhi resources must be created on the rendering thread. Spread first
+        # uploads across frames, leaving space for the current display list.
+        if self.pending or self.texture_bytes >= 224 * 1024 * 1024:
+            return
+        if ready := resolver.next_texture():
+            owner, name = ready
+            try:
+                if (id(owner), name) not in self.textures:
+                    self.texture(owner, name)
+            except GpuUnavailable:
+                pass  # An optional future upload must not stop the current frame.
+            finally:
+                owner._pending_textures.pop(name, None)
+
     def binding(self, texture, destination=None, mask=None):
         destination = destination or self.white
         mask = mask or self.white

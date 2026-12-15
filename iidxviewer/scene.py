@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import math
 
 from .afp import read_shape
+from .layers import texture_key
 from .playback import Playback
 
 IDENTITY = (1., 0., 0., 1., 0., 0.)
@@ -31,22 +32,49 @@ class Draw:
     package: object = None
 
 
+def title_backdrop(draw, spec, length):
+    """Some HD titles retain a centered 720p solid behind 1080p artwork."""
+    if (draw.matrix == (1, 0, 0, 1, 320, 180)
+            and draw.multiply == (0, 0, 0, 1) and draw.add == (0, 0, 0, 0)
+            and not (draw.texture or draw.blend or draw.masks)
+            and spec.get("start") == 0 and spec.get("end") == length
+            and len(draw.vertices) == 6
+            and {(x, y) for x, y, _, _ in draw.vertices} == {(0, 0), (1280, 0), (0, 720), (1280, 720)}):
+        draw.matrix = (1.5, 0, 0, 1.5, 0, 0)
+
+
+def mask_edges(polygon):
+    pairs = tuple(zip(polygon, polygon[1:] + polygon[:1]))
+    area = sum(x*v-y*u for (x,y),(u,v) in pairs)
+    if abs(area) < 1e-8:
+        return ()
+    sign = 1 if area > 0 else -1
+    return tuple((x,y,sign*(u-x),sign*(v-y)) for (x,y),(u,v) in pairs)
+
+
 def clip_polygon(vertices, polygon):
     """Clip XY/UV vertices against an affine rectangle in world coordinates."""
-    area=sum(x*v-y*u for (x,y),(u,v) in zip(polygon,polygon[1:]+polygon[:1]))
-    if abs(area)<1e-8:return []
-    sign=1 if area>0 else -1
-    for (x,y),(u,v) in zip(polygon,polygon[1:]+polygon[:1]):
-        def distance(point):return sign*((u-x)*(point[1]-y)-(v-y)*(point[0]-x))
-        output=[]
-        for previous,current in zip(vertices[-1:]+vertices[:-1],vertices):
-            d0,d1=distance(previous),distance(current)
-            if (d0>=0)!=(d1>=0):
-                t=d0/(d0-d1)
+    return clip_edges(vertices, mask_edges(polygon))
+
+
+def clip_edges(vertices, edges):
+    if not edges or not vertices:
+        return []
+    for x,y,dx,dy in edges:
+        previous = vertices[-1]
+        d0 = dx*(previous[1]-y) - dy*(previous[0]-x)
+        output = []
+        for current in vertices:
+            d1 = dx*(current[1]-y) - dy*(current[0]-x)
+            if (d0>=0) != (d1>=0):
+                t = d0/(d0-d1)
                 output.append(tuple(a+(b-a)*t for a,b in zip(previous,current)))
-            if d1>=0:output.append(current)
-        vertices=output
-        if not vertices:break
+            if d1>=0:
+                output.append(current)
+            previous, d0 = current, d1
+        if not output:
+            return []
+        vertices = output
     return vertices
 
 
@@ -74,6 +102,8 @@ class Scene:
         self.playback = None if getattr(animation,"legacy",False) else Playback(package,animation,self.issues)
         from .afp_hosts import canvas,military_actor,motion_clip
         self.rect=canvas(package,animation)
+        self.hd_title = (self.rect == (0, 1920, 0, 1080) and animation.name.casefold() == "title"
+                         and self.playback is not None and animation.timeline is animation.movie.root)
         self.actor_index=military_actor(package) if motion_clip(animation.name) else None
         self.actor=None
         self.owns_actor=True
@@ -138,8 +168,11 @@ class Scene:
             self.geometry[key] = []
             return []
         source, asset = match
-        magic = source.files.get("magic")
-        shape = read_shape(asset.read(), ">" if magic and magic.read() == b"NGPF" else "<")
+        if self.package.afp_resolver:
+            shape = read_shape(*self.package.afp_resolver.shape_data(source, asset))
+        else:
+            magic = source.files.get("magic")
+            shape = read_shape(asset.read(), ">" if magic and magic.read() == b"NGPF" else "<")
         draws = []
         for kind, flags, tex, color, indices in shape.primitives:
             if kind == 4:
@@ -194,16 +227,17 @@ class Scene:
             a,b,c,d,tx,ty=matrix
             polygon=tuple((a*x+c*y+tx,b*x+d*y+ty) for x,y in [(x0,y0),(x1,y0),(x1,y1),(x0,y1)])
             mask_id=-len(self.rect_masks)-1
-            self.rect_masks[mask_id]=polygon
+            self.rect_masks[mask_id]=mask_edges(polygon)
             inherited_masks=inherited_masks+(mask_id,)
         active_masks=[]
         for child_depth, child in sorted(clip.children.items()):
-            active_masks=[item for item in active_masks if item[0]>=child_depth]
+            if active_masks:
+                active_masks=[item for item in active_masks if item[0]>=child_depth]
             obj = child.render_spec()
             if obj is None:continue
             mask_end=obj.get('clip',0)
             is_mask=mask_end>child_depth
-            masks=inherited_masks+tuple(mask for end,mask in active_masks)
+            masks=inherited_masks+tuple(mask for end,mask in active_masks) if active_masks else inherited_masks
             target=output
             if is_mask:
                 if self.next_mask>32:
@@ -220,8 +254,8 @@ class Scene:
             x, y = obj.get("position", (0, 0)); ox, oy = obj.get("origin", (0, 0))
             transform = compose(matrix, (sx, b, c, sy, x-sx*ox-c*oy, y-b*ox-sy*oy))
             own_mul, own_add = obj.get("multiply", (1, 1, 1, 1)), obj.get("add", (0, 0, 0, 0))
-            mul = tuple(a*b for a, b in zip(multiply, own_mul))
-            plus = tuple(a*b+c for a, b, c in zip(own_add, multiply, add))
+            mul = multiply if own_mul == (1,1,1,1) else tuple(a*b for a, b in zip(multiply, own_mul))
+            plus = add if own_add == (0,0,0,0) else tuple(a*b+c for a, b, c in zip(own_add, multiply, add))
             mode = obj.get("blend", blend)
             if mode not in AFP_BLENDS:self.issues.add(f'未识别的 AFP 混合模式：{mode}')
             kind, data = definition
@@ -242,14 +276,15 @@ class Scene:
                     if number is not None and name=='hp_num0':
                         name=f'hp_num{number}'
                         texture_owner=self.texture_package(name, texture_owner)
-                    from .layers import texture_key
-                    if self.controls and self.controls.hidden and name:
-                        if texture_key(child.layer_key, name) in self.controls.hidden:
-                            continue
+                    key = texture_key(child.layer_key, name) if name else child.layer_key
+                    if self.controls and key in self.controls.hidden:
+                        continue
                     tint = mul if name else tuple(a*b for a,b in zip(mul,color))
-                    target.append(Draw(name, vertices, transform, tint, plus, AFP_BLENDS.get(mode,0), masks,
-                                       texture_key(child.layer_key, name) if name else child.layer_key,
-                                       package=texture_owner if texture_owner is not self.package else None))
+                    draw = Draw(name, vertices, transform, tint, plus, AFP_BLENDS.get(mode,0), masks, key,
+                                package=texture_owner if texture_owner is not self.package else None)
+                    if self.hd_title and not depth and not output and not is_mask and child_depth == min(clip.children):
+                        title_backdrop(draw, obj, len(clip.timeline.frames))
+                    target.append(draw)
             if is_mask:active_masks.append((mask_end,mask_id))
 
     def draw_actor(self, marker, matrix, multiply, add, masks, output):
@@ -374,7 +409,7 @@ class Scene:
             for start in range(0,len(vertices)-2,3):
                 polygon=vertices[start:start+3]
                 for rect in rectangles:
-                    polygon=clip_polygon(polygon,rect)
+                    polygon=clip_edges(polygon,rect)
                     if not polygon:break
                 for i in range(1,len(polygon)-1):clipped.extend((polygon[0],polygon[i],polygon[i+1]))
             if clipped:result.append(replace(draw,vertices=tuple(clipped),matrix=IDENTITY,masks=tuple(key for key in draw.masks if key>0)))

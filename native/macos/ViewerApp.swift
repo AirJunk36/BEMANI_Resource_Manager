@@ -173,7 +173,7 @@ struct ViewerWindow: View {
                     }.id(model.package?.path ?? "")
                 } else {
                     previewHeader()
-                    PreviewSurface(model: model, preview: model.preview)
+                    PreviewSurface(model: model)
                 }
                 if !model.warnings.isEmpty {
                     HStack(alignment: .top) {
@@ -230,7 +230,7 @@ struct ViewerWindow: View {
             guard let path = model.selectedFile else { return }
             do { try await Task.sleep(for: .milliseconds(90)); try Task.checkCancellation(); await model.open(path) } catch { }
         }
-        .task(id: model.selectedItem) {
+        .task(id: [model.package?.path, model.selectedItem]) {
             guard model.selectedItem != nil else { return }
             do { try await Task.sleep(for: .milliseconds(35)); try Task.checkCancellation(); await model.selectItem() } catch { }
         }
@@ -276,12 +276,11 @@ struct ViewerWindow: View {
 private struct PreviewSurface: View {
     @ObservedObject private var appLanguage = AppLanguage.shared
     @ObservedObject var model: ViewerModel
-    @ObservedObject var preview: PreviewState
     var body: some View {
         ZStack {
                     Color(nsColor: .underPageBackgroundColor)
                     if model.previewKind == "image", let image = model.image {
-                        NativeImagePreview(image: image, mode: model.scaleMode, background: model.background,
+                        NativeImagePreview(preview:model.preview, imageSize:image.size, mode: model.scaleMode, background: model.background,
                             selectedBounds: model.selectedLayerBounds,
                             onPick: model.animation == nil ? nil : { point in Task { await model.pickLayer(at: point) } }).id(model.selectedItem)
                     } else if model.previewKind == "video" {
@@ -307,15 +306,82 @@ private struct PreviewSurface: View {
     }
 }
 
+// ViewThatFits measures both control layouts. Keep the changing frame counter
+// and playhead inside one native view so they don't relayout the whole window.
+private struct PlaybackTimeline: NSViewRepresentable {
+    let model: ViewerModel
+    let frames: Int?
+
+    final class Track: NSView {
+        private let slider = NSSlider()
+        private let counter = NSTextField(labelWithString: "")
+        private var subscription: AnyCancellable?
+        private weak var model: ViewerModel?
+        private var frames: Int?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            slider.target = self
+            slider.action = #selector(seek)
+            slider.isContinuous = true
+            slider.isVertical = false
+            slider.identifier = NSUserInterfaceItemIdentifier("playback.timeline")
+            slider.setAccessibilityIdentifier("playback.timeline")
+            counter.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            counter.alignment = .right
+            addSubview(slider)
+            addSubview(counter)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            let width: CGFloat = frames == nil ? 106 : 86
+            counter.frame = NSRect(x: bounds.width - width, y: (bounds.height - 16) / 2, width: width, height: 16)
+            slider.frame = NSRect(x: 0, y: 0, width: max(0, counter.frame.minX - 8), height: bounds.height)
+        }
+
+        func bind(_ model: ViewerModel, frames: Int?) {
+            slider.setAccessibilityLabel(tr("播放进度"))
+            guard self.model !== model || self.frames != frames else { return }
+            self.model = model
+            self.frames = frames
+            needsLayout = true
+            if let frames {
+                slider.maxValue = Double(max(1, frames - 1))
+                slider.isEnabled = frames > 1
+                subscription = model.progress.$timelineFrame.sink { [weak self] value in
+                    self?.slider.doubleValue = value
+                    self?.counter.stringValue = "\(Int(value) + 1) / \(frames)"
+                }
+            } else {
+                subscription = model.progress.$mediaTime.combineLatest(model.progress.$mediaDuration).sink { [weak self] time, duration in
+                    guard let self else { return }
+                    slider.maxValue = max(1, duration)
+                    slider.isEnabled = duration > 0
+                    slider.doubleValue = time
+                    counter.stringValue = String(format: "%.1f / %.1fs", time, duration)
+                }
+            }
+        }
+
+        @objc private func seek() {
+            if let frames {
+                model?.seekFrame(min(Double(frames - 1), slider.doubleValue.rounded()))
+            } else {
+                model?.player.seek(to: CMTime(seconds: slider.doubleValue, preferredTimescale: 600))
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Track { Track() }
+    func updateNSView(_ view: Track, context: Context) { view.bind(model, frames: frames) }
+}
+
 private struct PlaybackControls: View {
     @ObservedObject private var appLanguage = AppLanguage.shared
     @ObservedObject var model: ViewerModel
-    @ObservedObject var preview: PreviewState
     var measureLayout = false
-
-    init(model: ViewerModel, measureLayout: Bool = false) {
-        self.model = model; self.preview = model.preview; self.measureLayout = measureLayout
-    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -344,15 +410,9 @@ private struct PlaybackControls: View {
     }
 
     private var timeline: some View {
-        HStack(spacing: 8) {
-            if let a = model.animation {
-                Slider(value: Binding(get: { model.timelineFrame }, set: { model.seekFrame($0) }), in: 0...Double(max(1, a.length - 1)), step: 1).frame(minWidth: 140).accessibilityIdentifier("playback.timeline").controlFrame("timeline", enabled: measureLayout)
-                Text(tr("\(Int(model.timelineFrame) + 1) / \(a.length)")).monospacedDigit().font(.caption).frame(minWidth: 70, alignment: .trailing)
-            } else {
-                Slider(value: Binding(get: { model.mediaTime }, set: { value in model.player.seek(to: CMTime(seconds: value, preferredTimescale: 600)) }), in: 0...max(1, model.mediaDuration)).disabled(model.mediaDuration == 0).frame(minWidth: 140).accessibilityIdentifier("playback.timeline").controlFrame("timeline", enabled: measureLayout)
-                Text("\(model.mediaTime, specifier: "%.1f") / \(model.mediaDuration, specifier: "%.1f")s").monospacedDigit().font(.caption).frame(minWidth: 70, alignment: .trailing)
-            }
-        }
+        PlaybackTimeline(model: model, frames: model.animation?.length)
+            .frame(minWidth: 236, maxWidth: .infinity).frame(height: 22)
+            .controlFrame("timeline", enabled: measureLayout)
     }
 
     private var options: some View {
@@ -399,9 +459,37 @@ extension View {
     }
 }
 
+// Keep the preview surface and its layout alive. Only the backing pixels
+// change during playback, including at 120 Hz and inside the zoom gesture.
+private struct PreviewPixels: NSViewRepresentable {
+    let preview: PreviewState
+
+    final class Plane: NSView {
+        private var subscription: AnyCancellable?
+        private weak var source: PreviewState?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func bind(_ preview: PreviewState) {
+            guard source !== preview else { return }
+            source = preview
+            let surface = CALayer()
+            surface.contentsGravity = .resize
+            surface.minificationFilter = .trilinear
+            surface.actions = ["contents":NSNull(), "bounds":NSNull(), "position":NSNull()]
+            layer = surface; wantsLayer = true
+            subscription = preview.$image.sink { [weak surface] image in
+                surface?.contents = image?.cgImage(forProposedRect:nil, context:nil, hints:nil)
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Plane { Plane() }
+    func updateNSView(_ view: Plane, context: Context) { view.bind(preview) }
+}
+
 struct NativeImagePreview: View {
     @ObservedObject private var appLanguage = AppLanguage.shared
-    let image: NSImage
+    let preview: PreviewState
+    let imageSize: CGSize
     let mode: PreviewScale
     let background: String
     var selectedBounds: CGRect? = nil
@@ -412,7 +500,7 @@ struct NativeImagePreview: View {
     var body: some View {
         GeometryReader { geometry in
             let available = mode == .stretch ? geometry.size : CGSize(width: max(1, geometry.size.width - 36), height: max(1, geometry.size.height - 36))
-            let size = mode.size(image.size, in: available)
+            let size = mode.size(imageSize, in: available)
             ZStack {
                 if background == "棋盘" {
                     Canvas { context, size in
@@ -424,7 +512,7 @@ struct NativeImagePreview: View {
                         }
                     }
                 } else { (background == "白色" ? Color.white : Color.black) }
-                Image(nsImage: image).resizable().interpolation(.high).frame(width: max(1, size.width * localZoom), height: max(1, size.height * localZoom)).offset(offset)
+                PreviewPixels(preview:preview).frame(width: max(1, size.width * localZoom), height: max(1, size.height * localZoom)).offset(offset)
                 if let bounds = selectedBounds {
                     Rectangle().stroke(Color.accentColor, lineWidth: 1.5)
                         .frame(width: max(1, bounds.width * size.width * localZoom), height: max(1, bounds.height * size.height * localZoom))

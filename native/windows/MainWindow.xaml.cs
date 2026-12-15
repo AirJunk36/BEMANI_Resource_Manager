@@ -247,9 +247,9 @@ public sealed partial class MainWindow : Window
     }
     private void Warn(IEnumerable<string>? messages)
     {
-        string text = string.Join("\n", messages?.Take(4) ?? Enumerable.Empty<string>());
+        string text = Tr(string.Join("\n", messages?.Take(4) ?? Enumerable.Empty<string>()));
         if (WarningText.Text == text) return;
-        WarningText.Text = Tr(text);
+        WarningText.Text = text;
         Notice.Visibility = string.IsNullOrEmpty(WarningText.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
     private void ShowError(Exception ex) { Status.Text = Tr(ex.Message); Warn(new[] { ex.Message }); }
@@ -472,7 +472,7 @@ public sealed partial class MainWindow : Window
     {
         if (pickingLayer) return;
         if (animation is null) return;
-        if (desired != frame) { selectedLayerBounds = null; UpdateLayerOutline(); }
+        if (desired != frame && selectedLayerBounds is not null) { selectedLayerBounds = null; UpdateLayerOutline(); }
         if (rendering) { pendingFrame = desired; return; }
         int token = generation; rendering = true;
         try {
@@ -568,13 +568,20 @@ public sealed partial class MainWindow : Window
             }
             return;
         }
-        if (!playing || rendering || working) return;
-        int desired = baseFrame + (int)((Now - startedAt) * AnimationPlaybackFps * Speed);
-        if (desired >= animation.Length) {
-            if (LoopChoice.IsChecked == true) desired %= animation.Length;
-            else { desired = animation.Length - 1; Pause(); }
+        // One in-flight request. Recheck the clock after a slow frame so a
+        // missed dispatcher tick doesn't cost another complete frame interval.
+        int token = generation;
+        while (playing && !shuttingDown && !rendering && !working && !pickingLayer &&
+               token == generation && animation is not null) {
+            int desired = baseFrame + (int)((Now - startedAt + .001) * AnimationPlaybackFps * Speed);
+            if (desired >= animation.Length) {
+                if (LoopChoice.IsChecked == true) desired %= animation.Length;
+                else { desired = animation.Length - 1; Pause(); }
+            }
+            if (desired == frame) return;
+            await Render(desired);
+            if (frame != desired) return;
         }
-        if (desired != frame) await Render(desired);
     }
     private async void Step(int delta)
     {

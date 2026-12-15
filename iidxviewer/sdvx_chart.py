@@ -130,11 +130,14 @@ class Chart:
         self.elapsed = [0.0]
         for index, (start, stop) in enumerate(zip(self.tempo_ticks,self.tempo_ticks[1:])):
             self.elapsed.append(self.elapsed[-1] + self.duration(stop-start,self.bpms[index]))
-        self.fx = [self.note(row) for track in ('TRACK2','TRACK7') for row in sections[track]]
+        self.fx_tracks = [[self.note(row) for row in sections[track]] for track in ('TRACK2','TRACK7')]
+        self.fx = self.fx_tracks[0] + self.fx_tracks[1]
         self.auto = [self.note(row) for row in sections['TRACK AUTO TAB']]
         self.lasers = [sorted((self.laser(row) for row in sections[key]), key=lambda p:p.tick)
                        for key in ('TRACK1','TRACK8')]
-        self.bt_count = sum(len(sections[f'TRACK{i}']) for i in range(3,7))
+        # Keep button rows by lane. Audio-only playback never needs to parse them.
+        self.bt_tracks = [sections[f'TRACK{i}'] for i in range(3,7)]
+        self.bt_count = sum(map(len, self.bt_tracks))
         self.effects = self.table(sections['FXBUTTON EFFECT INFO'])
         self.filters = self.table(sections['TAB EFFECT INFO'])
         self.assignments = self.table(sections['TAB PARAM ASSIGN INFO'])

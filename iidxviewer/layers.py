@@ -1,4 +1,5 @@
 """Per-animation visibility overrides, independent of script state and source data."""
+from functools import lru_cache
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -9,6 +10,7 @@ def layer_key(parent, depth, character):
     return f'{parent}/{depth}:{character}'
 
 
+@lru_cache(maxsize=2048)
 def texture_key(parent, name):
     return parent + '/tex:' + quote(name.removesuffix('.png'), safe='')
 
