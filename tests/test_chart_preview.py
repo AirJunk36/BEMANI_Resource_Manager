@@ -164,9 +164,18 @@ RepresentativeBpm 180.0000
 
     def test_real_iidx_banks_match_each_judgement_including_releases(self):
         root = Path(os.environ.get('IIDX_GAME_ROOT',''))
-        path = root/'20_tricoro/data/sound/20032/20032.2dx'
-        if not path.is_file():
+        paths = [root/'20_tricoro/data/sound/20032/20032.2dx',
+                 root/'16_EMPRESS/data/sd_data/1523/1523.2dx',
+                 root/'22_PENDUAL/data/sound/15023.ifs',
+                 root/'33_Sparkle_Shower/data/sound/15023.ifs']
+        if not any(p.is_file() for p in paths):
             self.skipTest('IIDX fixture unavailable')
+        for path in paths:
+            if path.is_file():
+                with self.subTest(package=path.name, version=path.relative_to(root).parts[0]):
+                    self.check_iidx_bank(path)
+
+    def check_iidx_bank(self, path):
         with tempfile.TemporaryDirectory() as directory:
             svc = ResourceService(directory)
             try:
@@ -181,6 +190,13 @@ RepresentativeBpm 180.0000
                     times, _, _ = judgement_timing(data,chart,path)
                     visible = sorted(t for a,b,_ in result['notes'] for t in ((a,b) if a != b else (a,)))
                     self.assertEqual(visible, times)
+                    anchors = result['clock']
+                    if path.stem in ('1523','15023'):  # ICARUS
+                        bpms = [s[2] for s in anchors]
+                        self.assertEqual((min(bpms),max(bpms)), (126,251))
+                    for (t,beat,bpm,slope), (u,next_beat,*_) in zip(anchors,anchors[1:]):
+                        self.assertAlmostEqual(slope,bpm/60)
+                        self.assertAlmostEqual(next_beat,beat+(u-t)*slope)
                     layouts.add(result['layout'])
                 self.assertEqual(layouts, {'sp', 'dp'})
             finally:

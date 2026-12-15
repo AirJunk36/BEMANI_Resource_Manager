@@ -274,6 +274,7 @@ public sealed partial class MainWindow : Window
     }
     private void ResetPreview()
     {
+        previewContent = null;
         songPreviewPane?.Dispose(); songPreviewPane = null;
         SongPreviewHost.Children.Clear();
         SongPreviewHost.Visibility = Visibility.Collapsed;
@@ -337,26 +338,34 @@ public sealed partial class MainWindow : Window
     }
     private async void Filter_Changed(object sender, TextChangedEventArgs e) => await FilterLibrary(true);
     private void Filter_SelectionChanged(object sender, SelectionChangedEventArgs e) => FilterFiles();
-    private void AssetSearch_Changed(object sender, TextChangedEventArgs e) => FilterContents();
+    private ContentItem? previewContent;
+    private string appliedAssetFilter = "";
+    private void AssetSearch_Changed(object sender, TextChangedEventArgs e) {
+        // TextChanged from clearing a previous search can arrive after Open selected the song.
+        if (package is not null && AssetSearch.Text != appliedAssetFilter) FilterContents();
+    }
     private void FilterContents()
     {
         if (!ready) return;
-        var matching = contents.Where(c => c.DisplayName.Contains(AssetSearch.Text, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (AssetSearch.Text.Length > 0) { ContentsList.ItemsSource = matching; return; }
+        var query = appliedAssetFilter = AssetSearch.Text;
         var rows = new List<ContentItem>();
-        foreach (var group in matching.GroupBy(c => c.Type == "animation" ? "动画" : c.Group)) {
-            bool expanded = !collapsedCategories.Contains(group.Key);
-            rows.Add(new ContentItem($"{group.Key} · {group.Count()}", "", "header", -1, group.Key, true, expanded));
-            if (expanded) rows.AddRange(group);
+        if (query.Length > 0) {
+            rows.AddRange(contents.Where(c => c.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)));
+        } else {
+            foreach (var group in contents.GroupBy(c => c.Type == "animation" ? "动画" : c.Group)) {
+                bool expanded = !collapsedCategories.Contains(group.Key);
+                rows.Add(new ContentItem($"{group.Key} · {group.Count()}", "", "header", -1, group.Key, true, expanded));
+                if (expanded) rows.AddRange(group);
+            }
         }
         ContentsList.ItemsSource = rows;
+        if (previewContent is not null && rows.Contains(previewContent)) ContentsList.SelectedItem=previewContent;
     }
 
     private async Task Open(string path)
     {
         if (shuttingDown || working) return;
-        if (package?.Path != path) AssetSearch.Text = "";
-        ResetPreview(); package = null; PackageSummary.Visibility = Visibility.Collapsed;
+        ResetPreview(); package = null; AssetSearch.Text = ""; PackageSummary.Visibility = Visibility.Collapsed;
         contents.Clear(); ContentsList.ItemsSource = null;
         Busy(true, "正在读取资源…");
         int token = ++openGeneration;
@@ -404,7 +413,8 @@ public sealed partial class MainWindow : Window
             if (!collapsedCategories.Add(item.Group)) collapsedCategories.Remove(item.Group);
             FilterContents(); return;
         }
-        ResetPreview(); int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.DisplayName;
+        if (ReferenceEquals(previewContent,item)) return;
+        ResetPreview(); previewContent=item; int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.DisplayName;
         PreviewSource.Text = Path.GetFileName(package.Path);
         PreviewSource.Visibility = Visibility.Visible;
         if (item.Type == "song") {
@@ -442,9 +452,10 @@ public sealed partial class MainWindow : Window
                 var added = preview.Assets.Where(a => !existing.Contains(a.Id)).ToList();
                 package.Assets.AddRange(added);
                 var tracks = added.Select(a => new ContentItem(a.Name, "音频", "asset", a.Id, "音频")).ToList();
-                contents.AddRange(tracks); AssetSearch.Text = Tr(""); FilterContents();
+                contents.AddRange(tracks); AssetSearch.Text = ""; FilterContents();
                 DispatcherQueue.TryEnqueue(() => {
-                    if (preview.Assets.Count > 0) ContentsList.SelectedItem = contents.FirstOrDefault(c => c.Type == "asset" && c.Index == preview.Assets[0].Id);
+                    if (token == generation && preview.Assets.Count > 0)
+                        ContentsList.SelectedItem = contents.FirstOrDefault(c => c.Type == "asset" && c.Index == preview.Assets[0].Id);
                 });
             } else if (preview.Kind == "package" && preview.Package is not null) Accept(preview.Package);
             else if (preview.Kind == "image" && preview.Path is not null) await DisplayImage(preview.Path, token);
@@ -515,7 +526,9 @@ public sealed partial class MainWindow : Window
                 rendering = false;
                 if (pendingFrame is int next) {
                     pendingFrame = null;
-                    if (next != frame) DispatcherQueue.TryEnqueue(async () => await Render(next));
+                    if (next != frame) DispatcherQueue.TryEnqueue(async () => {
+                        if (token == generation && !shuttingDown) await Render(next);
+                    });
                 }
             }
         }

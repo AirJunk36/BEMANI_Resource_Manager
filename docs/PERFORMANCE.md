@@ -56,6 +56,8 @@ these measurements.
 The macOS core suite passed 230 tests using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
+The IIDX test compared 20 ICARUS charts from versions 16, 22 and 33 with
+the music event times across the 126–251 BPM range.
 Native tests cover chart loading, seeking, playback rate, settings and
 GPU rendering on macOS and Windows.
 

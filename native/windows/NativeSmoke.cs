@@ -35,6 +35,15 @@ public sealed partial class MainWindow
         }
     }
 
+    private async Task<double> CheckPlayback(string step) {
+        // Device startup can exceed a short sample's duration on a cold VM.
+        TogglePlay();
+        try {
+            await AwaitState(() => player.PlaybackSession.Position > TimeSpan.Zero, step, 12);
+            return player.PlaybackSession.Position.TotalSeconds;
+        } finally { Pause(); }
+    }
+
     private async Task CapturePreview(string path, FrameworkElement? element = null)
     {
         var bitmap = new RenderTargetBitmap();
@@ -276,8 +285,7 @@ public sealed partial class MainWindow
             await AwaitState(() => previewKind == "audio" && player.PlaybackSession.NaturalDuration.TotalSeconds > 0, "native audio");
             if (SpeedChoice.SelectedIndex!=2 || !SpeedChoice.Items.Cast<string>().SequenceEqual(AudioRates.Labels))
                 throw new Exception("Audio speed choices are missing");
-            TogglePlay(); await Task.Delay(300); Pause();
-            if (player.PlaybackSession.Position.TotalSeconds <= 0) throw new Exception("Audio playback did not advance");
+            await CheckPlayback("native audio playback");
             checks["native_audio_seconds"] = player.PlaybackSession.NaturalDuration.TotalSeconds;
             byte[] sd9 = File.ReadAllBytes(audioFile);
             string sspSource = System.IO.Path.Combine(testRoot, "ssp-source-" + Guid.NewGuid());
@@ -299,8 +307,7 @@ public sealed partial class MainWindow
             await Open(ssp);
             await AwaitState(() => !working && previewKind == "audio" && player.PlaybackSession.NaturalDuration.TotalSeconds > 0, "SSP native audio");
             if (package!.Assets.Count != 2 || !package.Assets.Any(a => a.Name == "sys_sound_00080.wav")) throw new Exception("SSP sparse IDs lost");
-            TogglePlay(); await Task.Delay(200); Pause();
-            if (player.PlaybackSession.Position.TotalSeconds <= 0) throw new Exception("SSP playback did not advance");
+            await CheckPlayback("SSP playback");
             string unpacked = System.IO.Path.Combine(testRoot, "ssp-" + Guid.NewGuid());
             await Request<ExportReply>("export", new() { ["kind"] = "audio", ["target"] = unpacked });
             if (Directory.GetFiles(unpacked, "*.wav").Length != 2 || !File.Exists(System.IO.Path.Combine(unpacked, "index.json")) ||
@@ -335,8 +342,7 @@ public sealed partial class MainWindow
                 throw new Exception("BGA stretch did not apply");
             ScaleChoice.SelectedIndex = 3;
             checks["bga_display_modes_verified"] = true;
-            TogglePlay(); await Task.Delay(400); Pause();
-            if (player.PlaybackSession.Position.TotalSeconds <= 0) throw new Exception("BGA playback did not advance");
+            await CheckPlayback("native BGA playback");
             checks["native_bga_seconds"] = player.PlaybackSession.NaturalDuration.TotalSeconds;
             var legacyChecks = new Dictionary<string, int>();
             foreach (var relative in new[] {
@@ -367,9 +373,7 @@ public sealed partial class MainWindow
                 string before = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
                 await Open(path);
                 await AwaitState(() => !working && previewKind == "audio" && player.PlaybackSession.NaturalDuration.TotalSeconds > 0, "legacy audio " + bank);
-                TogglePlay();
-                await AwaitState(() => player.PlaybackSession.Position.TotalSeconds > 0, "legacy audio playback " + bank);
-                Pause();
+                await CheckPlayback("legacy audio playback " + bank);
                 if (before != Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))) throw new Exception("Legacy audio source changed");
             }
             checks["legacy_encrypted_audio_native_playback"] = true;
@@ -380,20 +384,35 @@ public sealed partial class MainWindow
                 AssetSearch.Text="no matching asset";
                 await Open(songIfs);
                 await AwaitState(()=>!working && previewKind=="song" && songPreviewPane is { IsBusy:false } &&
-                    songPreviewPane.Player.Source is not null,"song IFS opens as a full track");
-                if (AssetSearch.Text!="" || ContentsList.Items.Count==0 || ContentsList.SelectedItem is not ContentItem { Type:"song" })
-                    throw new Exception("Song IFS contains a stale search or shows raw .1 data");
+                    songPreviewPane.Player.PlaybackSession.NaturalDuration.TotalSeconds > 0,"song IFS opens as a full track");
+                var songPane=songPreviewPane!;
+                songPane.Player.IsMuted=true;
+                checks["song_ifs_seconds"]=songPane.Player.PlaybackSession.NaturalDuration.TotalSeconds;
+                await Task.Delay(200);
                 string shot=System.IO.Path.Combine(testRoot,"song-ifs.png"); File.WriteAllBytes(shot,[]); await CapturePreview(shot);
+                if (AssetSearch.Text!="" || ContentsList.Items.Count==0 || ContentsList.SelectedItem is not ContentItem { Type:"song" })
+                    throw new Exception($"Song IFS filter '{AssetSearch.Text}', rows {ContentsList.Items.Count}, selection {ContentsList.SelectedIndex}, type {(ContentsList.SelectedItem as ContentItem)?.Type}");
+                var songSource=songPane.Player.Source;
+                songPane.AudioRate!.SelectedIndex=1;
+                songPane.Player.Play();
+                await AwaitState(()=>songPane.Player.PlaybackSession.Position.TotalSeconds>.2,"song IFS audio plays");
+                AssetSearch.Text="05021.1";
+                await AwaitState(()=>ContentsList.Items.Count==1 && ContentsList.SelectedItem is null,"filter package without closing song");
+                AssetSearch.Text="";
+                await AwaitState(()=>ContentsList.SelectedItem is ContentItem { Type:"song" },"restore selected song after search");
+                if (!ReferenceEquals(songSource,songPreviewPane?.Player.Source) || songPane.Player.PlaybackSession.PlaybackRate!=.75)
+                    throw new Exception("Search restarted audio or lost the selected rate");
+                songPane.Player.Pause();
                 checks["song_ifs_preview"]=true;
             }
             string resident = Environment.GetEnvironmentVariable("IIDX_RESIDENT_TITLE") ??
                 System.IO.Path.Combine(dataRoot, "31_EPOLIS", "contents", "data", "graphic", "0", "title.ifs");
             if (File.Exists(resident)) {
                 await Open(resident);
-                await AwaitState(() => animation?.Name == "title" && !rendering && !working, "RESIDENT title");
+                await AwaitState(() => animation?.Name == "title" && !rendering && !working && PreviewImage.Source is WriteableBitmap, "RESIDENT title");
                 await Render(373);
                 if (frame != 373 || PreviewImage.Source is not WriteableBitmap titleImage)
-                    throw new Exception("RESIDENT frame did not load");
+                    throw new Exception($"RESIDENT frame {frame}, rendering={rendering}, queued={pendingFrame}, {Status.Text} / {WarningText.Text}");
                 using (var pixels = titleImage.PixelBuffer.AsStream()) {
                     var bytes = new byte[checked(titleImage.PixelWidth * titleImage.PixelHeight * 4)];
                     pixels.ReadExactly(bytes);

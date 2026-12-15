@@ -64,10 +64,10 @@ public sealed partial class MainWindow
         await AwaitState(() => asset is not null && previewKind == "audio" && !working, "original sound");
         await ApplyReplacement(wav, false);
         await AwaitState(() => package?.Modified == true && previewKind == "audio" && !working && player.PlaybackSession.NaturalDuration.TotalSeconds is > 0 and < 1, "replaced sound");
-        player.Volume = 0; TogglePlay(); await Task.Delay(180); Pause();
-        if (player.PlaybackSession.Position.TotalSeconds <= 0 || before != Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))))
-            throw new Exception("Replaced audio failed native playback/source protection");
-        results["audio_replace_native_seconds"] = player.PlaybackSession.Position.TotalSeconds;
+        player.Volume = 0;
+        if (before != Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))))
+            throw new Exception("Audio replacement changed the source file");
+        results["audio_replace_native_seconds"] = await CheckPlayback("replaced audio playback");
 
         source = Directory.GetFiles(dataRoot, "*.wmv", SearchOption.AllDirectories).First();
         before = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source)));
@@ -85,10 +85,9 @@ public sealed partial class MainWindow
         await AwaitState(() => asset is not null && previewKind == "video" && !working, "original BGA");
         await ApplyReplacement(clip, false);
         await AwaitState(() => package?.Modified == true && previewKind == "video" && !working && player.PlaybackSession.NaturalDuration.TotalSeconds is > 0 and < 2, "replaced BGA");
-        TogglePlay(); await Task.Delay(250); Pause();
-        if (player.PlaybackSession.Position.TotalSeconds <= 0 || before != Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))))
-            throw new Exception("Replaced BGA failed native playback/source protection");
-        results["bga_replace_native_seconds"] = player.PlaybackSession.Position.TotalSeconds;
+        if (before != Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))))
+            throw new Exception("Video replacement changed the source file");
+        results["bga_replace_native_seconds"] = await CheckPlayback("replaced video playback");
         var screenshot = System.IO.Path.Combine(reportRoot, "replacement-ui.png");
         File.WriteAllBytes(screenshot, Array.Empty<byte>()); await CapturePreview(screenshot);
         return results;

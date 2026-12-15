@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import SwiftUI
 
 // Mount the empty sidebar before any file has been opened. A pre-populated
@@ -12,6 +13,12 @@ struct MacSongPackageSmoke {
         for child in view.subviews {
             if let result = packageTable(child) { return result }
         }
+        return nil
+    }
+
+    static func player(in view: NSView) -> AVPlayer? {
+        if let media = view as? AVPlayerView { return media.player }
+        for child in view.subviews { if let result = player(in: child) { return result } }
         return nil
     }
 
@@ -60,12 +67,22 @@ struct MacSongPackageSmoke {
                 fatalError("Missing song: \(model.selectedItem ?? "-") \(model.previewKind), rows \(packageTable(host)?.numberOfRows ?? -1)")
             }
             if folder == folders.first {
-                try await Task.sleep(for:.seconds(4))
+                try await wait("Full audio ready") { player(in:host)?.currentItem?.status == .readyToPlay }
+                let song = player(in:host)!, original = song.currentItem
+                song.isMuted = true
+                AudioRatePicker.apply(0.75,to:song)
+                song.play()
+                try await wait("Playing song IFS") { song.currentTime().seconds > 0.25 }
                 try capture("song-ifs.png")
                 model.assetSearch = "_pre"
                 try await wait("Filter within package") { table.numberOfRows == 2 && table.selectedRow == -1 }
                 model.assetSearch = ""
                 try await wait("Restore preview row") { table.numberOfRows == 7 && table.selectedRow == 1 }
+                guard player(in:host) === song, song.currentItem === original, song.rate == 0.75 else {
+                    fatalError("Package filter restarted playback or lost the selected rate")
+                }
+                song.pause()
+                print("PASS playing 05021.ifs at 0.75x during package search")
                 table.selectRowIndexes(IndexSet(integer:3), byExtendingSelection:false)
                 try await wait("Expand bank") { table.numberOfRows > 10 && model.previewKind == "audio" && !model.working }
                 table.selectRowIndexes(IndexSet(integer:1), byExtendingSelection:false)
