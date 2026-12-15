@@ -54,9 +54,20 @@ Across two complete runs of RESIDENT, the averages were 59.3 and 59.8 FPS.
 One gap reached 109 ms. Disk cache state and concurrent workloads can affect
 these measurements.
 
+## Preview switching
+
+In a local 49-image pass over a version 33 title package, median image
+selection time dropped from 3.20 ms to 0.74 ms. The pass took 438 ms,
+down from 959 ms, excluding package opening. File cache state affects
+these figures.
+
+The SDVX preview loads versioned textures and display panels separately.
+Timing, scoring and gauge state use the audio clock. Seeking to an uncached
+Live2D scene can still pause the artwork briefly while it loads.
+
 ## Validation
 
-The macOS core suite passed 232 tests using local IIDX and SDVX fixtures.
+The macOS core suite passed 271 tests using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
 The IIDX test compared 20 ICARUS charts from versions 16, 22 and 33 with

@@ -138,14 +138,18 @@ final class Backend {
         }
     }
 
-    func stop() {
+    func stop(wait: Bool = true) {
         output.fileHandleForReading.readabilityHandler = nil
         try? input.fileHandleForWriting.close()
         if process.isRunning {
             if !background || Darwin.kill(-process.processIdentifier, SIGTERM) != 0 { process.terminate() }
-            process.waitUntilExit()
         }
-        try? FileManager.default.removeItem(at: cache)
+        let cleanup: @Sendable () -> Void = { [process,cache] in
+            if process.isRunning { process.waitUntilExit() }
+            try? FileManager.default.removeItem(at: cache)
+        }
+        if wait { cleanup() }
+        else { DispatchQueue.global(qos:.utility).async(execute:cleanup) }
     }
 }
 
@@ -269,8 +273,8 @@ final class RawFrameReader {
     func image(_ frame: PreviewInfo) throws -> NSImage {
         guard frame.pixel_format == "BGRA8_PREMULTIPLIED", let file = frame.path,
               let width = frame.width, let height = frame.height, let stride = frame.stride,
-              let offset = frame.offset, width > 0, height > 0, width <= 1920, height <= 1920,
-              width * height <= 1920 * 1080,
+              let offset = frame.offset, width > 0, height > 0, width <= 8192, height <= 8192,
+              width * height <= 4096 * 4096,
               stride == width * 4, offset >= 0 else { throw BackendError(message: "预览帧格式无效") }
         if path != file || mapped == nil {
             // Foundation Data can retain a snapshot even with .alwaysMapped.

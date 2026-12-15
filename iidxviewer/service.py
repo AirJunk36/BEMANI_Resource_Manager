@@ -44,6 +44,10 @@ class ResourceService:
         self.previews = OrderedDict()
         self.pending_delete = set()
         self.song_previews = OrderedDict()
+        self.skin_atlases = OrderedDict()
+        self.hud_atlases = OrderedDict()
+        self.profile_atlases = OrderedDict()
+        self.ready = self.ready_key = None
         self.song_visual = None
 
     def clear_song_previews(self):
@@ -109,7 +113,7 @@ class ResourceService:
             _, old = self.song_previews.popitem(last=False)
             self.pending_delete.add(Path(old['path']))
         self.prune_previews()
-        return self.song_previews[key]
+        return dict(self.song_previews[key], audio_path=audio["path"])
 
     def song_timing(self, request, options):
         if options.get('layer_path'):
@@ -198,16 +202,25 @@ class ResourceService:
             files.append(chosen['path'])
         return key(kind,files,[str(context),chosen['id'],chart,hashlib.sha256(data or b'').hexdigest(),options,stamps])
 
-    def clear_renderers(self):
+    def clear_renderers(self, *, keep_frames=False):
         if self.package and self.package.afp_resolver:
             self.package.afp_resolver.stop_prefetch()
         for renderer in self.renderers.values():
             renderer.close()
         self.renderers.clear()
-        self.raw_frames.clear()
+        if not keep_frames:
+            self.raw_frames.clear()
+
+    def _remember_frame(self, key, image):
+        # Animation frames and stills share one bounded decoded cache.
+        self.raw_frames[key] = image
+        total = sum(frame.sizeInBytes() for frame in self.raw_frames.values())
+        while len(self.raw_frames) > 24 or total > 64*1024*1024:
+            total -= self.raw_frames.popitem(last=False)[1].sizeInBytes()
 
     def prune_previews(self, all=False):
-        while self.previews and (all or len(self.previews) > 8):
+        while self.previews and (all or len(self.previews) > 8 or
+                                 sum(item.get('bytes', 0) for item in self.previews.values()) > 64*1024*1024):
             _, reply = self.previews.popitem(last=False)
             path = Path(reply['path'])
             if path.parent == self.cache and path.name.startswith('asset_'):
@@ -230,6 +243,9 @@ class ResourceService:
         self.layer_controls.clear()
         self.prune_previews(all=True)
         self.close_package()
+        if self.ready is not None:
+            self.ready.close()
+            self.ready = self.ready_key = None
         self.raw_frames.clear()
         if self.gpu:
             self.gpu.close(); self.gpu = None
@@ -365,6 +381,7 @@ class ResourceService:
         return self.info()
 
     def accept_package(self, package):
+        collect_archive = bool(self.package and (self.package.animations or len(self.package.assets) >= 64))
         self.clear_song_previews()
         self.close_package()
         self.package = package
@@ -374,10 +391,10 @@ class ResourceService:
         self.prune_previews(all=True)
         self.layer_controls.clear()
         self.clear_animation_previews()
-        # Archive trees and script clips contain cycles, including native pixel
-        # buffers not reflected in Python's allocation-based GC thresholds.
-        # Collect at package boundaries, never in the playback loop.
-        gc.collect()
+        # Collect cycles from a large archive immediately, but don't walk the
+        # entire Python heap on every click through a folder of simple files.
+        if collect_archive or self.package_id % 16 == 0:
+            gc.collect()
 
     def clear_animation_previews(self):
         self.clear_renderers()
@@ -441,7 +458,7 @@ class ResourceService:
         renderer_key = index, renderer
         if renderer_key not in self.renderers:
             # Bound renderer caches when switching between hundreds of animations.
-            self.clear_renderers()
+            self.clear_renderers(keep_frames=True)
             self.renderers[renderer_key] = self.new_renderer(self.package.animations[index], renderer)
         drawing = self.renderers[renderer_key]
         frame = max(0, min(frame, drawing.animation.length - 1))
@@ -463,9 +480,7 @@ class ResourceService:
                     # Let a later seek retry the GPU for this frame.
                     renderer_info = {"hardware": False, "api": "CPU", "reason": "GPU 帧回读不完整"}
                 else:
-                    self.raw_frames[key] = image
-                    while len(self.raw_frames)>24 or sum(f.sizeInBytes() for f in self.raw_frames.values())>64*1024*1024:
-                        self.raw_frames.popitem(last=False)
+                    self._remember_frame(key, image)
             if self.shared is None:
                 self.shared = SharedFrames(self.cache)
             reply = self.shared.write(image)
@@ -494,8 +509,44 @@ class ResourceService:
                 old.unlink(missing_ok=True)
         return {"kind": "image", "path": str(path), "frame": frame, "warnings": sorted(drawing.issues) + self.package.warnings, "renderer": renderer_info}
 
-    def asset(self, index):
-        return self.preview_asset(index, self.package.assets[index])
+    def asset(self, index, transport=None):
+        asset = self.package.assets[index]
+        if transport != 'shared' or asset.kind not in {'图片', '图集'}:
+            return self.preview_asset(index, asset)
+        from .render import qimage
+        from PySide6.QtGui import QImage
+        key = ('image', self.package_id, index)
+        if key in self.previews:
+            self.previews.move_to_end(key)
+            return self.previews[key]
+        if key in self.raw_frames:
+            self.raw_frames.move_to_end(key)
+            image = self.raw_frames[key]
+        else:
+            source = asset.image()
+            w, h = source.size
+            if max(w, h) > 8192 or w*h > 4096**2:
+                path = self.file('.png')
+                source.save(path, compress_level=1)
+                reply = dict(kind='image', path=str(path), width=w, height=h, warnings=[])
+                self.previews[key] = reply
+                self.prune_previews()
+                return reply
+            image = qimage(source).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+            if w*h > SharedFrames.MAX_PIXELS:
+                # Keep the animation ring small. Oversized stills get a private,
+                # read-only native mapping and retain their original dimensions.
+                path = self.file('.bgra')
+                path.write_bytes(image.constBits())
+                reply = dict(kind='raw', path=str(path), width=w, height=h, offset=0,
+                             stride=w*4, bytes=w*h*4, pixel_format='BGRA8_PREMULTIPLIED', warnings=[])
+                self.previews[key] = reply
+                self.prune_previews()
+                return reply
+            self._remember_frame(key, image)
+        if self.shared is None:
+            self.shared = SharedFrames(self.cache)
+        return self.shared.write(image)
 
     def preview_asset(self, key, asset):
         if key in self.previews:
@@ -588,6 +639,79 @@ class ResourceService:
     @native_scope()
     def dispatch(self, request):
         method = request.get("method")
+        if method == "sdvx_skin":
+            from .sdvx_skin import read_skin
+            return read_skin(request["audio"], self.cache, request.get("version", 0), self.skin_atlases)
+        if method == "sdvx_profile":
+            from .sdvx_profile import build_profile
+            args = (int(request.get("avatar",1)),str(request.get("player_id","PLAYER"))[:24],
+                    int(request.get("rank",0)),float(request.get("vf",0.0)),
+                    str(request.get("challenge","none")),request.get("retry","none"))
+            audio, version = Path(request["audio"]), int(request.get("version",0))
+            key = (audio, version, *args)
+            if key not in self.profile_atlases or -2 in (args[0],args[2]):
+                self.profile_atlases[key] = build_profile(audio,version,self.cache,*args)
+            self.profile_atlases.move_to_end(key)
+            while len(self.profile_atlases) > 4:
+                old = self.profile_atlases.popitem(last=False)[1]
+                if not any(entry["path"]==old["path"] for entry in self.profile_atlases.values()):
+                    try:
+                        Path(old["path"]).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return self.profile_atlases[key]
+        if method == "sdvx_run":
+            from .sdvx_run import preview_run
+            return preview_run(request)
+        if method == "sdvx_hud":
+            from .sdvx_hud import build_hud
+            audio, chart = Path(request['audio']), Path(request['chart'])
+            version, track = int(request.get('version', 0)), int(request.get('track', 0))
+            key = (audio, chart, version, track, chart.stat().st_mtime_ns)
+            if key not in self.hud_atlases:
+                reply = build_hud(audio, chart, version, self.cache, track)
+                self.hud_atlases[key] = reply
+                while len(self.hud_atlases) > 6:
+                    old = self.hud_atlases.popitem(last=False)[1]
+                    if not any(entry['path']==old['path'] for entry in self.hud_atlases.values()):
+                        try:
+                            Path(old['path']).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            self.hud_atlases.move_to_end(key)
+            return self.hud_atlases[key]
+        if method in ("sdvx_ready_frame", "sdvx_end_frame"):
+            from .sdvx_hud import Ready, Ending
+            key = (Path(request['audio']), int(request.get('version', 0)))
+            ending = method == "sdvx_end_frame"
+            if ending:
+                key += (request.get('result', 'complete'),)
+            if self.ready is None or self.ready_key != key:
+                if self.ready is not None:
+                    self.ready.close()
+                    self.ready = None
+                self.ready = (Ending if ending else Ready)(*key)
+                self.ready_key = key
+            image = self.ready.render(float(request['seconds']))
+            if image is None:
+                return {'kind':'unchanged'}
+            if self.shared is None:
+                self.shared = SharedFrames(self.cache)
+            return self.shared.write(image)
+        if method == "sdvx_stage_open":
+            from .sdvx_stage import Stage
+            self.close_song_visual()
+            self.song_visual = Stage(request)
+            return self.song_visual.info()
+        if method == "sdvx_stage_frame":
+            from .sdvx_stage import Stage
+            if not isinstance(self.song_visual, Stage):
+                return {"kind": "unchanged"}
+            if "visuals" in request:
+                self.song_visual.visuals = bool(request["visuals"])
+            if "actor_scale" in request:
+                self.song_visual.actor_scale = max(.7, min(1.4, float(request["actor_scale"])))
+            return self.song_visual_frame(request)
         if method == "scan":
             self.root = Path(request["root"]).resolve()
             self.protected_roots.add(self.root)
@@ -674,7 +798,7 @@ class ResourceService:
             control.set_visible(str(request['layer']), request['visible'])
             return dict(control.info(), package_id=self.package_id)
         if method == "asset":
-            return self.asset(int(request["asset"]))
+            return self.asset(int(request["asset"]), request.get("transport"))
         if method == 'inspect_animation':
             return self.inspect_animation(int(request['animation']), bool(request.get('probe_dll', True)))
         if method == 'song_info':

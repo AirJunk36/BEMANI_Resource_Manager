@@ -52,6 +52,7 @@ public sealed partial class MainWindow : Window
     private enum Sidebar { Automatic, None, Library, Inspector }
     private Sidebar compactSidebar;
     private const double WideWorkspace = 880;
+    private bool focusedPreview;
     private static readonly string AppearancePreference = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BEMANIResourceManager", "appearance.txt");
     private AccentPalette Accents => ((App)Application.Current).Accent;
@@ -65,6 +66,14 @@ public sealed partial class MainWindow : Window
     {
         if(Environment.GetCommandLineArgs().Contains("--self-test"))I18n.SetLanguage("zh-Hans",false);
         InitializeComponent();
+        if (AppWindowTitleBar.IsCustomizationSupported()) {
+            ExtendsContentIntoTitleBar=true;
+            SetTitleBar(TitleDrag);
+            var bar=AppWindow.TitleBar;
+            bar.PreferredHeightOption=TitleBarHeightOption.Tall;
+            bar.ButtonBackgroundColor=bar.ButtonInactiveBackgroundColor=Microsoft.UI.Colors.Transparent;
+            Root.Loaded+=(_,_)=>{ UpdateCaptionSpace(); Root.XamlRoot.Changed+=(_,_)=>UpdateCaptionSpace(); };
+        }
         var appearance = ReadAppearance();
         ApplyAppearance(appearance);
         ThemeChoice.SelectedIndex = (int)appearance;
@@ -73,6 +82,7 @@ public sealed partial class MainWindow : Window
         RefreshAccentSettings();
         Root.ActualThemeChanged += (_, _) => {
             Accents.UseTheme(Root.ActualTheme);
+            UpdateThemeGlyph();
             DrawChecker(new(Checker.ActualWidth, Checker.ActualHeight));
         };
         InspectorTabs.SelectedItem = PackageTab;
@@ -139,11 +149,22 @@ public sealed partial class MainWindow : Window
         SettingsPanel.RequestedTheme = theme;
         Accents.UseTheme(Root.ActualTheme);
         ApplyCaptionTheme(AppWindow, theme);
+        UpdateThemeGlyph();
         if (liveEditorWindow is { Content: FrameworkElement editor } window) {
             editor.RequestedTheme = theme;
             ApplyCaptionTheme(window.AppWindow, theme);
         }
     }
+
+    private void UpdateCaptionSpace() {
+        if (!ExtendsContentIntoTitleBar || Root.XamlRoot is null) return;
+        double inset=Math.Ceiling(AppWindow.TitleBar.RightInset/Root.XamlRoot.RasterizationScale);
+        if (CaptionSpace.Width.Value!=inset) CaptionSpace.Width=new(inset);
+    }
+
+    private void UpdateThemeGlyph() => ThemeGlyph.Glyph=Root.ActualTheme==ElementTheme.Dark ? "\uE706" : "\uE708";
+    private void ToggleTheme_Click(object sender,RoutedEventArgs e) =>
+        ThemeChoice.SelectedIndex=(int)(Root.ActualTheme==ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark);
 
     private static void ApplyCaptionTheme(AppWindow window, ElementTheme theme)
     {
@@ -203,7 +224,7 @@ public sealed partial class MainWindow : Window
     }
     private void ApplyLanguage() {
         Title=Tr("BEMANI素材管理器");I18n.RefreshChoices(Root);I18n.RefreshChoices(SettingsPanel);I18n.Apply(Root);I18n.Apply(SettingsPanel);
-        RefreshPreviewLabel(); RefreshExternalAssetMenu(); songPreviewPane?.RefreshLanguage();
+        RefreshPreviewLabel(); RefreshExternalAssetMenu(); songPreviewPane?.RefreshLanguage(); RefreshFocusLabel(); RefreshFilterTips();
         localizing=true;
         try {
             AccentChoice.ItemsSource=null;AccentChoice.ItemsSource=AccentPalette.Options;AccentChoice.SelectedItem=Accents.Selected;
@@ -242,7 +263,8 @@ public sealed partial class MainWindow : Window
     private void Busy(bool value, string? message = null)
     {
         working = value; BusyRing.IsActive = value;
-        ExportMenu.IsEnabled = !value; FilesList.IsEnabled = !value; ContentsList.IsEnabled = !value;
+        ExportMenu.IsEnabled = !value;
+        FilesList.IsEnabled = ContentsList.IsEnabled = !value || browsing;
         BmsImportButton.IsEnabled = !value;
         UpdateEditing();
         if (message is not null) Status.Text = Tr(message);
@@ -277,6 +299,8 @@ public sealed partial class MainWindow : Window
         previewContent = null;
         songPreviewPane?.Dispose(); songPreviewPane = null;
         SongPreviewHost.Children.Clear();
+        SongHeader.Children.Clear();
+        SongHeader.Visibility=PreviewTools.Visibility=Visibility.Collapsed;
         SongPreviewHost.Visibility = Visibility.Collapsed;
         PreviewGrid.Visibility = MainPlaybackControls.Visibility = Visibility.Visible;
         BackgroundChoice.IsEnabled = true;
@@ -332,12 +356,18 @@ public sealed partial class MainWindow : Window
             },token);
             if (token.IsCancellationRequested || revision != searchGeneration || shuttingDown) return;
             if (!ReferenceEquals(FilesList.ItemsSource,filtered)) FilesList.ItemsSource = filtered;
-            FileCount.Text = Tr($"{filtered.Count:N0} / {source.Count:N0} 个文件");
+            FileCount.Text = filtered.Count==source.Count ? $"{source.Count:N0}" : $"{filtered.Count:N0} / {source.Count:N0}";
         } catch (OperationCanceledException) { }
         catch (Exception ex) { if (revision == searchGeneration && !shuttingDown) ShowError(ex); }
     }
     private async void Filter_Changed(object sender, TextChangedEventArgs e) => await FilterLibrary(true);
-    private void Filter_SelectionChanged(object sender, SelectionChangedEventArgs e) => FilterFiles();
+    private void RefreshFilterTips() {
+        foreach (var filter in new[]{Versions,Kinds})
+            if (filter?.SelectedItem is string text) ToolTipService.SetToolTip(filter,Tr(text));
+    }
+    private void Filter_SelectionChanged(object sender, SelectionChangedEventArgs e) {
+        RefreshFilterTips(); FilterFiles();
+    }
     private ContentItem? previewContent;
     private string appliedAssetFilter = "";
     private void AssetSearch_Changed(object sender, TextChangedEventArgs e) {
@@ -362,18 +392,42 @@ public sealed partial class MainWindow : Window
         if (previewContent is not null && rows.Contains(previewContent)) ContentsList.SelectedItem=previewContent;
     }
 
+    private bool browsing;
+    private TaskCompletionSource<bool>? nextBrowse;
+    private Task<bool> BeginBrowse(string message) {
+        if (!browsing) {
+            browsing=true;
+            Busy(true,message);
+            return Task.FromResult(true);
+        }
+        nextBrowse?.TrySetResult(false);
+        nextBrowse=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return nextBrowse.Task;
+    }
+
+    private void EndBrowse() {
+        if (nextBrowse is {} next) {
+            nextBrowse=null;
+            next.TrySetResult(true);
+        } else {
+            browsing=false;
+            if (!shuttingDown) Busy(false);
+        }
+    }
+
     private async Task Open(string path)
     {
-        if (shuttingDown || working) return;
+        if (shuttingDown || working && !browsing) return;
         ResetPreview(); package = null; AssetSearch.Text = ""; PackageSummary.Visibility = Visibility.Collapsed;
         contents.Clear(); ContentsList.ItemsSource = null;
-        Busy(true, "正在读取资源…");
         int token = ++openGeneration;
+        if (!await BeginBrowse("正在读取资源…")) return;
         try {
+            if (token != openGeneration || shuttingDown) return;
             var info = await Request<PackageInfo>("open", new() { ["path"] = path });
             if (token == openGeneration) Accept(info);
         } catch (Exception ex) { if (token == openGeneration) ShowError(ex); }
-        finally { if (!shuttingDown) Busy(false); }
+        finally { EndBrowse(); }
     }
     private void Accept(PackageInfo info)
     {
@@ -408,7 +462,7 @@ public sealed partial class MainWindow : Window
     }
     private async void Contents_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (shuttingDown || localizing || working || package is null || ContentsList.SelectedItem is not ContentItem item) return;
+        if (shuttingDown || localizing || working && !browsing || package is null || ContentsList.SelectedItem is not ContentItem item) return;
         if (item.IsHeader) {
             if (!collapsedCategories.Add(item.Group)) collapsedCategories.Remove(item.Group);
             FilterContents(); return;
@@ -419,6 +473,7 @@ public sealed partial class MainWindow : Window
         PreviewSource.Visibility = Visibility.Visible;
         if (item.Type == "song") {
             previewKind = "song"; PreviewDetail.Text = "";
+            PreviewSource.Text = package.DisplayTitle;
             PreviewGrid.Visibility = MainPlaybackControls.Visibility = Visibility.Collapsed;
             SongPreviewHost.Visibility = Visibility.Visible;
             BackgroundChoice.IsEnabled = false;
@@ -433,6 +488,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (item.Type == "animation") {
+            PreviewTools.Visibility=Visibility.Visible;
             animation = package.Animations.First(a => a.Id == item.Index);
             PreviewDetail.Text = Tr(""); PreviewSettings.Visibility = Visibility.Visible;
             ToolTipService.SetToolTip(ResolutionChoice, Tr($"原始尺寸 {animation.Width} × {animation.Height}；小素材不放大"));
@@ -443,9 +499,10 @@ public sealed partial class MainWindow : Window
         }
         asset = package.Assets.First(a => a.Id == item.Index);
         PreviewDetail.Text = Tr(string.IsNullOrEmpty(asset.Details) ? asset.Kind : asset.Details);
-        Busy(true, "正在读取素材…");
+        if (!await BeginBrowse("正在读取素材…")) return;
         try {
-            var preview = await Request<PreviewReply>("asset", new() { ["asset"] = asset.Id });
+            if (token != generation || shuttingDown) return;
+            var preview = await Request<PreviewReply>("asset", new() { ["asset"] = item.Index, ["transport"]="shared" });
             if (token != generation) return;
             if (preview.Kind == "tracks" && preview.Assets is not null) {
                 var existing = package.Assets.Select(a => a.Id).ToHashSet();
@@ -458,7 +515,11 @@ public sealed partial class MainWindow : Window
                         ContentsList.SelectedItem = contents.FirstOrDefault(c => c.Type == "asset" && c.Index == preview.Assets[0].Id);
                 });
             } else if (preview.Kind == "package" && preview.Package is not null) Accept(preview.Package);
-            else if (preview.Kind == "image" && preview.Path is not null) await DisplayImage(preview.Path, token);
+            else if (preview.Kind == "raw") {
+                PreviewImage.Source=rawFrames.Read(preview); previewKind="image";
+                ImageScroll.Visibility=Visibility.Visible; EmptyState.Visibility=Visibility.Collapsed;
+                UpdatePreviewLayout();
+            } else if (preview.Kind == "image" && preview.Path is not null) await DisplayImage(preview.Path, token);
             else if (preview.Kind is "audio" or "video" && preview.Path is not null) {
                 previewKind = preview.Kind;
                 if (previewKind == "audio") { SpeedChoice.ItemsSource = AudioRates.Labels; SpeedChoice.SelectedIndex = audioSpeed; }
@@ -472,9 +533,11 @@ public sealed partial class MainWindow : Window
             } else {
                 previewKind = "text"; TextPreview.Text = preview.Text ?? ""; TextScroll.Visibility = Visibility.Visible; EmptyState.Visibility = Visibility.Collapsed;
             }
+            if (token != generation) return;
+            PreviewTools.Visibility=previewKind is "image" or "video" || LiveEditorButton.Visibility==Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
             Warn(preview.Warnings); Status.Text = Tr(string.IsNullOrEmpty(package?.Edit_notice) ? "就绪" : package.Edit_notice);
         } catch (Exception ex) { if (token == generation) ShowError(ex); }
-        finally { Busy(false); }
+        finally { EndBrowse(); }
     }
 
     private async Task DisplayImage(string path, int token)
@@ -559,7 +622,7 @@ public sealed partial class MainWindow : Window
     private void Pause(bool updateProgress = true)
     {
         if (shuttingDown) return;
-        songPreviewPane?.Player.Pause();
+        songPreviewPane?.Pause();
         playing = false;
         if (player.Source is not null) player.Pause();
         PlayIcon.Symbol = Symbol.Play;
@@ -800,26 +863,60 @@ public sealed partial class MainWindow : Window
     {
         if (ready) LayoutWorkspace(e.NewSize.Width);
     }
+    private void Filters_SizeChanged(object sender, SizeChangedEventArgs e) {
+        bool stacked=e.NewSize.Width<204;
+        Grid.SetColumn(Kinds,stacked ? 0 : 1);
+        Grid.SetRow(Kinds,stacked ? 1 : 0);
+        Grid.SetColumnSpan(Versions,stacked ? 2 : 1);
+        Grid.SetColumnSpan(Kinds,stacked ? 2 : 1);
+    }
+
+    private void PreviewHeading_SizeChanged(object sender, SizeChangedEventArgs e) {
+        bool wrap=e.NewSize.Width<530;
+        foreach (var toolbar in new FrameworkElement[]{PreviewTools,SongHeader}) {
+            Grid.SetRow(toolbar,wrap ? 1 : 0);
+            Grid.SetColumn(toolbar,wrap ? 0 : 1);
+            Grid.SetColumnSpan(toolbar,wrap ? 3 : 1);
+            toolbar.MaxWidth=Math.Max(1,e.NewSize.Width-(wrap ? 0 : 180));
+        }
+    }
+
+    private void RefreshFocusLabel() {
+        var title=Tr(focusedPreview ? "显示侧栏" : "隐藏侧栏");
+        FocusGlyph.Glyph=focusedPreview ? "\uE73F" : "\uE740";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(FocusToggle,title);
+        ToolTipService.SetToolTip(FocusToggle,title);
+    }
+    private void Focus_Click(object sender,RoutedEventArgs e) {
+        focusedPreview=!focusedPreview;
+        LayoutWorkspace(Workspace.ActualWidth);
+    }
     private void LayoutWorkspace(double width)
     {
-        bool compactHeader = width < 820;
+        bool compactHeader = width < 800;
+        HeaderCommands.MaxWidth=Math.Max(1,width-(compactHeader ? 26 : CaptionSpace.Width.Value+240));
+        HeaderCommands.Margin=new Thickness(0,0,0,compactHeader ? 7 : 0);
         Grid.SetRow(HeaderCommands, compactHeader ? 1 : 0);
         Grid.SetColumn(HeaderCommands, compactHeader ? 0 : 1);
-        Grid.SetColumnSpan(HeaderCommands, compactHeader ? 2 : 1);
+        Grid.SetColumnSpan(HeaderCommands, compactHeader ? 3 : 1);
+        Grid.SetColumnSpan(TitleDrag,compactHeader ? 2 : 1);
+        PreviewSettings.MaxWidth=Math.Max(90,width-152);
+        RefreshFocusLabel();
         bool wide = width >= WideWorkspace;
-        bool library = wide || compactSidebar == Sidebar.Library || compactSidebar == Sidebar.Automatic && width >= 650;
-        bool inspector = wide || compactSidebar == Sidebar.Inspector;
+        bool library = !focusedPreview && (wide || compactSidebar == Sidebar.Library || compactSidebar == Sidebar.Automatic && width >= 650);
+        bool inspector = !focusedPreview && (wide || compactSidebar == Sidebar.Inspector);
         PaneMenu.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
         LibraryPaneChoice.IsChecked = library;
         InspectorPaneChoice.IsChecked = inspector;
-        FileColumn.Width = new GridLength(library ? Math.Clamp(width * .24, 150, 280) : 0);
-        ContentColumn.Width = new GridLength(inspector ? Math.Clamp(width * .23, 164, 265) : 0);
+        FileColumn.Width = new GridLength(library ? Math.Clamp(width * .234, 184, 298) : 0);
+        ContentColumn.Width = new GridLength(inspector ? Math.Clamp(width * .232, 186, 286) : 0);
         LibraryPane.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
         InspectorPane.Visibility = inspector ? Visibility.Visible : Visibility.Collapsed;
     }
     private void Sidebar_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleMenuFlyoutItem item) return;
+        focusedPreview=false;
         compactSidebar = !item.IsChecked ? Sidebar.None : item == LibraryPaneChoice ? Sidebar.Library : Sidebar.Inspector;
         LayoutWorkspace(Workspace.ActualWidth);
     }
@@ -864,7 +961,7 @@ public sealed partial class MainWindow : Window
     private async void Help_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new ContentDialog {
-            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr("BEMANI素材管理器")+" · 1.0.0 Beta2", CloseButtonText = Tr("完成"),
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = Tr("BEMANI素材管理器")+" · 1.0.0 Beta3", CloseButtonText = Tr("完成"),
             Content = Tr(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = Tr("打开目录或文件，选择素材预览。\n空格播放 / 暂停，方向键逐帧，拖动进度条定位。\n导出支持 PNG、WebP、PNG 序列和原文件。\n\n替换后可预览、撤销；另存时选择新文件夹。\n\n支持 IFS、BIN/TXP2、IDX/GCZ。旧版素材需保留关联文件；部分效果可能不完整。" )}
         )};
         await dialog.ShowAsync();

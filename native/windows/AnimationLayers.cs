@@ -135,8 +135,9 @@ public sealed partial class MainWindow
 
     private void ShowLayerInspector()
     {
-        if (Workspace.ActualWidth < WideWorkspace && InspectorPane.Visibility != Visibility.Visible) {
-            compactSidebar = Sidebar.Inspector;
+        if (InspectorPane.Visibility != Visibility.Visible) {
+            focusedPreview=false;
+            if (Workspace.ActualWidth < WideWorkspace) compactSidebar = Sidebar.Inspector;
             LayoutWorkspace(Workspace.ActualWidth);
         }
         InspectorTabs.SelectedItem = LayerTab;

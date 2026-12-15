@@ -322,7 +322,8 @@ def load_movie(package, name):
     return movie
 
 
-def load_animations(package, cancelled, *, origin=None, external=None):
+def load_animations(package, cancelled, *, origin=None, external=None, only=None):
+    """Limit entry movies when requested. AfpResolver still links their imports on demand."""
     animations, warnings = [], []
     movies = []
     for name in package.files:
@@ -330,6 +331,8 @@ def load_animations(package, cancelled, *, origin=None, external=None):
             continue
         if cancelled():
             raise InterruptedError()
+        if only is not None and name[4:] not in only:
+            continue
         try:
             movies.append(load_movie(package, name))
         except Exception as exc:

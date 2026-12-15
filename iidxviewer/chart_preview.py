@@ -74,7 +74,13 @@ def song_timeline(package, original, request):
     from .sdvx import render_input
     from .sdvx_chart import read_chart
     if sdvx := render_input(original, request):
-        return vox_timeline(read_chart(sdvx[1]))
+        from .sdvx_stage import stage_catalog
+        data = vox_timeline(read_chart(sdvx[1]))
+        data['vox'] = str(sdvx[1].resolve())
+        stage = stage_catalog(sdvx[0].audio, sdvx[1])
+        if stage:
+            data['stage'] = stage
+        return data
     chart = int(request['chart'])
     _, _, data = source(package, original, request.get('bank'), request.get('chart_path'), chart=chart)
     if data is None:
@@ -159,15 +165,17 @@ def vox_scroll(chart):
 
 
 def vox_timeline(chart):
-    notes, lasers, bars = [], [], []
+    notes, lasers, bars, buttons = [], [], [], []
     try:
         for lane, rows in enumerate(chart.bt_tracks):
             for row in rows:
                 point, length, *_ = row.split()
                 tick = chart.tick(point)
+                buttons.append((tick, int(length), lane))
                 notes.append((chart.seconds(tick), chart.seconds(tick + int(length)), lane))
         for lane, track in enumerate(chart.fx_tracks, 4):
             for tick, length, _ in track:
+                buttons.append((tick, length, lane))
                 notes.append((chart.seconds(tick), chart.seconds(tick + length), lane))
         for segment in laser_segments(chart):
             if len(lasers) >= 200000:
@@ -184,4 +192,16 @@ def vox_timeline(chart):
         scroll = vox_scroll(chart)
     except (ValueError, OverflowError) as error:
         raise ValueError('VOX 谱面格式无效') from error
-    return timeline('sdvx', notes, bars, tempos, lasers, end=end, **scroll)
+    from .sdvx_camera import camera_path, visual_controls
+    result = timeline('sdvx', notes, bars, tempos, lasers, end=end, **scroll)
+    # Only the first point of a laser chain has bit 0 set. Slams, easing
+    # subdivisions and straight-to-curve joints must not retrigger the HUD.
+    result['laser_starts'] = [
+        sorted({chart.seconds(a.tick) for a, b in zip(points, points[1:])
+                if a.flag & 1 and not a.flag & 2 and (b.tick != a.tick or b.position != a.position)})
+        for points in chart.lasers]
+    from .sdvx_run import chain_events
+    result['chain'] = [event[0] for event in chain_events(chart, buttons)]
+    result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + 1.5))
+    result.update(visual_controls(chart, result['bars'], MAX_SECONDS))
+    return result

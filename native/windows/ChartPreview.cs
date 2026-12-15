@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Shapes;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.UI;
@@ -33,8 +32,8 @@ internal sealed class ChartTrack(double[][] events)
     }
 }
 
-// Keep one small pool of vector shapes. The chart never requests frame images
-// from the decoder or publishes its clock to the rest of the window.
+// Only the chart follows the display refresh. Publishing the playback clock to
+// the whole window would invalidate the settings panel on every frame.
 internal sealed class ChartPanel : Grid, IDisposable
 {
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte alpha=255) =>
@@ -42,11 +41,27 @@ internal sealed class ChartPanel : Grid, IDisposable
     private readonly SolidColorBrush[] colors = [
         Brush(230,237,255),Brush(68,123,255),Brush(255,53,86),Brush(255,149,37)
     ];
-    private readonly SolidColorBrush[] laserColors = [Brush(33,223,255),Brush(255,64,195)];
-    private readonly SolidColorBrush[] laneColors = [Brush(34,38,57),Brush(12,15,28),Brush(50,27,41)];
-    private readonly SolidColorBrush white=Brush(255,255,255), silver=Brush(171,182,201), dark=Brush(12,16,25);
+    private readonly SolidColorBrush white=Brush(255,255,255), cyan=Brush(33,223,255), green=Brush(100,237,136);
     private readonly MediaPlayer player;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly DispatcherTimer idle = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private readonly ChartSurface surface = new();
+    private readonly CompositeTransform camera = new();
+    private readonly Grid portrait = new();
+    private Backend? skinWorker;
+    private readonly ScrollViewer sidebar=new() { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+        Visibility=Visibility.Collapsed,Padding=new Thickness(13,10,15,12),Width=244,
+        Background=Brush(31,34,43) };
+    private readonly SdvxStage stage;
+    private readonly CheckBox? audioFX;
+    private readonly Action? closePreview;
+    private bool folded;
+    internal bool SidebarVisible => sidebar.Visibility==Visibility.Visible;
+    internal bool StageReady => stage.Picture.Source is not null;
+    private readonly Grid highway = new() { RenderTransformOrigin=new(.5,.5) };
+    private readonly Image image = new() { Stretch=Stretch.Fill,IsHitTestVisible=false };
+    private readonly TranslateTransform labelOffset = new();
+    private int pressedKeys;
+    private bool rendering;
     private readonly Grid field = new() { Margin = new Thickness(8,0,8,0) };
     private readonly Canvas plots = new() { IsHitTestVisible=false };
     private readonly Grid labels = new() { Margin=new Thickness(8,0,8,0), VerticalAlignment=VerticalAlignment.Top, Height=21 };
@@ -64,15 +79,11 @@ internal sealed class ChartPanel : Grid, IDisposable
     private double[] edges=[];
     private readonly TextBlock message = new() { VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center,
         TextWrapping=TextWrapping.Wrap, Margin=new Thickness(10) };
-    private readonly List<Rectangle> boxes = new();
-    private readonly List<Line> lines = new();
-    private readonly List<Polygon> strips = new();
     private readonly Slider seek = new() { Minimum=0, Maximum=1, StepFrequency=0.01, IsThumbToolTipEnabled=false, IsEnabled=false };
     private readonly TextBlock timecode = new() { VerticalAlignment=VerticalAlignment.Center,FontSize=11 };
     private readonly Button play = new() { Padding=new Thickness(7,4,7,4) };
     private readonly Button mute = new() { Padding=new Thickness(7,4,7,4) };
     private ChartTrack? notes, lasers;
-    private int usedBoxes,usedLines,usedStrips;
     private double tempo,scrollTempo;
     private bool disposed, syncing;
     private bool? playing, muted;
@@ -82,14 +93,20 @@ internal sealed class ChartPanel : Grid, IDisposable
     internal double Position { get; private set; } = -1;
     internal ChartTimeline? Timeline { get; private set; }
 
-    internal ChartPanel(MediaPlayer player, bool playButton=false, Dictionary<string,ChartTuning>? preferences=null) {
+    internal ChartPanel(MediaPlayer player, bool playButton=false, Dictionary<string,ChartTuning>? preferences=null,string? home=null,CheckBox? audioFX=null,Action? closePreview=null) {
         this.player = player; this.preferences=preferences ?? new();
+        this.audioFX=audioFX;
+        this.closePreview=closePreview;
+        stage=new(home,StageChanged);
+        ColumnDefinitions.Add(new());
+        ColumnDefinitions.Add(new() { Width=GridLength.Auto });
+        SetColumn(sidebar,1); SetRowSpan(sidebar,3); Children.Add(sidebar);
         RequestedTheme = ElementTheme.Dark;
         Background = Brush(16,21,31); CornerRadius = new CornerRadius(6);
         RowDefinitions.Add(new() { Height=new(34) });
         RowDefinitions.Add(new() { Height=new(1,GridUnitType.Star) });
         RowDefinitions.Add(new() { Height=new(24) });
-        RowDefinitions.Add(new() { Height=new(38) });
+        RowDefinitions.Add(new() { Height=new(playButton ? 38 : 0) });
         var header=new Grid { ColumnSpacing=5, Margin=new Thickness(7,0,7,0) };
         header.ColumnDefinitions.Add(new() { Width=GridLength.Auto });
         header.ColumnDefinitions.Add(new());
@@ -98,7 +115,11 @@ internal sealed class ChartPanel : Grid, IDisposable
         indicators.Children.Add(readout); indicators.Children.Add(number);
         indicators.Children.Add(new FontIcon { Glyph="\uE713",FontSize=12 });
         settings.Content=indicators;
-        settings.Flyout=flyout;
+        indicators.Children.Insert(0,stage.Status);
+        settings.Click+=(_,_)=>{
+            if (CanDock && SidebarVisible) CloseSettings();
+            else ShowSettings();
+        };
         flyout.Opening += (_,_)=>{
             if (!disposed && Timeline!=null) {
                 CreateOptions();
@@ -106,7 +127,7 @@ internal sealed class ChartPanel : Grid, IDisposable
                     VerticalScrollBarVisibility=ScrollBarVisibility.Auto,RequestedTheme=ElementTheme.Dark };
             }
         };
-        flyout.Closed += (_,_)=>{ flyout.Content=null; Options=null; };
+        flyout.Closed += (_,_)=>{ flyout.Content=null; if (!SidebarVisible) Options=null; };
         side.Click += (_,_)=>{
             if (Timeline is null) return;
             Tuning.Side=Tuning.Side switch { "1P"=>Timeline.Layout=="dp" ? "DP" : "2P","DP"=>"2P",_=>"1P" };
@@ -114,12 +135,22 @@ internal sealed class ChartPanel : Grid, IDisposable
         };
         header.Children.Add(side); SetColumn(bpm,1); header.Children.Add(bpm);
         SetColumn(settings,2); header.Children.Add(settings); Children.Add(header);
+        plots.Children.Add(image);
         field.Children.Add(plots);
-        SetRow(field,1); Children.Add(field);
-        SetRow(labels,2); Children.Add(labels);
+        labels.RenderTransform=labelOffset;
+        highway.RowDefinitions.Add(new());
+        highway.RowDefinitions.Add(new() { Height=new(24) });
+        highway.RenderTransform=camera;
+        highway.Children.Add(field);
+        SetRow(labels,1); highway.Children.Add(labels);
+        portrait.Children.Add(stage.Picture); portrait.Children.Add(stage.Overlay); portrait.Children.Add(stage.Controller); portrait.Children.Add(highway);
+        portrait.Children.Add(stage.Front); portrait.Children.Add(stage.Hints); portrait.Children.Add(stage.Transition);
+        SetRow(portrait,1); SetRowSpan(portrait,2); Children.Add(portrait);
+        highway.SizeChanged+=(_,_)=>UpdateWidth();
         SetRowSpan(message,3); Children.Add(message);
         SizeChanged += (_,_)=>{
-            bool compact=ActualWidth<280;
+            SidebarLayout();
+            bool compact=ActualWidth-(SidebarVisible ? sidebar.Width : 0)<226;
             readout.Visibility=compact ? Visibility.Collapsed : Visibility.Visible;
             timecode.Visibility=ActualWidth<(playButton ? 365 : 200) ? Visibility.Collapsed : Visibility.Visible;
             Draw(true);
@@ -138,7 +169,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         SetColumn(seek,1); transport.Children.Add(seek);
         SetColumn(timecode,2); transport.Children.Add(timecode);
         SetColumn(mute,3); transport.Children.Add(mute);
-        SetRow(transport,3); Children.Add(transport);
+        if (playButton) { SetRow(transport,3); Children.Add(transport); }
         play.Click += (_,_) => {
             if (player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) player.Pause();
             else if (player.Source is not null) player.Play();
@@ -152,9 +183,9 @@ internal sealed class ChartPanel : Grid, IDisposable
             plots.Clip = new RectangleGeometry { Rect=new(0,0,field.ActualWidth,field.ActualHeight) };
             Draw(true);
         };
-        timer.Tick += (_,_) => Draw(false);
-        Loaded += (_,_) => { if (!disposed && Timeline is not null) { Draw(true); timer.Start(); } };
-        Unloaded += (_,_) => timer.Stop();
+        idle.Tick += (_,_) => Draw(false);
+        Loaded += (_,_) => Draw(true);
+        Unloaded += (_,_) => StopClock();
         SetData(null);
     }
 
@@ -171,38 +202,106 @@ internal sealed class ChartPanel : Grid, IDisposable
         button.Content=new SymbolIcon(icon);
         ToolTipService.SetToolTip(button,text); AutomationProperties.SetName(button,text);
     }
-    internal void ShowSettings() => flyout.ShowAt(settings);
-    internal void CloseSettings() => flyout.Hide();
+    private bool CanDock => Timeline?.Sdvx==true && ActualWidth>=466;
+    internal void ShowSettings() {
+        if (CanDock) { folded=false; SidebarLayout(); }
+        else flyout.ShowAt(settings);
+    }
+    internal void CloseSettings() {
+        flyout.Hide();
+        if (SidebarVisible) { folded=true; SidebarLayout(); }
+    }
+    private void SidebarLayout() {
+        bool visible=CanDock && !folded;
+        if (visible && !SidebarVisible) {
+            flyout.Hide();
+            sidebar.Visibility=Visibility.Visible;
+            sidebar.Content=CreateOptions();
+        } else if (!visible && SidebarVisible) {
+            sidebar.Content=null;
+            Options=null;
+            sidebar.Visibility=Visibility.Collapsed;
+        }
+        SizePortrait();
+    }
+    private void SizePortrait() {
+        if (Timeline?.Sdvx!=true) {
+            portrait.Width=portrait.Height=double.NaN;
+            portrait.Clip=null;
+            highway.Margin=new(0);
+            highway.RowDefinitions[1].Height=new(24); labels.Visibility=Visibility.Visible;
+            return;
+        }
+        double w=Math.Max(1,ActualWidth-(SidebarVisible ? sidebar.Width : 0));
+        double h=Math.Max(1,Math.Min(ActualHeight-34,w*16/9));
+        w=h*9/16;
+        if (portrait.Width!=w || portrait.Height!=h) {
+            portrait.Width=w; portrait.Height=h;
+            portrait.Clip=new RectangleGeometry { Rect=new(0,0,w,h) };
+        }
+        stage.Arrange(w,h,Tuning);
+        double anchor=stage.HasDeck ? Tuning.TrackPosition/100 : .75;
+        double horizon=Math.Max(0,h*(anchor-Tuning.TrackLength/100));
+        double reserve=stage.HasDeck ? h*(1-anchor) : 0;
+        if (highway.Margin.Bottom!=reserve || highway.Margin.Top!=horizon)
+            highway.Margin=new Thickness(0,horizon,0,reserve);
+        double keyHeight=stage.HasDeck ? 0 : 24;
+        if (highway.RowDefinitions[1].Height.Value!=keyHeight) highway.RowDefinitions[1].Height=new(keyHeight);
+        labels.Visibility=stage.HasDeck ? Visibility.Collapsed : Visibility.Visible;
+        UpdateWidth();
+    }
+    private void StageChanged() {
+        Options?.SetRates(stage.Rates);
+        Options?.SetProfile(stage.ProfileAtlas);
+        if (Timeline?.Sdvx==true) stage.ConfigureRun(Timeline,Tuning,skinWorker);
+        SizePortrait(); Draw(true);
+    }
+    private void ConfigureStage(ChartTimeline data) {
+        stage.Configure(data.Stage,Tuning,skinWorker);
+        stage.ConfigureRun(data,Tuning,skinWorker);
+        SizePortrait();
+    }
     private ChartOptions CreateOptions() {
         if (Timeline is not { } data) throw new InvalidOperationException();
-        Options=new(data,Tuning,tempo>0 ? tempo : data.Clock[0][2],ChangeSettings);
+        Options=new(data,Tuning,tempo>0 ? tempo : data.Clock[0][2],ChangeSettings,audioFX,closePreview);
+        Options.SetRates(stage.Rates);
+        Options.SetProfile(stage.ProfileAtlas);
         return Options;
     }
     private void ChangeSettings(bool lanes) {
         if (disposed || Timeline is not { } data) return;
         if (Options is not null) Tuning=Options.Value;
         preferences[data.Layout]=Tuning;
+        SyncLoopMode();
+        if (data.Sdvx) ConfigureStage(data);
         if (lanes) BuildLanes(data);
         Draw(true);
     }
-    internal void SetData(ChartTimeline? data, string? error = null) {
+    internal void SetData(ChartTimeline? data, string? error = null,Backend? skinCore=null) {
         if (disposed) return;
+        skinWorker=skinCore;
         flyout.Hide(); Options=null;
-        timer.Stop(); Timeline=data; Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
-        plots.Children.Clear(); boxes.Clear(); lines.Clear(); strips.Clear();
+        stage.Clear(); sidebar.Content=null; sidebar.Visibility=Visibility.Collapsed;
+        StopClock(); Timeline=data; Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
+        image.Source=null; surface.Dispose();
         labels.Children.Clear(); labels.ColumnDefinitions.Clear();
         notes=lasers=null;
         message.Text=error is null ? Tr("正在读取谱面…") : Tr(error);
         settings.Visibility=field.Visibility=data is null ? Visibility.Collapsed : Visibility.Visible;
         message.Visibility=data is null ? Visibility.Visible : Visibility.Collapsed;
         side.Visibility=data is null || data.Sdvx ? Visibility.Collapsed : Visibility.Visible;
-        if (data is null) return;
+        SizePortrait();
+        if (data is null) { SyncLoopMode(); return; }
         Tuning=preferences.GetValueOrDefault(data.Layout) ?? new(data.Layout);
         Tuning.Anchor=null;
+        if (data.Sdvx) Tuning.MatchStage(data.Stage);
+        SyncLoopMode();
         RefreshLanguage();
         notes=new(data.Notes); lasers=new(data.Lasers);
         BuildLanes(data);
-        if (IsLoaded) { Draw(true); timer.Start(); }
+        SidebarLayout();
+        if (data.Sdvx) ConfigureStage(data);
+        if (IsLoaded) Draw(true);
     }
     private void BuildLanes(ChartTimeline data) {
         labels.Children.Clear(); labels.ColumnDefinitions.Clear();
@@ -223,45 +322,62 @@ internal sealed class ChartPanel : Grid, IDisposable
             SetColumn(label,index); labels.Children.Add(label);
         }
         for (int i=1;i<edges.Length;i++) edges[i]/=total;
-        field.MaxWidth=labels.MaxWidth=data.Sdvx ? 470 : columns.Length*50;
+        UpdateWidth();
+    }
+    private void UpdateWidth() {
+        double lane=(stage.Skin?["lane"]?.Width ?? 540)/1080d;
+        double limit=Timeline?.Sdvx==true ? Math.Max(52,portrait.Width*Math.Min(.8,lane)) : columns.Length*50;
+        if (field.MaxWidth!=limit) field.MaxWidth=labels.MaxWidth=limit;
     }
 
-    private void Box(double x, double y, double w, double h, Brush color, double opacity=1,int z=0) {
-        if (usedBoxes == boxes.Count) {
-            var shape = new Rectangle();
-            boxes.Add(shape); plots.Children.Add(shape);
-        }
-        var rect = boxes[usedBoxes++];
-        Canvas.SetLeft(rect,x); Canvas.SetTop(rect,y);
-        rect.Width=Math.Max(1,w); rect.Height=h; rect.Fill=color; rect.Opacity=opacity;
-        Canvas.SetZIndex(rect,z); rect.Visibility=Visibility.Visible;
+    // Native looping rewinds the audio before MediaEnded can display an
+    // outro. Keep it for normal playback and take over only for SDVX clips.
+    internal bool ManualLoop { get; private set; }
+    internal event Action? LoopModeChanged;
+    private void SyncLoopMode() {
+        bool manual=Timeline?.Sdvx==true && (Tuning.Display.Ready || Tuning.Display.Ending);
+        if (manual==ManualLoop) return;
+        ManualLoop=manual;
+        LoopModeChanged?.Invoke();
     }
-    private void Strip(double a,double b,double c,double d,double top,double bottom,Brush fill,double opacity=1) {
-        if (usedStrips==strips.Count) {
-            var shape=new Polygon { Points=new PointCollection { new(),new(),new(),new() } };
-            strips.Add(shape); plots.Children.Add(shape);
-        }
-        var poly=strips[usedStrips++];
-        poly.Points[0]=new(a,top); poly.Points[1]=new(b,top);
-        poly.Points[2]=new(d,bottom); poly.Points[3]=new(c,bottom);
-        poly.Fill=fill; poly.Opacity=opacity; poly.Visibility=Visibility.Visible;
+    internal bool Transitioning => stage.Transitioning;
+    internal void CancelTransition() => stage.CancelTransition();
+    internal Task<bool> ShowEnding() {
+        if (disposed || Timeline is not { Sdvx:true } chart || !Tuning.Display.Ending) return Task.FromResult(true);
+        return stage.ShowTransition(chart,Tuning,player.PlaybackSession.NaturalDuration.TotalSeconds);
     }
-    private void Laser(double x1,double y1,double x2,double y2,double width,Brush color,double opacity=1) {
-        if (usedLines==lines.Count) {
-            var path=new Line { StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round };
-            Canvas.SetZIndex(path,2); lines.Add(path); plots.Children.Add(path);
+    internal async Task PlayFromStart(bool restart=false) {
+        var source=player.Source;
+        if (source is null || disposed || Transitioning) return;
+        var session=player.PlaybackSession;
+        if (!restart && session.PlaybackState==MediaPlaybackState.Playing) return;
+        var start=Timeline;
+        bool rewind=restart || (ManualLoop && session.NaturalDuration>TimeSpan.Zero && session.Position>=session.NaturalDuration);
+        if (rewind) session.Position=TimeSpan.Zero;
+        if (start?.Sdvx==true && Tuning.Display.Ready && (rewind || session.Position.TotalSeconds<.05)) {
+            if (!await stage.ShowTransition()) return;
         }
-        var line=lines[usedLines++];
-        line.Stroke=color; line.StrokeThickness=width; line.Opacity=opacity;
-        line.X1=x1; line.Y1=y1; line.X2=x2; line.Y2=y2; line.Visibility=Visibility.Visible;
+        if (!disposed && Timeline==start && player.Source==source) player.Play();
     }
+
+    private void OnRendering(object? sender, object args) => Draw(false);
+
+    private void StopClock() {
+        if (rendering) CompositionTarget.Rendering-=OnRendering;
+        rendering=false;
+        idle.Stop();
+    }
+
     private void Draw(bool force) {
         if (disposed || Timeline is not { } data || notes is null || lasers is null || !IsLoaded) return;
         var session = player.PlaybackSession;
-        double time = session.Position.TotalSeconds;
+        double time = stage.Ending ? session.NaturalDuration.TotalSeconds : session.Position.TotalSeconds;
         bool active = session.PlaybackState == MediaPlaybackState.Playing;
-        int interval = active ? 16 : 80;
-        if (timer.Interval.TotalMilliseconds != interval) timer.Interval=TimeSpan.FromMilliseconds(interval);
+        if (rendering!=active) {
+            StopClock();
+            if (active) { CompositionTarget.Rendering+=OnRendering; rendering=true; }
+        }
+        if (!active && !idle.IsEnabled) idle.Start();
         if (playing!=active || muted!=player.IsMuted) {
             playing=active; muted=player.IsMuted; RefreshLanguage();
         }
@@ -274,7 +390,7 @@ internal sealed class ChartPanel : Grid, IDisposable
                 seek.IsEnabled=play.IsEnabled=duration>0;
                 seek.Maximum=duration>0 ? duration : 1;
             }
-            seek.Value=time;
+            if (force || changed || Math.Abs(seek.Value-time)>.025) seek.Value=time;
             if (force || changed || previousSecond!=(int)time) {
                 previousSecond=(int)time;
                 timecode.Text=$"{session.Position:m\\:ss} / {session.NaturalDuration:m\\:ss}";
@@ -291,105 +407,51 @@ internal sealed class ChartPanel : Grid, IDisposable
             bpm.Text=$"{tempo:0.##} BPM";
             string mode=Tuning.Mode switch { SpeedMode.NHS=>"NHS", SpeedMode.FHS=>"FHS",SpeedMode.Classic=>"CLASSIC",_=>"HS" };
             readout.Text=Tuning.Mode==SpeedMode.NHS ? $"NHS {Tuning.Level}" : $"{mode} {Tuning.Speed(data):0.00}";
-            number.Foreground=sdvx ? laserColors[0] : Brush(100,237,136);
+            number.Foreground=sdvx ? cyan : green;
             double value=Tuning.Readout(data,sdvx ? scroll : current);
             number.Text=scroll==0 ? "STOP" : sdvx ? $"LS {value:0.00}" : $"{value:0}";
             Options?.SetTempo(current);
         }
-        double cursor=height*(1-Tuning.Covers[2]/1000d);
-        double top=Tuning.Covers[0]*height/1000, bottom=cursor-Tuning.Covers[1]*height/1000;
-        double span=(sdvx ? 8 : 174000d/36000)/Tuning.Speed(data);
-        double beat=data.Beat(time),start=Math.Max(0,time-.065),end=data.Seconds(beat+span);
-        double Y(double at)=>cursor-height*(data.Beat(at)-beat)/span;
-        double X(double x,double y)=>sdvx ? width/2+(x-width/2)*(1-.53*(cursor-y)/height) : x;
-        double Edge(int i)=>4+(width-8)*edges[i];
-        void Band(double a,double b,double y1,double y2,Brush color,double opacity=1,int z=0) {
-            if (y2<=y1) return;
-            if (!sdvx) Box(a,y1,b-a,y2-y1,color,opacity,z);
-            else Strip(X(a,y1),X(b,y1),X(a,y2),X(b,y2),y1,y2,color,opacity);
+        double scale=XamlRoot?.RasterizationScale ?? 1;
+        surface.Resize(width,height,scale);
+        if (image.Source!=surface.Bitmap) {
+            image.Source=surface.Bitmap;
+            image.Width=width; image.Height=height;
         }
-        usedBoxes=usedLines=usedStrips=0;
-        if (force || labels.RenderTransform is null) labels.RenderTransform=new TranslateTransform { Y=cursor-height };
+        var visual=data.Effects(time,Tuning.ChartVisuals);
+        if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
+        var view=data.View(time,Tuning.TrackMotion);
+        if (sdvx) {
+            stage.Update(time,duration,Tuning);
+            stage.DrawHud(data,time,duration,Tuning,current,scroll,visual);
+            // Zoom about the judgement line, then rotate the complete field.
+            // Fitting the axis-aligned bounding box made spins shrink the lane.
+            double shift=visual.Lane*height;
+            double offset=(height-(stage.HasDeck ? 0 : 24))*(1-view.Scale)*.5;
+            double radians=view.Angle*Math.PI/180;
+            double x=-offset*Math.Sin(radians),y=shift+offset*Math.Cos(radians);
+            stage.Transform(view.Angle,1,shift);
+            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Scale,height*view.Scale,view.Far*.64,visual);
+            if (camera.TranslateX!=x) camera.TranslateX=x;
+            if (camera.TranslateY!=y) camera.TranslateY=y;
+            if (camera.Rotation!=view.Angle) camera.Rotation=view.Angle;
+            if (camera.ScaleX!=view.Scale) camera.ScaleX=camera.ScaleY=view.Scale;
+        } else if (force) { camera.Rotation=camera.TranslateX=camera.TranslateY=0; camera.ScaleX=camera.ScaleY=1; }
+        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far*.64 : 1,visual,stage.HasArt && StageReady,stage.Skin);
+        int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
-            Band(Edge(i),Edge(i+1),0,cursor,laneColors[sdvx && i is 1 or 2 ? 1 : tones[i]]);
-            if (i>0) Band(Edge(i)-.5,Edge(i)+.5,0,cursor,white,.17);
+            if ((changedKeys&(1<<i))==0) continue;
+            ((TextBlock)labels.Children[i]).Foreground=(pressed&(1<<i))!=0 ? colors[tones[i]] : white;
         }
-        for (int side=0;side<2;side++) {
-            double x=side==0 ? 0 : width-4;
-            Band(x,x+4,0,cursor,sdvx ? laserColors[side] : silver,.86);
-            Band(x+1,x+2,0,cursor,white,.7);
-        }
-        for (int bar=ChartTrack.LowerBound(data.Bars,time);bar<data.Bars.Length && data.Bars[bar]<=end;bar++) {
-            double y=Y(data.Bars[bar]);
-            Band(4,width-4,y,y+1,white,.45);
-        }
-        int pressed=0;
-        double size=Math.Clamp(height*.016,3.5,9);
-        void Cap(double a,double b,double y,double h,Brush color) {
-            double left=X(a,y), w=X(b,y)-left;
-            Box(left,y-h/2,w,h,color,1,1);
-            Box(left,y-h/2,w,1,white,.88,1);
-            Box(left,y+h*.25,w,h*.25,dark,.4,1);
-        }
-        var visible=notes.Visible(start,end);
-        for (int pass=sdvx ? 1 : 0;pass>=0;pass--) {
-            foreach (var note in visible) {
-                int lane=(int)note[2]; bool fx=sdvx && lane>=4;
-                if (note[1]<start || fx!=(pass==1)) continue;
-                int col=fx ? (lane-4)*2 : slots[lane];
-                if (col<0) continue;
-                if (note[0]<=time) pressed|=(fx ? 3 : 1)<<col;
-                double head=Math.Min(cursor,Y(note[0])),tail=Y(note[1]);
-                if (head<top-size || tail>bottom+size) continue;
-                double a=Edge(col)+.7,b=Edge(col+(fx ? 2 : 1))-.7,h=fx ? size*1.3 : size;
-                var color=colors[fx ? 3 : tones[col]];
-                if (note[1]>note[0]) {
-                    double u=Math.Max(-size,tail);
-                    Band(a,b,u,head,color,note[0]<=time ? .78 : .47);
-                    Band(a,a+1.5,u,head,color); Band(b-1.5,b,u,head,color);
-                    if (tail>-size) Cap(a,b,tail,h,color);
-                }
-                Cap(a,b,head,h,color);
-            }
-        }
-        foreach (var segment in lasers.Visible(start,end)) {
-            if (segment[1]<time) continue;
-            double a=Y(segment[0]),b=Y(segment[1]);
-            if (a<top-6 || b>bottom+6) continue;
-            double Point(double y,double raw) {
-                double p=a==b ? raw : segment[3]+(segment[4]-segment[3])*(y-a)/(b-a);
-                return X(8+(width-16)*p,y);
-            }
-            double u=Math.Min(cursor,a),v=Math.Max(-10,b),x1=Point(u,segment[3]),x2=Point(v,segment[4]);
-            var color=laserColors[(int)segment[2]];
-            double w=Math.Min(13,width*.034);
-            Laser(x1,u,x2,v,w*1.9,color,.32); Laser(x1,u,x2,v,w,color,.94); Laser(x1,u,x2,v,w*.24,white,.84);
-        }
-        var marker=sdvx ? laserColors[0] : colors[2];
-        if (columns.Length==16) Box(width/2-1,0,2,cursor,silver,1,3);
-        if (top>0) {
-            Box(0,0,width,top,dark,1,3);
-            Box(X(4,top),top-2,X(width-4,top)-X(4,top),2,marker,1,3);
-        }
-        if (bottom<cursor) {
-            Box(0,bottom,width,cursor-bottom,dark,1,3);
-            Box(X(4,bottom),bottom,X(width-4,bottom)-X(4,bottom),2,marker,1,3);
-        }
-        if (cursor<height) Box(0,cursor,width,height-cursor,dark,1,3);
-        for (int i=0;i<columns.Length;i++) {
-            bool down=(pressed&(1<<i))!=0;
-            if (down) Box(Edge(i),cursor-12,Edge(i+1)-Edge(i),12,colors[tones[i]],.38,4);
-            var text=(TextBlock)labels.Children[i];
-            text.Foreground=down ? colors[tones[i]] : white;
-        }
-        Box(0,cursor-4,width,4,marker,.37,4);
-        Box(0,cursor-2,width,2,marker,1,4);
-        Box(0,cursor-1,width,1,white,.8,4);
-        for (int i=usedBoxes;i<boxes.Count;i++) boxes[i].Visibility=Visibility.Collapsed;
-        for (int i=usedStrips;i<strips.Count;i++) strips[i].Visibility=Visibility.Collapsed;
-        for (int i=usedLines;i<lines.Count;i++) lines[i].Visibility=Visibility.Collapsed;
+        pressedKeys=pressed;
     }
-    public void Dispose() { timer.Stop(); disposed=true; flyout.Hide(); Options=null; }
+
+    public void Dispose() {
+        if (disposed) return;
+        disposed=true; StopClock(); flyout.Hide(); Options=null;
+        stage.Dispose(); sidebar.Content=null;
+        image.Source=null; surface.Dispose();
+    }
 }
 
 internal sealed class BmsChartPreview : Grid, IDisposable

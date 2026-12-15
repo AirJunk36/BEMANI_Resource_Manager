@@ -14,8 +14,8 @@ internal sealed class RawFrameReader : IDisposable
 
     public WriteableBitmap Read(PreviewReply frame)
     {
-        if (frame.Pixel_format != "BGRA8_PREMULTIPLIED" || frame.Path is null || frame.Width is not > 0 or > 1920
-                || frame.Height is not > 0 or > 1920 || frame.Width * frame.Height > 1920 * 1080
+        if (frame.Pixel_format != "BGRA8_PREMULTIPLIED" || frame.Path is null || frame.Width is not > 0 or > 8192
+                || frame.Height is not > 0 or > 8192 || frame.Width * frame.Height > 4096 * 4096
                 || frame.Stride != frame.Width * 4 || frame.Offset is not >= 0)
             throw new IOException("预览帧格式无效");
         int width = frame.Width.Value, height = frame.Height.Value, stride = frame.Stride!.Value;

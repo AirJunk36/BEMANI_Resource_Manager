@@ -12,6 +12,7 @@ class Song:
     artist: str
     slug: str
     search: str
+    background: str = ''
 
     @property
     def labels(self):
@@ -34,7 +35,8 @@ def read_database(path, size, stamp):
                   ('title_name','artist_name','ascii','title_yomigana','artist_yomigana')]
         terms = dict.fromkeys(term for value in fields if value
                               for term in (value,normalize('NFKC',value)))
-        entries[int(ident)] = Song(*fields[:3], ' '.join(terms))
+        background = item.findtext('info/bg_name') or item.findtext('info/bg_no', '')
+        entries[int(ident)] = Song(*fields[:3], ' '.join(terms), background.strip())
     return entries
 
 

@@ -330,6 +330,8 @@ final class SongStudio: NSObject, ObservableObject {
             guard selection == chartSelection, let worker = core else { return }
             let result = try await worker.decoded(ChartTimeline.self,"chart_preview",arguments())
             guard !Task.isCancelled, selection == chartSelection, core === worker else { return }
+            result.home = model.home
+            result.skinCore = worker.backend
             chartData = result
         } catch {
             if !Task.isCancelled && selection == chartSelection { chartError = error.localizedDescription }

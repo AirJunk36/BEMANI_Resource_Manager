@@ -71,6 +71,13 @@ class ChartPreviewTests(unittest.TestCase):
         self.assertEqual(result['bars'], [0,2,3.25,7.25])
         self.assertEqual(result['tempos'], [(0,120), (2.25,60)])
         self.assertEqual(len(result['lasers']), 15)
+        # Curved segments and a same-tick slam share their chain's warning.
+        self.assertEqual(result['laser_starts'], [[0, 2], [.5]])
+        self.assertEqual(result['chain'], sorted(result['chain']))
+        # A left slam and right laser begin together. Neither increment is lost.
+        self.assertEqual(result['chain'][:6], [0, .125, .25, .375, .5, .5])
+        self.assertIn(.625, result['chain'])
+        self.assertIn(3.25, result['chain'])
         self.assertIn((.5,.5,0,.9,.2), result['lasers'])
         self.assertIn((.5,1,1,0,1), result['lasers'])
         self.assertLess(result['lasers'][5][-1], .5)

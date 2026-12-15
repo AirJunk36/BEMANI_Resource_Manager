@@ -1,4 +1,4 @@
-BEMANI Resource Manager 1.0.0 Beta2
+BEMANI Resource Manager 1.0.0 Beta3
 
 The application includes its parsing runtime.
 Source build instructions: docs/BUILDING.md

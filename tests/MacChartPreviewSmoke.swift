@@ -25,6 +25,49 @@ struct MacChartPreviewSmoke {
         return nil
     }
 
+    static func find<T: NSView>(_ view: NSView, _ type: T.Type, id: String) -> T? {
+        if let match = view as? T, match.identifier?.rawValue == id { return match }
+        for child in view.subviews {
+            if let match = find(child,type,id:id) { return match }
+        }
+        return nil
+    }
+
+    static func checkInput(_ host: NSView, _ live: ChartLive, _ chart: ChartTimeline) async throws {
+        guard let window = host.window, let field = find(host,ChartNumberInput.self,id:"chart.green"),
+              let slider = find(host,NSSlider.self,id:"chart.HI-SPEED") else { fatalError("Missing speed controls") }
+        let original = live.tuning
+        window.makeFirstResponder(field)
+        guard let editor = field.currentEditor() as? NSTextView else { fatalError("Not editing") }
+        editor.selectAll(nil)
+        editor.insertText("2",replacementRange:editor.selectedRange())
+        live.bpm = 172
+        try await Task.sleep(for:.milliseconds(60))
+        precondition(editor.string == "2" && live.tuning == original)
+        editor.insertText("7",replacementRange:editor.selectedRange())
+        live.bpm = 156
+        try await Task.sleep(for:.milliseconds(60))
+        precondition(editor.string == "27" && live.tuning == original)
+        editor.insertText("9",replacementRange:editor.selectedRange())
+        editor.insertNewline(nil)
+        try await wait("commit green on return") { live.tuning.green == 279 && live.tuning.anchor == 156 }
+        window.makeFirstResponder(field)
+        guard let next = field.currentEditor() as? NSTextView else { fatalError("Not editing") }
+        next.selectAll(nil)
+        next.insertText("315",replacementRange:next.selectedRange())
+        window.makeFirstResponder(nil)
+        try await wait("commit green on blur") { live.tuning.green == 315 }
+        for i in 0...20 {
+            let speed = Double(i)/10 + 1
+            slider.doubleValue = speed
+            _ = slider.sendAction(slider.action,to:slider.target)
+            precondition(abs(live.tuning.speed(chart)-speed) < 0.001)
+        }
+        try await Task.sleep(for:.milliseconds(60))
+        precondition(field.stringValue == String(Int(live.tuning.readout(chart,bpm:live.bpm))))
+        print("PASS green draft, BPM changes, Return, blur and continuous tuning")
+    }
+
     static func checkScroll() throws {
         let fields: [String:Any] = ["layout":"dp", "bars":[], "notes":[[0,4,1]], "lasers":[],
             "clock":[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],
@@ -53,6 +96,45 @@ struct MacChartPreviewSmoke {
 
     static func main() async throws {
         try checkScroll()
+        for mode in ["excessive", "maxxive"] {
+            var gauge = SDVXGauge(mode:mode,ars:true,automatic:false,percent:1)
+            gauge.update()
+            precondition(gauge.mode == mode)
+            gauge.percent = 0
+            gauge.update()
+            precondition(gauge.mode == "effective")
+            gauge.ars = false
+            gauge.mode = mode
+            gauge.update()
+            precondition(gauge.mode == mode)
+        }
+        var settings = ChartTuning.Display()
+        for (judgement, result) in [("near","ultimate"),("critical","perfect"),("scritical","perfect_s")] {
+            settings.judgement = judgement
+            precondition(settings.result == result)
+        }
+        settings.gauge = SDVXGauge(automatic:false,percent:69)
+        precondition(settings.result == "crash")
+        settings.gauge.percent = 70
+        precondition(settings.result == "complete")
+        settings.gauge.mode = "permissive"
+        settings.gauge.percent = 1
+        precondition(settings.result == "complete")
+        settings.gauge.percent = 0
+        precondition(settings.result == "crash")
+        let gauge = SDVXGauge()
+        precondition(gauge.value(count:0,total:0) == 0)
+        precondition(gauge.value(count:49,total:100) == 70)
+        precondition(gauge.value(count:75,total:100) == 100)
+        let notice = SDVXSkin.Notice(side:1,loop:20,out:70,fps:120,frames:(0..<80).map { String($0) })
+        precondition(notice.sprite(remaining:0.6,leadMS:0) == nil)
+        precondition(notice.sprite(remaining:70.0/120,leadMS:0) == "0")
+        precondition(notice.sprite(remaining:0.001,leadMS:0) == "69")
+        precondition(notice.sprite(remaining:0,leadMS:0) == "70")
+        precondition(notice.sprite(remaining:-0.1,leadMS:0) == nil)
+        precondition(notice.sprite(remaining:0.4,leadMS:250) == nil)
+        precondition(notice.sprite(remaining:0.2,leadMS:-1) == nil)
+        precondition(notice.sprite(remaining:0.25,leadMS:1000) == "40")
         NSApplication.shared.setActivationPolicy(.accessory)
         let old = AppLanguage.shared.code
         let model = ViewerModel()
@@ -102,7 +184,64 @@ struct MacChartPreviewSmoke {
             let position = isVox ? chart.lasers.events[chart.lasers.events.count/2][0] - 1 : 42.0
             await studio.player.seek(to:CMTime(seconds:position,preferredTimescale:44100),toleranceBefore:.zero,toleranceAfter:.zero)
             try await wait("seek while paused") { abs((surface(host)?.position ?? 0) - position) < 0.02 }
+            if isVox, let assets = chart.stage, !assets.default_deck.isEmpty {
+                guard let canvas = surface(host), let live = canvas.live, let stage = canvas.stage else {
+                    fatalError("Missing portrait stage")
+                }
+                let before = studio.player.currentItem
+                let saved = live.tuning
+                defer { live.tuning = saved }
+                var value = saved
+                value.stage = StageSelection()
+                live.tuning = value
+                try await wait("SDVX version default") { stage.hasDeck && stage.deck != nil && (assets.background.isEmpty || stage.picture != nil) }
+                precondition(canvas.bounds.width >= 160 && canvas.bounds.height > canvas.bounds.width && canvas.portraitRect.height == canvas.bounds.height)
+                if !assets.background.isEmpty { precondition(stage.hasArt) }
+                try await capture("stage")
+                if let newest = assets.themes.first {
+                    precondition(stage.displayedVersion == newest.id)
+                    let original = stage.skin
+                    for theme in assets.themes.dropFirst() + [newest] {
+                        let began = CACurrentMediaTime()
+                        value.stage.version = theme.id == newest.id ? 0 : theme.id
+                        live.tuning = value
+                        try await wait("game interface \(theme.id)") { stage.displayedVersion == theme.id }
+                        print("SDVX \(theme.id) skin ready in \(Int((CACurrentMediaTime()-began)*1000))ms")
+                        precondition(studio.player.currentItem === before && abs(canvas.position-position)<0.02)
+                        if !assets.background.isEmpty { precondition(stage.picture != nil) }
+                        if theme.has_controller { precondition(stage.deck != nil) }
+                        try await capture("version-\(theme.id)")
+                    }
+                    if assets.themes.count <= 4 { precondition(stage.skin === original) }
+                }
+                value.stage.background = false
+                value.stage.nemsys = false
+                value.stage.live2D = false
+                value.chartVisuals = false
+                value.trackMotion = false
+                live.tuning = value
+                try await wait("scene off") { !stage.hasDeck && !stage.hasArt && stage.picture == nil }
+                precondition(studio.player.currentItem === before && studio.player.rate == 0)
+                window.setContentSize(NSSize(width:410,height:595))
+                try await capture("narrow")
+                precondition(surface(host) === canvas)
+                precondition(canvas.bounds.width >= 160 && canvas.bounds.height > canvas.bounds.width && canvas.portraitRect.height == canvas.bounds.height)
+                window.setContentSize(NSSize(width:690,height:750))
+                value.stage.nemsys = true
+                value.stage.deck = assets.decks.last!
+                live.tuning = value
+                try await wait("manual controller only") { stage.hasDeck && stage.deck != nil && !stage.hasArt }
+                precondition(abs(canvas.position-position)<0.02 && studio.player.currentItem === before)
+                try await capture("deck")
+                live.tuning = saved
+                if saved.stage.nemsys { try await wait("stage restored") { stage.hasDeck && stage.deck != nil && (assets.background.isEmpty || stage.picture != nil) } }
+            }
             try await capture(chart.layout)
+            if isVox {
+                let frozen = chart.view(at:position,motion:false)
+                precondition(frozen.angle == 0 && frozen.far == 0.32 && frozen.scale == 1)
+                precondition(chart.effects(at:position,enabled:false).split == 0)
+            }
             let trackItem = studio.player.currentItem
             guard let media = mediaView(host), media.speeds.map(\.rate) == AudioRatePicker.rates else {
                 fatalError("Native speed list is out of sync")
@@ -133,6 +272,7 @@ struct MacChartPreviewSmoke {
             precondition(abs((surface(host)?.position ?? 0) - studio.player.currentTime().seconds) < 0.08)
             let item = studio.player.currentItem
             if !isVox && !studio.bgaPath.isEmpty {
+                studio.useLayer = !studio.layerPath.isEmpty
                 studio.useBGA = true
                 try await wait("side by side chart") { studio.previewImage.frame != nil }
                 try await capture("side")
@@ -144,6 +284,20 @@ struct MacChartPreviewSmoke {
                     studio.player.currentTime().seconds > start+0.55 && studio.previewImage.frame !== picture &&
                         abs((surface(host)?.position ?? 0)-studio.player.currentTime().seconds) < 0.10
                 }
+                #if LAYOUT_TEST
+                guard let display = surface(host) else { fatalError("Missing chart") }
+                let wallStart = CACurrentMediaTime(), frames = display.presentedFrames
+                var pictures = 0, previous = studio.previewImage.frame
+                let changes = studio.previewImage.$frame.sink { image in
+                    if image !== previous { pictures += 1; previous = image }
+                }
+                try await Task.sleep(for:.seconds(3))
+                changes.cancel()
+                let seconds = CACurrentMediaTime()-wallStart
+                let drawn = display.presentedFrames-frames
+                print("Combined playback BGA + Layer=\(studio.useLayer) chart=\(Double(drawn)/seconds) fps visual=\(Double(pictures)/seconds) fps")
+                precondition(drawn > 0 && pictures > 0 && abs(display.position-studio.player.currentTime().seconds) < 0.1)
+                #endif
                 studio.player.pause()
                 precondition(studio.player.defaultRate == 1.25)
             }
@@ -157,6 +311,7 @@ struct MacChartPreviewSmoke {
                 precondition(settings.speed(chart) == 8)
             }
             settings[.top] = 125; settings[.lift] = 50; settings[.bottom] = 70
+            if isVox { precondition(settings.visible == 1 && settings.lift == 0) }
             if !isVox {
                 settings.side = .right; settings.right.reverse()
                 studio.chartPreferences[chart] = settings
@@ -167,9 +322,11 @@ struct MacChartPreviewSmoke {
                 settings.side = .both
             }
             host.rootView = AnyView(EmptyView()); studio.cancel()
-            host.rootView = AnyView(ChartOptions(data:chart,live:ChartLive(chart.reference),tuning:.constant(settings))
+            let live = ChartLive(chart.reference,tuning:settings)
+            host.rootView = AnyView(ChartOptions(data:chart,live:live)
                 .environment(\.colorScheme,.dark).background(Color(nsColor:.darkGray)))
             try await capture("options-\(chart.layout)")
+            if !isVox { try await checkInput(host,live,chart) }
             host.rootView = AnyView(EmptyView())
         }
 

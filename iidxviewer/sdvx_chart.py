@@ -117,8 +117,20 @@ class Chart:
         bpms = {}
         self.scroll_stops = set()
         self.scroll_options = sections['BPM OPTION']
-        self.scroll_controls = [r for name in ('SPCONTROLER', 'LOCKED_SPCONTROLER')
-                                for r in sections[name] if 'ManualSpeed' in r]
+        controls = sections['SPCONTROLER'] + sections['LOCKED_SPCONTROLER']
+        self.scroll_controls = [row for row in controls if 'ManualSpeed' in row]
+        # Keep visual controls lazy. Optional camera rows never block audio mixing.
+        self.tilt_modes = sections['TILT MODE INFO']
+        self.camera_rows = []
+        self.effect_rows = []
+        for row in controls:
+            fields = row.split(None, 2)
+            if len(fields) < 2:
+                continue
+            if fields[1] in ('Tilt', 'CAM_RotX', 'CAM_Radi', 'BIL_RotZ'):
+                self.camera_rows.append(row)
+            elif fields[1] in ('LaneY', 'HudY', 'BAR', 'BAROFF', 'Morphing2', 'Morphing3', 'SpecialN'):
+                self.effect_rows.append(row)
         for row in sections['BPM INFO']:
             point, bpm, *flags = row.split()
             value = float(bpm)

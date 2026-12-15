@@ -20,7 +20,7 @@ struct IIDXViewerApp: App {
         .defaultSize(width: 1460, height: 920)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button(tr("关于 BEMANI素材管理器")) { NSApplication.shared.orderFrontStandardAboutPanel(options:[.applicationVersion:Bundle.main.object(forInfoDictionaryKey:"BEMANIDisplayVersion") as? String ?? "1.0.0 Beta2"]) }
+                Button(tr("关于 BEMANI素材管理器")) { NSApplication.shared.orderFrontStandardAboutPanel(options:[.applicationVersion:Bundle.main.object(forInfoDictionaryKey:"BEMANIDisplayVersion") as? String ?? "1.0.0 Beta3"]) }
             }
             CommandMenu(tr("语言")) {
                 Picker(tr("语言"),selection:$language.code) {
@@ -153,7 +153,7 @@ struct ViewerWindow: View {
         GeometryReader { viewport in
         NavigationSplitView {
             ResourceCatalogSidebar(model:model,catalog:model.library)
-                .navigationSplitViewColumnWidth(min:260,ideal:330,max:480).disabled(model.working)
+                .navigationSplitViewColumnWidth(min:260,ideal:330,max:480).disabled(model.navigationLocked)
         } content: {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -162,13 +162,13 @@ struct ViewerWindow: View {
                     TextField(tr("搜索素材"), text: $model.assetSearch).textFieldStyle(.roundedBorder)
                 }.padding(12)
                 PackageList(model: model, language: appLanguage.code)
-            }.navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 420).disabled(model.working)
+            }.navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 420).disabled(model.navigationLocked)
         } detail: {
             GeometryReader { detail in
             VStack(spacing: 0) {
                 if model.isSongPreview {
                     SongStudioHost(model:model) { song in
-                        previewHeader(song)
+                        if !song.showChart || song.chartData?.sdvx != true { previewHeader(song) }
                         SongExportView(studio:song,previewOnly:true)
                     }.id(model.package?.path ?? "")
                 } else {
@@ -228,11 +228,11 @@ struct ViewerWindow: View {
         .task { model.mediaControls.attach(model); if startAutomatically { await model.startup() } }
         .task(id: model.selectedFile) {
             guard let path = model.selectedFile else { return }
-            do { try await Task.sleep(for: .milliseconds(90)); try Task.checkCancellation(); await model.open(path) } catch { }
+            do { try await Task.sleep(for: .milliseconds(24)); try Task.checkCancellation(); await model.open(path) } catch { }
         }
         .task(id: [model.package?.path, model.selectedItem]) {
             guard model.selectedItem != nil else { return }
-            do { try await Task.sleep(for: .milliseconds(35)); try Task.checkCancellation(); await model.selectItem() } catch { }
+            do { try await Task.sleep(for: .milliseconds(12)); try Task.checkCancellation(); await model.selectItem() } catch { }
         }
         .onChange(of: model.speed) { model.changeSpeed() }
         .onChange(of: model.playbackFPS) { model.changeSpeed() }

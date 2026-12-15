@@ -2,39 +2,59 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:IIDXResourceViewer" Title="BEMANI素材管理器">
- <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" AllowDrop="True" DragOver="Root_DragOver" Drop="Root_Drop">
+ <Grid x:Name="Root" Background="{ThemeResource StudioSurface}" AllowDrop="True" DragOver="Root_DragOver" Drop="Root_Drop">
   <Grid.Resources>
    <Style x:Key="MetroListRow" TargetType="ListViewItem">
-    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="CornerRadius" Value="5"/>
+    <Setter Property="Margin" Value="0,1"/>
     <Setter Property="Padding" Value="8,2"/>
     <Setter Property="MinHeight" Value="30"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
    </Style>
    <Style x:Key="HeaderButton" TargetType="Button">
     <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="9,6"/>
+    <Setter Property="MinHeight" Value="32"/>
     <Setter Property="BorderThickness" Value="0"/>
    </Style>
    <Style x:Key="HeaderDropDownButton" TargetType="DropDownButton">
     <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="9,6"/>
+    <Setter Property="MinHeight" Value="32"/>
     <Setter Property="BorderThickness" Value="0"/>
    </Style>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
-  <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="16,10">
-   <Grid ColumnSpacing="16" RowSpacing="6">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <TextBlock x:Name="AppHeading" Text="浏览素材" FontSize="28" FontWeight="Light" VerticalAlignment="Center"/>
-    <local:WrapPanel x:Name="HeaderCommands" Grid.Column="1" Spacing="8" AlignRight="True" VerticalAlignment="Center">
-    <Button Style="{StaticResource HeaderButton}" Click="Folder_Click" AutomationProperties.Name="打开目录">
-     <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="Folder"/><TextBlock Text="打开目录"/></StackPanel>
-    </Button>
-    <Button Style="{StaticResource HeaderButton}" Click="File_Click" AutomationProperties.Name="打开文件">
-     <StackPanel Orientation="Horizontal" Spacing="7"><SymbolIcon Symbol="OpenFile"/><TextBlock Text="打开文件"/></StackPanel>
-    </Button>
-      <Button x:Name="BmsImportButton" Style="{StaticResource HeaderButton}" Content="转换 BMS…" Click="BmsImport_Click"/>
-      <DropDownButton x:Name="ExportMenu" Style="{StaticResource HeaderDropDownButton}" Content="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}"><DropDownButton.Flyout><MenuFlyout>
+  <Border Background="{ThemeResource StudioChrome}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" Padding="16,0,10,0">
+   <Grid ColumnSpacing="6">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="CaptionSpace" Width="0"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="51"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid x:Name="TitleDrag" Background="Transparent">
+     <TextBlock x:Name="AppHeading" Text="BEMANI素材管理器" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    </Grid>
+    <local:WrapPanel x:Name="HeaderCommands" Grid.Column="1" Spacing="6" AlignRight="True" VerticalAlignment="Center">
+    <DropDownButton x:Name="OpenMenu" Style="{StaticResource HeaderDropDownButton}" AutomationProperties.Name="打开">
+     <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE8E5;" FontSize="15"/><TextBlock Text="打开" FontSize="13"/></StackPanel>
+     <DropDownButton.Flyout><MenuFlyout>
+      <MenuFlyoutItem Text="打开目录" Click="Folder_Click" Icon="Folder"/>
+      <MenuFlyoutItem Text="打开文件" Click="File_Click" Icon="OpenFile"/>
+      <MenuFlyoutSeparator/>
+      <MenuFlyoutItem x:Name="BmsImportButton" Text="转换 BMS…" Click="BmsImport_Click" Icon="MusicInfo"/>
+     </MenuFlyout></DropDownButton.Flyout>
+    </DropDownButton>
+    <DropDownButton x:Name="EditMenu" Style="{StaticResource HeaderDropDownButton}" Content="替换" IsEnabled="False"><DropDownButton.Flyout><MenuFlyout>
+     <MenuFlyoutItem x:Name="ReplaceAssetMenuItem" Text="替换素材…" Tag="asset" Click="Replace_Click"/>
+     <MenuFlyoutItem Text="替换资源文件…" Tag="file" Click="Replace_Click"/>
+     <MenuFlyoutSeparator/>
+     <MenuFlyoutItem x:Name="UndoReplacementMenuItem" Text="撤销替换" Click="UndoReplacement_Click"/>
+     <MenuFlyoutItem x:Name="SaveReplacementMenuItem" Text="另存为…" Click="SaveReplacement_Click"/>
+    </MenuFlyout></DropDownButton.Flyout></DropDownButton>
+      <DropDownButton x:Name="ExportMenu" Style="{StaticResource HeaderDropDownButton}" AutomationProperties.Name="导出" Background="{ThemeResource MetroAccentBrush}" Foreground="{ThemeResource MetroOnAccentBrush}">
+       <StackPanel Orientation="Horizontal" Spacing="7"><FontIcon Glyph="&#xE74E;" FontSize="14"/><TextBlock Text="导出" FontSize="13" FontWeight="SemiBold"/></StackPanel>
+       <DropDownButton.Flyout><MenuFlyout>
        <MenuFlyoutItem Text="当前帧 PNG" Tag="frame" Click="Export_Click"/>
        <MenuFlyoutItem Text="动画 WebP" Tag="webp" Click="Export_Click"/>
        <MenuFlyoutItem x:Name="MP4ExportMenuItem" Text="动画 / 视频 MP4…" Click="ExportMP4_Click" IsEnabled="False"/>
@@ -47,13 +67,6 @@
        <MenuFlyoutSeparator/>
        <MenuFlyoutItem x:Name="SongExportMenuItem" Text="音频/视频导出…" Click="SongExport_Click" IsEnabled="False"/>
       </MenuFlyout></DropDownButton.Flyout></DropDownButton>
-    <DropDownButton x:Name="EditMenu" Style="{StaticResource HeaderDropDownButton}" Content="替换" IsEnabled="False"><DropDownButton.Flyout><MenuFlyout>
-     <MenuFlyoutItem x:Name="ReplaceAssetMenuItem" Text="替换素材…" Tag="asset" Click="Replace_Click"/>
-     <MenuFlyoutItem Text="替换资源文件…" Tag="file" Click="Replace_Click"/>
-     <MenuFlyoutSeparator/>
-     <MenuFlyoutItem x:Name="UndoReplacementMenuItem" Text="撤销替换" Click="UndoReplacement_Click"/>
-     <MenuFlyoutItem x:Name="SaveReplacementMenuItem" Text="另存为…" Click="SaveReplacement_Click"/>
-    </MenuFlyout></DropDownButton.Flyout></DropDownButton>
     <DropDownButton x:Name="PaneMenu" Style="{StaticResource HeaderDropDownButton}" Content="侧栏" Visibility="Collapsed">
      <DropDownButton.Flyout>
       <MenuFlyout>
@@ -62,7 +75,10 @@
       </MenuFlyout>
      </DropDownButton.Flyout>
     </DropDownButton>
-    <Button x:Name="SettingsButton" Style="{StaticResource HeaderButton}" Content="设置">
+    <Border Height="20" Width="1" Margin="5,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+    <Button x:Name="QuickTheme" Style="{StaticResource HeaderButton}" Click="ToggleTheme_Click" AutomationProperties.Name="切换主题" ToolTipService.ToolTip="切换主题"><FontIcon x:Name="ThemeGlyph" Glyph="&#xE708;" FontSize="16"/></Button>
+    <Button x:Name="SettingsButton" Style="{StaticResource HeaderButton}" AutomationProperties.Name="设置" ToolTipService.ToolTip="设置">
+     <FontIcon Glyph="&#xE713;" FontSize="16"/>
      <Button.Flyout>
       <Flyout Placement="BottomEdgeAlignedRight">
        <ScrollViewer MaxHeight="480" VerticalScrollBarVisibility="Auto">
@@ -96,7 +112,7 @@
       </Flyout>
      </Button.Flyout>
     </Button>
-    <Button Style="{StaticResource HeaderButton}" Content="帮助" Click="Help_Click"/>
+    <Button Style="{StaticResource HeaderButton}" AutomationProperties.Name="帮助" ToolTipService.ToolTip="帮助" Click="Help_Click"><FontIcon Glyph="&#xE897;" FontSize="16"/></Button>
     </local:WrapPanel>
    </Grid>
   </Border>
@@ -108,63 +124,64 @@
     <ColumnDefinition x:Name="ContentColumn" Width="225"/>
    </Grid.ColumnDefinitions>
 
-   <Border x:Name="LibraryPane" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+   <Border x:Name="LibraryPane" Background="{ThemeResource StudioChrome}"
            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,1,0" Padding="12,12,12,8">
     <Border.Transitions><TransitionCollection><PaneThemeTransition Edge="Left"/></TransitionCollection></Border.Transitions>
-    <Grid RowSpacing="6">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <TextBlock Text="资源库" FontSize="22"/>
-    <TextBox x:Name="FileSearch" Grid.Row="1" PlaceholderText="搜索资源库" ToolTipService.ToolTip="搜索文件、路径、乐曲名或作曲家" TextChanged="Filter_Changed"/>
-    <Grid Grid.Row="2" RowSpacing="4">
+    <Grid RowSpacing="9">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid Height="26">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <TextBlock Text="资源库" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <TextBlock x:Name="FileCount" Grid.Column="1" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <Grid Grid.Row="1">
+     <TextBox x:Name="FileSearch" PlaceholderText="搜索资源库" Padding="30,5,8,5" FontSize="13" ToolTipService.ToolTip="搜索文件、路径、乐曲名或作曲家" TextChanged="Filter_Changed"/>
+     <FontIcon Glyph="&#xE721;" Margin="9,0,0,0" FontSize="13" HorizontalAlignment="Left" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <Grid Grid.Row="2" ColumnSpacing="6" RowSpacing="5" SizeChanged="Filters_SizeChanged">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <ComboBox x:Name="Versions" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
-     <ComboBox x:Name="Kinds" Grid.Row="1" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
-     </Grid>
+     <ComboBox x:Name="Versions" FontSize="12" MinWidth="0" Padding="7,4,0,4" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
+     <ComboBox x:Name="Kinds" Grid.Column="1" FontSize="12" MinWidth="0" Padding="7,4,0,4" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
+    </Grid>
     <ListView x:Name="FilesList" ItemContainerStyle="{StaticResource MetroListRow}" Grid.Row="3" SelectionMode="Single" SelectionChanged="Files_SelectionChanged">
      <ListView.ItemTemplate><DataTemplate x:DataType="local:FileEntry"><Grid Padding="0,5" RowSpacing="3" ColumnSpacing="7" ToolTipService.ToolTip="{x:Bind Path}">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-      <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{x:Bind KindGlyph}" FontSize="13" AutomationProperties.Name="{x:Bind KindLabel}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-      <TextBlock Grid.Column="1" Tag="data" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+      <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{x:Bind KindGlyph}" FontSize="15" AutomationProperties.Name="{x:Bind KindLabel}" Foreground="{x:Bind KindColor}"/>
+      <TextBlock Grid.Column="1" Tag="data" Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
       <TextBlock Grid.Column="2" Tag="data" Text="{x:Bind SizeLabel}" FontSize="11" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-      <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Tag="data" Text="{x:Bind DirectoryLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Tag="data" Text="{x:Bind DirectoryLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
      </Grid></DataTemplate></ListView.ItemTemplate>
     </ListView>
-    <TextBlock x:Name="FileCount" Grid.Row="4" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
    </Grid>
    </Border>
 
-   <Grid Grid.Column="1" RowSpacing="8" Padding="14,10,14,8">
+   <Grid Grid.Column="1" RowSpacing="8" Padding="16,10,16,10">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <Grid RowSpacing="6">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <StackPanel Spacing="2">
-      <TextBlock x:Name="PreviewSource" Tag="data" Visibility="Collapsed" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="PreviewTitle" Tag="data" Text="选择素材" FontSize="20" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="PreviewDetail" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+    <Grid RowSpacing="5" ColumnSpacing="6" SizeChanged="PreviewHeading_SizeChanged">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel Spacing="2" MinHeight="43" VerticalAlignment="Center">
+      <TextBlock x:Name="PreviewTitle" Tag="data" Text="选择素材" FontSize="21" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+      <Grid ColumnSpacing="8">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock x:Name="PreviewSource" Tag="data" Visibility="Collapsed" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+       <TextBlock x:Name="PreviewDetail" Grid.Column="1" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+      </Grid>
      </StackPanel>
-     <local:WrapPanel x:Name="PreviewTools" Grid.Row="1" Spacing="4">
-      <ComboBox x:Name="BackgroundChoice" SelectionChanged="Background_Changed" MinWidth="66" AutomationProperties.Name="预览背景"><x:String>棋盘</x:String><x:String>黑色</x:String><x:String>白色</x:String></ComboBox>
-      <ComboBox x:Name="ScaleChoice" MinWidth="66" SelectedIndex="3" SelectionChanged="Scale_Changed" AutomationProperties.Name="屏幕比例" ToolTipService.ToolTip="1:1 原尺寸；适应保留比例；拉伸填满"><x:String>1:1</x:String><x:String>16:9</x:String><x:String>4:3</x:String><x:String>适应</x:String><x:String>拉伸</x:String></ComboBox>
-      <Button x:Name="AnimationInfoButton" Content="动画信息" Click="AnimationInfo_Click"/>
+     <Grid x:Name="SongHeader" Grid.Column="1" VerticalAlignment="Center" Visibility="Collapsed"/>
+     <Button x:Name="FocusToggle" Grid.Column="2" Style="{StaticResource HeaderButton}" VerticalAlignment="Center" Click="Focus_Click" AutomationProperties.Name="隐藏侧栏" ToolTipService.ToolTip="隐藏侧栏">
+      <FontIcon x:Name="FocusGlyph" Glyph="&#xE740;" FontSize="15"/>
+     </Button>
+     <local:WrapPanel x:Name="PreviewTools" Grid.Column="1" VerticalAlignment="Center" AlignRight="True" Spacing="4" Visibility="Collapsed">
+      <ComboBox x:Name="BackgroundChoice" SelectionChanged="Background_Changed" FontSize="12" MinWidth="64" AutomationProperties.Name="预览背景"><x:String>棋盘</x:String><x:String>黑色</x:String><x:String>白色</x:String></ComboBox>
+      <ComboBox x:Name="ScaleChoice" FontSize="12" MinWidth="64" SelectedIndex="3" SelectionChanged="Scale_Changed" AutomationProperties.Name="屏幕比例" ToolTipService.ToolTip="1:1 原尺寸；适应保留比例；拉伸填满"><x:String>1:1</x:String><x:String>16:9</x:String><x:String>4:3</x:String><x:String>适应</x:String><x:String>拉伸</x:String></ComboBox>
+      <Button x:Name="AnimationInfoButton" Style="{StaticResource HeaderButton}" Content="动画信息" Click="AnimationInfo_Click"/>
       <Button x:Name="LiveEditorButton" Content="编辑 Live2D" Click="LiveEditor_Click" Visibility="Collapsed"/>
      </local:WrapPanel>
-     <local:WrapPanel x:Name="PreviewSettings" Grid.Row="2" Visibility="Collapsed" Spacing="4">
-      <ComboBox x:Name="ResolutionChoice" MinWidth="100" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="预览分辨率"><x:String>720p</x:String><x:String>1080p</x:String><x:String>720p（竖屏）</x:String><x:String>1080p（竖屏）</x:String><x:String>480p</x:String></ComboBox>
-      <ComboBox x:Name="FpsChoice" MinWidth="74" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="0" SelectionChanged="Fps_Changed" AutomationProperties.Name="动画帧率"><x:String>60 FPS</x:String><x:String>120 FPS</x:String></ComboBox>
-      <ComboBox x:Name="RendererChoice" MinWidth="65" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="渲染方式"><x:String>CPU</x:String><x:String>GPU</x:String></ComboBox>
-      <DropDownButton x:Name="ExternalAssetsMenu" Content="外部素材" Visibility="Collapsed" AutomationProperties.Name="外部素材">
-       <DropDownButton.Flyout>
-        <MenuFlyout>
-         <MenuFlyoutItem Text="自动" Click="ExternalAssetsAuto_Click"/>
-         <MenuFlyoutItem Text="自选…" Click="ExternalAssetsManual_Click"/>
-         <MenuFlyoutItem Text="关闭补齐" Click="ExternalAssetsOff_Click"/>
-        </MenuFlyout>
-       </DropDownButton.Flyout>
-      </DropDownButton>
-     </local:WrapPanel>
     </Grid>
-    <Grid x:Name="PreviewGrid" Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="Preview_SizeChanged">
+    <Grid x:Name="PreviewGrid" CornerRadius="7" Grid.Row="1" Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="Preview_SizeChanged">
      <Grid.ChildrenTransitions><TransitionCollection><EntranceThemeTransition FromVerticalOffset="12" IsStaggeringEnabled="False"/></TransitionCollection></Grid.ChildrenTransitions>
      <Canvas x:Name="Checker" SizeChanged="Checker_SizeChanged" IsHitTestVisible="False"/>
      <ScrollViewer x:Name="ImageScroll" ZoomMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Visibility="Collapsed">
@@ -176,14 +193,14 @@
      <MediaPlayerElement x:Name="Video" AreTransportControlsEnabled="False" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="Fill"/>
      <ScrollViewer x:Name="TextScroll" Visibility="Collapsed"><TextBlock x:Name="TextPreview" Tag="data" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontFamily="Consolas" Padding="20"/></ScrollViewer>
      <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16">
-      <FontIcon x:Name="EmptyIcon" Glyph="&#xE8B9;" FontSize="60" HorizontalAlignment="Center"/>
-      <TextBlock x:Name="EmptyTitle" Text="打开目录或文件" FontSize="20" HorizontalAlignment="Center"/>
+      <FontIcon x:Name="EmptyIcon" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE8B9;" FontSize="40" HorizontalAlignment="Center"/>
+      <TextBlock x:Name="EmptyTitle" Text="打开目录或文件" FontWeight="SemiBold" FontSize="17" HorizontalAlignment="Center"/>
       <TextBlock Text="动画 · 图像 · 音频 · BGA" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
      </StackPanel>
      <ProgressRing x:Name="BusyRing" IsActive="False" Width="56" Height="56" HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Grid>
-    <Grid x:Name="SongPreviewHost" Grid.Row="1" Visibility="Collapsed" Padding="12"
-          Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+    <Grid x:Name="SongPreviewHost" Grid.Row="1" Visibility="Collapsed" Padding="10,0,10,14"
+          Background="{ThemeResource StudioSurface}">
      <Grid.ChildrenTransitions><TransitionCollection><EntranceThemeTransition FromVerticalOffset="12" IsStaggeringEnabled="False"/></TransitionCollection></Grid.ChildrenTransitions>
     </Grid>
     <Border x:Name="Notice" Grid.Row="2" Padding="10" Background="{ThemeResource InfoBarWarningSeverityBackgroundBrush}" Visibility="Collapsed">
@@ -205,12 +222,12 @@
     </Grid>
    </Grid>
 
-   <Border x:Name="InspectorPane" Grid.Column="2" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+   <Border x:Name="InspectorPane" Grid.Column="2" Background="{ThemeResource StudioChrome}"
            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
     <Border.Transitions><TransitionCollection><PaneThemeTransition Edge="Right"/></TransitionCollection></Border.Transitions>
     <Grid>
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-     <SelectorBar x:Name="InspectorTabs" SelectionChanged="Inspector_Changed" Margin="4,4,4,0">
+     <SelectorBar x:Name="InspectorTabs" SelectionChanged="Inspector_Changed" Margin="5,6,5,0">
       <SelectorBarItem x:Name="PackageTab" Text="包内素材" IsSelected="True"/>
       <SelectorBarItem x:Name="LayerTab" Text="素材列表" IsEnabled="False"/>
      </SelectorBar>
@@ -219,15 +236,18 @@
       <Grid.Transitions><TransitionCollection><EntranceThemeTransition FromHorizontalOffset="-20" FromVerticalOffset="0"/></TransitionCollection></Grid.Transitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <StackPanel x:Name="PackageSummary" Spacing="4" Visibility="Collapsed">
-     <TextBlock x:Name="PackageTitle" Tag="data" FontSize="15" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"/>
+     <TextBlock x:Name="PackageTitle" Tag="data" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxLines="2"/>
      <TextBlock x:Name="EngineSummary" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
-    <TextBox x:Name="AssetSearch" Grid.Row="1" PlaceholderText="搜索素材" TextChanged="AssetSearch_Changed"/>
+    <Grid Grid.Row="1">
+     <TextBox x:Name="AssetSearch" PlaceholderText="搜索素材" Padding="30,5,8,5" FontSize="13" TextChanged="AssetSearch_Changed"/>
+     <FontIcon Glyph="&#xE721;" Margin="9,0,0,0" FontSize="13" HorizontalAlignment="Left" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
     <ListView x:Name="ContentsList" ItemContainerStyle="{StaticResource MetroListRow}" Grid.Row="2" SelectionMode="Single" SelectionChanged="Contents_SelectionChanged">
      <ListView.ItemTemplate><DataTemplate x:DataType="local:ContentItem"><Grid Padding="0,4" ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <FontIcon Glyph="{x:Bind HeaderGlyph}" FontFamily="Segoe MDL2 Assets" FontSize="11" VerticalAlignment="Top" Margin="0,4,0,0" Visibility="{x:Bind HeaderVisibility}"/>
       <StackPanel Grid.Column="1" Spacing="3">
-      <TextBlock Tag="data" Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Tag="data" Text="{x:Bind DisplayName}" FontSize="13" TextTrimming="CharacterEllipsis"/>
       <TextBlock Tag="data" Text="{x:Bind DisplaySubtitle}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
      </StackPanel></Grid></DataTemplate></ListView.ItemTemplate>
     </ListView>
@@ -256,11 +276,25 @@
    </Border>
   </Grid>
 
-  <Grid Grid.Row="2" Padding="12,5" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+  <Grid Grid.Row="2" Padding="12,5" Background="{ThemeResource StudioChrome}"
         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0" ColumnSpacing="8">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBlock x:Name="Status" Text="就绪" FontSize="12" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
-   <TextBlock x:Name="DraftIndicator" Grid.Column="1" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <local:WrapPanel x:Name="PreviewSettings" Grid.Column="2" AlignRight="True" Visibility="Collapsed" Spacing="4">
+      <ComboBox x:Name="ResolutionChoice" MinWidth="100" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="预览分辨率"><x:String>720p</x:String><x:String>1080p</x:String><x:String>720p（竖屏）</x:String><x:String>1080p（竖屏）</x:String><x:String>480p</x:String></ComboBox>
+      <ComboBox x:Name="FpsChoice" MinWidth="74" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="0" SelectionChanged="Fps_Changed" AutomationProperties.Name="动画帧率"><x:String>60 FPS</x:String><x:String>120 FPS</x:String></ComboBox>
+      <ComboBox x:Name="RendererChoice" MinWidth="65" MinHeight="24" Padding="6,1" FontSize="12" SelectedIndex="1" SelectionChanged="RenderSettings_Changed" AutomationProperties.Name="渲染方式"><x:String>CPU</x:String><x:String>GPU</x:String></ComboBox>
+      <DropDownButton x:Name="ExternalAssetsMenu" Content="外部素材" Visibility="Collapsed" AutomationProperties.Name="外部素材">
+       <DropDownButton.Flyout>
+        <MenuFlyout>
+         <MenuFlyoutItem Text="自动" Click="ExternalAssetsAuto_Click"/>
+         <MenuFlyoutItem Text="自选…" Click="ExternalAssetsManual_Click"/>
+         <MenuFlyoutItem Text="关闭补齐" Click="ExternalAssetsOff_Click"/>
+        </MenuFlyout>
+       </DropDownButton.Flyout>
+      </DropDownButton>
+     </local:WrapPanel>
+   <TextBlock x:Name="Status" VerticalAlignment="Center" Text="就绪" FontSize="12" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
+   <TextBlock x:Name="DraftIndicator" VerticalAlignment="Center" FontSize="12" Grid.Column="1" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
   </Grid>
  </Grid>
 </Window>

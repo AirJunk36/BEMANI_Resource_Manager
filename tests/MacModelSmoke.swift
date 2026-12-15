@@ -139,6 +139,26 @@ struct MacModelSmoke {
         NSColor.systemRed.setFill(); NSBezierPath(rect: NSRect(x: 0, y: 0, width: 64, height: 64)).fill()
         drawing.unlockFocus()
         try NSBitmapImageRep(data: drawing.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: png)
+        let samples = fixture.appendingPathComponent("images")
+        try FileManager.default.createDirectory(at:samples,withIntermediateDirectories:true)
+        var opens: [Task<Void,Never>] = []
+        for i in 0..<8 {
+            let copy = samples.appendingPathComponent("browse-\(i).png")
+            try FileManager.default.copyItem(at:png,to:copy)
+            opens.append(Task { await model.open(copy.path) })
+            await Task.yield()
+        }
+        for task in opens { await task.value }
+        let finalPNG = samples.appendingPathComponent("browse-7.png")
+        await model.open(finalPNG.path)
+        await model.selectItem()
+        let originalPixels = NSBitmapImageRep(data:try Data(contentsOf:png))!
+        guard let opened = model.package?.path,
+              URL(fileURLWithPath:opened).resolvingSymlinksInPath() == finalPNG.resolvingSymlinksInPath(),
+              !model.working, model.previewKind == "image",
+              model.image?.size == NSSize(width:originalPixels.pixelsWide,height:originalPixels.pixelsHigh)
+        else { fatalError("Shared still mismatch \(model.title) \(model.previewKind) \(model.status) \(String(describing:model.image?.size))") }
+        print("Rapid package selection and native shared still image passed")
         await model.open(editedSource.path)
         await model.selectItem()
         guard model.canReplaceAsset, model.image != nil else { fatalError("图片替换入口不可用") }

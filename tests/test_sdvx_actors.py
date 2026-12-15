@@ -1,0 +1,132 @@
+"""Chart-driven stage transitions, independent of Cubism and a GPU."""
+from types import SimpleNamespace
+import unittest
+
+from iidxviewer.playback import Playback
+from iidxviewer.sdvx_stage import _Actor, _Backdrop, _cue_frame, _motion_names, _movie_label, _slot
+
+
+def actor(groups, events, slot=0):
+    result = _Actor.__new__(_Actor)
+    result.motions = {name: SimpleNamespace(group=name, length=60) for name in groups}
+    result.idle = result.motions.get('idle', SimpleNamespace(group='', length=1))
+    result._schedule(events, slot)
+    return result
+
+
+class ActorTests(unittest.TestCase):
+    def test_hidden_motion_keeps_its_clock_until_enabled(self):
+        a = actor(['in3b'], [(0, 'LIVE2D_OFF'), (2, 'LIVE2D_V2026_USAGI_LAST_BACK'),
+                            (2.5, 'LIVE2D_ON'), (4, 'LIVE2D_V2026_USAGI_OUT_BACK')], 2)
+        self.assertEqual(a.sample(2.4, True), (None, 0))
+        self.assertEqual(a.sample(2.5, True), (a.motions['in3b'], 30))
+        self.assertEqual(a.sample(3.5, True), (a.motions['in3b'], 59))
+        self.assertEqual(a.sample(4, True), (None, 0))
+        self.assertEqual(a.sample(2.5, True), (a.motions['in3b'], 30))
+
+    def test_legacy_cues_do_not_start_an_early_idle(self):
+        a = actor(['idle','in','r_good','out'], [(0,'i0'), (2,'i1'), (3,'i9'),
+                                                (5,'i10'), (7,'i5')])
+        self.assertEqual(a.sample(2.5, True), (None, 0))
+        self.assertEqual(a.sample(3, True), (a.motions['in'], 0))
+        self.assertEqual(a.sample(4.25, True), (a.idle, 15))
+        self.assertEqual(a.sample(5, True), (a.motions['r_good'], 0))
+        self.assertEqual(a.sample(8, True), (None, 0))
+
+    def test_left_right_and_center_have_distinct_exits_and_finales(self):
+        left = actor(['change1b','idle2','last1b'],
+                     [(0,'LIVE2D_BPL3_LEFT_CHANGE1'), (4,'LIVE2D_BPL3_LEFT_LAST')], 2)
+        right = actor(['change1a','idle2','last1a'],
+                      [(0,'LIVE2D_BPL3_RIGHT_CHANGE1'), (4,'LIVE2D_BPL3_RIGHT_LAST')], 1)
+        center = actor(['change1','change4','idle5','idle7'],
+                       [(0,'LIVE2D_BPL3_RASIS_CHANGE1'), (4,'LIVE2D_BPL3_RASIS_CHANGE4')])
+        self.assertTrue(left.mirror)
+        self.assertFalse(right.mirror)
+        self.assertEqual(left.sample(2, True), (None, 0))
+        self.assertEqual(right.sample(2, True), (right.motions['idle2'], 0))
+        self.assertEqual(center.sample(2, True), (None, 0))
+        self.assertEqual(center.sample(5, True), (center.motions['idle5'], 0))
+        self.assertEqual(left.sample(4, True)[0].group, 'last1b')
+        self.assertEqual(right.sample(4, True)[0].group, 'last1a')
+
+    def test_motion_aliases_and_slot_encodings(self):
+        self.assertEqual([_slot(n) for n in ('0','i0','i1','2')], [0,0,1,2])
+        self.assertEqual(_motion_names('LIVE2D_MION_IN2')[0], 'meet_in')
+        self.assertEqual(_motion_names('LIVE2D_BPL2_1STEND'), ('eg1_out',))
+        self.assertEqual(_motion_names('LIVE2D_AKASHA_INVERTION')[0], 'in2')
+
+
+class BackgroundTests(unittest.TestCase):
+    def test_intro_and_exit_have_separate_loops(self):
+        marks = {'non':0, 'in':4, 'loop':55, 'out':96, 'loop2':203}
+        self.assertEqual(_cue_frame(marks,'in',0,60,240),4)
+        self.assertEqual(_cue_frame(marks,'in',92/60,60,240),55)
+        self.assertEqual(_cue_frame(marks,'out',0,60,240),96)
+        self.assertIsNone(_cue_frame(marks,'out',2,60,240))
+        self.assertIsNone(_cue_frame(marks,'off',0,60,240))
+
+    def test_change_marker_does_not_truncate_entrance(self):
+        marks = {'in1':180,'change_0to5':210,'loop1':240,'loop1_end':299}
+        self.assertEqual(_cue_frame(marks,'in1',1,60,300), 240)
+        self.assertEqual(_cue_frame(marks,'in1',2,60,300), 241)
+
+    def test_movie_labels_use_per_package_numbering(self):
+        self.assertEqual(_movie_label(0,'bg_main',False),'non')
+        self.assertEqual(_movie_label(0,'bg_main',True),'in1')
+        self.assertEqual(_movie_label(4,'bg_under',True),'in5')
+        self.assertEqual(_movie_label(5,'bg_on',True),'in7')
+        self.assertEqual(_movie_label(7,'bg_main',True),'in8')
+
+    def test_i_has_independent_character_blackout_and_skyline_channels(self):
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.main = 'bg_all'
+        bg.roots = {'bg_all','bg_rasis','bg_top','bg_puchun'}
+        bg.labels = []
+        bg.events = [(60.8,'IN',''), (87.5,'EX2_IN',''), (88.5,'EX3_IN2',''),
+                     (88.5,'IN2',''), (89.6,'EX2_OUT',''), (122.7,'OUT','')]
+        seen = []
+        bg._draw = lambda p,r,key,t,cue='normal': seen.append((key,round(t,2),cue))
+        bg.draw(None,None,89,True)
+        self.assertEqual(seen, [('bg_top',.5,'in2'),
+                                ('bg_rasis',.5,'in2'), ('bg_puchun',1.5,'in')])
+        seen.clear()
+        bg.draw(None,None,90,True)
+        self.assertEqual(seen[-1], ('bg_puchun',.4,'out'))
+        seen.clear()
+        bg.draw(None,None,89,False)
+        self.assertEqual(seen,[('bg_top',89,'in')])
+
+    def test_root_wraps_independently_of_longer_sprites(self):
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.roots = {'fx':SimpleNamespace(movie=SimpleNamespace(fps=120), length=7200,
+                                         timeline=SimpleNamespace(frames=range(1560)))}
+        bg.marks = {'fx':{'non':0,'in3':480,'loop3':540}}
+        bg.clips = {'fx':SimpleNamespace(render=lambda frame,size:frame)}
+        frames = []
+        painter = SimpleNamespace(drawImage=lambda rect,frame:frames.append(frame))
+        rect = SimpleNamespace(width=lambda:216,height=lambda:384)
+        bg._draw(painter,rect,'fx',15,'in3')
+        self.assertEqual(frames,[1260])
+
+    def test_driven_seek_ages_existing_child_and_resets_stale_state(self):
+        child = SimpleNamespace(frames=[(0,0)]*7,tags=[])
+        placement = dict(character=1, depth=1, flags=2)
+        root = SimpleNamespace(frames=[(0,0)]*3+[(0,1)]+[(1,0)]*60, tags=[(127,placement)])
+        movie = SimpleNamespace()
+        movie.definition = lambda _: (movie,('sprite',child))
+        engine = Playback(None, SimpleNamespace(timeline=root,movie=movie), set())
+        self.addCleanup(engine.close)
+        engine.driven = True
+        engine.root.playing = False
+        self.assertEqual(engine.frame(2).frame,2)
+        old = engine.frame(26).children[1]
+        self.assertEqual(old.frame,(26-3)%7)
+        engine.frame(50)
+        new = engine.frame(26).children[1]
+        self.assertIsNot(old,new)
+        self.assertEqual(new.frame,old.frame)
+        self.assertFalse(engine.issues)
+
+
+if __name__ == '__main__':
+    unittest.main()

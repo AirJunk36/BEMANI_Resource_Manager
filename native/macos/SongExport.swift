@@ -35,7 +35,14 @@ struct SongExportView: View {
         self.model = studio.model
         self.studio = studio
     }
-    var body: some View {
+    @ViewBuilder private var content: some View {
+        if previewOnly, studio.showChart, let chart = studio.chartData, chart.sdvx {
+            SDVXWorkspace(studio:studio,data:chart).id(ObjectIdentifier(chart))
+        } else {
+            regularContent
+        }
+    }
+    private var regularContent: some View {
         VStack(alignment:.leading,spacing:12) {
             if !previewOnly { HStack {
                 Text(tr("音频/视频导出")).font(.title2.bold()).lineLimit(1)
@@ -67,15 +74,16 @@ struct SongExportView: View {
                         if let info = studio.info {
                             HStack {
                                 Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
-                                Button(tr("选择谱面…")) { studio.choose("chart") }
+                                Button { studio.choose("chart") } label: {
+                                    if studio.isSDVX { Image(systemName:"folder") } else { Text(tr("选择谱面…")) }
+                                }.help(tr("选择谱面…"))
                                 Toggle(tr("谱面预览"),isOn:$studio.showChart).toggleStyle(.checkbox)
                                     .disabled(studio.chart < 0).fixedSize().accessibilityIdentifier("song.chart")
+                                if studio.isSDVX { Toggle(tr("循环"),isOn:$model.loop).toggleStyle(.checkbox).fixedSize() }
                             }
-                            if studio.isSDVX {
-                                HStack {
-                                    Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects)
-                                    Toggle(tr("循环"),isOn:$model.loop)
-                                }.toggleStyle(.checkbox)
+                            if studio.isSDVX && !studio.showChart {
+                                Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects).toggleStyle(.checkbox)
+                                    .help(tr("FX 键和激光音效")).accessibilityIdentifier("chart.audioFX")
                             }
                             if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
                         }
@@ -132,7 +140,7 @@ struct SongExportView: View {
                     }
                     }
                 }
-            }.frame(height:previewOnly ? (studio.isSDVX ? 72 : studio.layerStates.isEmpty ? 120 : 175) : nil)
+            }.frame(height:previewOnly ? (studio.isSDVX ? (studio.showChart ? 32 : 62) : studio.layerStates.isEmpty ? 120 : 175) : nil)
                 .frame(maxHeight:previewOnly ? nil : studio.videoMode ? 330 : 130).disabled(studio.busy)
             Text(tr(studio.status)).font(.caption).lineLimit(2).textSelection(.enabled)
             HStack {
@@ -152,7 +160,10 @@ struct SongExportView: View {
                     Button(tr(studio.originalAudio ? "导出原格式…" : studio.videoMode ? "导出 MP4…" : "导出 WAV…")) { studio.export(video:studio.videoMode) }.disabled(!studio.canPreview)
                 }
             }
-        }.padding(previewOnly ? 14 : 22).frame(width:previewOnly ? nil : 720).interactiveDismissDisabled(studio.busy)
+        }.padding(previewOnly ? 14 : 22).frame(width:previewOnly ? nil : 720)
+    }
+    var body: some View {
+        content.interactiveDismissDisabled(studio.busy)
             .task { if previewOnly { model.mediaControls.use(studio) }; studio.load(preview:previewOnly) }
             .task(id:studio.audioSelection) { if previewOnly { await studio.refreshPreviewAudio() } }
             .task(id:studio.chartSelection) { if previewOnly { await studio.refreshChart() } }
@@ -169,7 +180,8 @@ struct SongExportView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { event in
-                guard previewOnly, model.loop, let item = event.object as? AVPlayerItem, item === studio.player.currentItem else { return }
+                guard previewOnly, model.loop, !(studio.showChart && studio.chartData?.sdvx == true),
+                      let item = event.object as? AVPlayerItem, item === studio.player.currentItem else { return }
                 studio.player.seek(to:.zero); studio.player.play()
             }
     }

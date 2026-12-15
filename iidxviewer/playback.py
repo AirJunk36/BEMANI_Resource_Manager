@@ -224,11 +224,37 @@ class Playback:
         for trigger,data in clip.events:
             if trigger&flag:self.execute(data,clip,clip.parent.movie if clip.parent else clip.movie)
 
+    driven = False
+
+    def _seek_children(self, parent):
+        # When a chart jumps to a label, children already on the display
+        # list should have aged since placement, not all start on frame 0.
+        for child in list(parent.children.values()):
+            if not child.timeline or getattr(child,'dynamic',False):
+                continue
+            if child.playing and child.total > 1:
+                age = max(0,parent.frame-child.spec.get('start',parent.frame))
+                child.load(age % child.total)
+            self._seek_children(child)
+
     def frame(self, target):
+        # A VOX-driven timeline may stop on its hidden first frame. Rebuild
+        # stale children on a discontinuity, but keep them alive during play.
+        if self.driven and (self.tick > target or target-self.tick>12 or self.root.frame!=self.tick):
+            self.reset()
+            self.tick=target
+            self.root.load(target)
+            self._seek_children(self.root)
+            self.settle(self.root)
+            return self.root
         if target<self.tick:self.reset()
         if target-self.tick>100000:raise ValueError('动画定位跨度过大')
         while self.tick<target:
+            if self.driven:
+                self.root.playing=True
             self.tick+=1;self.budget=20000;self.root.advance()
+            if self.driven and self.root.frame!=self.tick:
+                self.root.load(self.tick)
             self.settle(self.root)
         return self.root
 

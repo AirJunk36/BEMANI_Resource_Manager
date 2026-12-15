@@ -125,6 +125,12 @@ public sealed record FileEntry(string Path, string Relative, string Name, string
             return string.IsNullOrEmpty(directory) ? System.IO.Path.GetDirectoryName(Path) ?? Relative : directory.Replace('/','\\');
         }
     }
+    private static class Icons {
+        public static readonly Microsoft.UI.Xaml.Media.SolidColorBrush Audio=new(Windows.UI.Color.FromArgb(255,45,139,235));
+        public static readonly Microsoft.UI.Xaml.Media.SolidColorBrush Video=new(Windows.UI.Color.FromArgb(255,14,162,141));
+        public static readonly Microsoft.UI.Xaml.Media.SolidColorBrush Art=new(Windows.UI.Color.FromArgb(255,144,105,210));
+    }
+    public Microsoft.UI.Xaml.Media.Brush KindColor => Kind switch { "音频类文件"=>Icons.Audio,"BGA"=>Icons.Video,_=>Icons.Art };
     public string KindLabel => Tr(Kind);
     public string KindGlyph => Kind switch { "音频类文件" => "\uE8D6", "BGA" => "\uE8B2", _ => "\uE91B" };
     public string SizeLabel => Size switch {
@@ -154,7 +160,7 @@ public sealed record EngineInfo(string Family, GameLibraryInfo? Library)
     public string Detail => Library is null ? "按格式和目录识别" : $"{System.IO.Path.GetFileName(Library.Path)} · {Library.Architecture}";
 }
 public sealed record PreviewReply(string Kind, string? Path, int? Frame, string? Text, List<string>? Warnings, List<AssetItem>? Assets, PackageInfo? Package,
-    int? Width = null, int? Height = null, int? Stride = null, long? Offset = null, string? Pixel_format = null, RendererInfo? Renderer = null);
+    int? Width = null, int? Height = null, int? Stride = null, long? Offset = null, string? Pixel_format = null, RendererInfo? Renderer = null, string? Audio_path = null);
 public sealed record RendererInfo(bool Hardware, string? Api, string? Device, string? Reason);
 public sealed record ExportReply(string Path);
 public sealed record AudioExportInfo(string Name);

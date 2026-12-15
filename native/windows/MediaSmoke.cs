@@ -13,6 +13,70 @@ public sealed partial class MainWindow
     private static void CheckSpeedModel() {
         var data=new ChartTimeline("dp",[],[],[],[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],120,
             Enumerable.Repeat(300,19).Append(260).ToArray());
+        var sdvx=new ChartTuning("sdvx");
+        for (int i=0;i<3;i++) sdvx.SetCover(i,100);
+        if (sdvx.Covers.Sum()!=0) throw new Exception("SDVX lane covers must be disabled");
+        var display=new SdvxDisplay();
+        if (display.Track!=0 || display.Judgment!=1 || display.Ready || display.Ending || !display.Combo)
+            throw new Exception("SDVX defaults changed");
+        if (display.Gauge!="effective" || display.Ars || !display.AutoGauge ||
+            SdvxRate.Automatic("effective",0,100)!=0 || SdvxRate.Automatic("effective",49,100)!=70 ||
+            SdvxRate.Automatic("effective",70,100)!=100 || SdvxRate.Automatic("effective",100,100)!=100 ||
+            SdvxRate.Automatic("maxxive",0,100)!=100)
+            throw new Exception("Automatic rate must be independent of CHAIN visibility");
+        if (SdvxRate.Cleared("effective",69) || !SdvxRate.Cleared("effective",70) ||
+            SdvxRate.Cleared("excessive",0) || !SdvxRate.Cleared("maxxive",1))
+            throw new Exception("Result threshold disagrees with the active rate");
+        var clips=new Dictionary<string,double> { ["ultimate"]=1,["perfect"]=1,["perfect_s"]=1 };
+        if (SdvxRate.Result(display with { Judgment=0 },"effective",100,clips)!="ultimate" ||
+            SdvxRate.Result(display,"effective",100,clips)!="perfect" ||
+            SdvxRate.Result(display with { Judgment=2 },"effective",100,clips)!="perfect_s" ||
+            SdvxRate.Result(display with { AutoGauge=false },"maxxive",1,clips)!="complete" ||
+            SdvxRate.Result(display with { AutoGauge=false },"maxxive",0,clips)!="crash")
+            throw new Exception("Incorrect automatic or manual SDVX ending");
+        clips.Remove("perfect_s");
+        if (SdvxRate.Result(display with { Judgment=2 },"effective",100,clips)!="perfect")
+            throw new Exception("Missing 5th-edition ending fallback");
+        var weights=SdvxWeights.Default.With(0,0).With(1,0).With(2,0).With(3,0);
+        if (weights.Sum!=25 || weights.Error!=25 || SdvxWeights.Parse(weights.Save())!=weights)
+            throw new Exception("Custom judgement mix lost the last enabled outcome");
+        var random=display with { Judgment=3,RandomMode=5,Weights=weights };
+        var query=SdvxRunKey.For("preview.vox",random,122,[]);
+        if (query.Mode!="custom" || query!=SdvxRunKey.For("preview.vox",random with { Score=3 },122,[]) ||
+            query==SdvxRunKey.For("preview.vox",random,123,[]))
+            throw new Exception("Changing score mode rerolled judgements");
+        var sequence=new SdvxRun([[1,0,1,50,5,26,0,1,2],[1,2,2,100,9,28,0,2,5],[2,3,0,100,9,22,0,2,2]],"crash",15);
+        if (sequence.At(.9)!=null || sequence.At(1)?[2]!=2 || sequence.At(2)?[7]!=2 ||
+            sequence.Grade(1,2)!=0 || sequence.Grade(1,5)!=2 || sequence.Grade(2,2)!=3)
+            throw new Exception("Judgement lookup lost a chord, reset or lane");
+        var rates=SdvxRate.Available(key=>key is "gauge_effective" or "gauge_fill_effective" or
+            "gauge_excessive" or "gauge_fill_excessive" or "gauge_maxxive");
+        if (rates.Length!=2 || SdvxRate.Resolve("maxxive",rates)!="effective" || SdvxRate.Resolve("",rates)!="")
+            throw new Exception("Incomplete gauge offered in edition menu");
+        foreach (string rate in new[]{"excessive","maxxive","permissive"}) {
+            sdvx.Display=new SdvxDisplay(Gauge:rate,AutoGauge:false);
+            sdvx.GaugeValue=0;
+            if (sdvx.ApplyArs()) throw new Exception("Inactive ARS changed the gauge");
+            sdvx.Display=sdvx.Display with { Ars=true };
+            sdvx.GaugeValue=1;
+            if (sdvx.ApplyArs()) throw new Exception("ARS triggered before zero");
+            sdvx.GaugeValue=0;
+            bool fallback=rate!="permissive";
+            if (sdvx.ApplyArs()!=fallback || sdvx.Display.Gauge!=(fallback ? "effective" : rate))
+                throw new Exception("ARS failed on "+rate);
+        }
+        if (ChartTrack.LowerBound([.25,.5,.5,1],Math.BitIncrement(.5))!=3)
+            throw new Exception("Chord chain did not count all simultaneous hits");
+        var cue=new SdvxSkin.Notice(0,1,2,4,["intro","loop","end"]);
+        double[] starts=[1];
+        if (cue.At(starts,.55,-1,out _)!=null || cue.At(starts,.55,0,out double fade)!="intro" ||
+            fade<=0 || fade>=1 || cue.At(starts,.8,0,out _)!="loop" || cue.At(starts,1,0,out _)!="end" ||
+            cue.At(starts,1.25,0,out _)!=null)
+            throw new Exception("Laser notice timing");
+        var rail=new SdvxSkin.Sprite(138,2,Enumerable.Repeat(0x80604020u,138).Concat(new uint[138]).ToArray());
+        rail.PreparePerspective();
+        if (rail.HalfWidth?.HalfWidth is not { Width:34 } mip || mip.Pixels[33]!=0x80604020u || mip.Pixels[34]!=0)
+            throw new Exception("Projected note texture bled across scanlines");
         var tuning=new ChartTuning("dp");
         if (data.Beat(.5)!=1 || data.Beat(1.5)!=4 || data.Beat(2.9)!=6 || data.Seconds(6)!=3 || data.Seconds(8)!=3.5 ||
             tuning.Readout(data,120)!=300 || tuning.Readout(data,240)!=150)
@@ -71,9 +135,29 @@ public sealed partial class MainWindow
                     opts.ModeChoice.SelectedIndex=0; opts.SideChoice.SelectedItem="2P";
                     if (bms.Chart.Tuning.Mode!=SpeedMode.NHS || bms.Chart.Tuning.Columns().Length!=8 || bms.Chart.Tuning.Columns().Last()!=15)
                         throw new Exception("DP deck selection or speed mode");
-                    opts.Green.Value=277; opts.SideChoice.SelectedItem="DP";
+                    var editor=opts.Green;
+                    if (!editor.Focus(FocusState.Programmatic)) throw new Exception("Cannot edit green number");
+                    await AwaitState(()=>editor.FocusState!=FocusState.Unfocused,"focus green number",seconds:5);
+                    await Task.Delay(60);
+                    editor.Text="277";
+                    await Task.Delay(50);
+                    if (!opts.ModeChoice.Focus(FocusState.Programmatic)) throw new Exception("Focus did not leave green editor");
+                    await Task.Delay(120);
+                    if (opts.Value.Green!=277) throw new Exception($"Green blur: state={editor.FocusState} text={editor.Text} green={opts.Value.Green} mode={opts.Value.Mode} open={bms.Chart.Options==opts}");
+
+                    opts.SideChoice.SelectedItem="DP";
                     if (bms.Chart.Tuning.Mode!=SpeedMode.FHS || bms.Chart.Tuning.Green!=277 || Math.Abs(bms.Chart.Position-.6)>.05)
                         throw new Exception("Changing green number moved the player");
+                    if (!editor.Focus(FocusState.Programmatic)) throw new Exception("Cannot edit green number");
+                    await Task.Delay(60);
+                    foreach (var draft in new[]{"2","27"}) {
+                        editor.Text=draft; opts.SetTempo(240); opts.SetTempo(125);
+                        await Task.Delay(30);
+                        if (editor.Text!=draft || opts.Value.Green!=277) throw new Exception("BPM update overwrote green number draft");
+                    }
+                    editor.Text="279"; opts.ModeChoice.Focus(FocusState.Programmatic);
+                    await AwaitState(()=>opts.Value.Green==279,"green number commit on blur");
+                    opts.SetTempo(120);
                     string options=Path.Combine(testRoot,"chart-options.png"); File.WriteAllBytes(options,[]);
                     await Task.Delay(270); await CapturePreview(options,opts);
                     bms.Chart.CloseSettings(); await Task.Delay(200);
@@ -82,14 +166,14 @@ public sealed partial class MainWindow
             File.WriteAllText(Path.Combine(folder,"notes_3e.vox"),
                 "#FORMAT VERSION\n13\n#END\n#BPM INFO\n001,01,00 120 4\n#END\n"+
                 "#TRACK3\n001,03,00 72 0\n#END\n#TRACK7\n001,04,00 48 0\n#END\n"+
-                "#TRACK1\n001,01,00 0.0 1 0 0\n001,04,00 1.0 2 0 0\n#END\n"+
+                "#TRACK1\n001,01,00 0.0 1 0 0 1 4\n001,04,00 1.0 0 0 0\n001,04,00 0.3 0 0 0\n002,01,00 0.3 2 0 0\n#END\n"+
                 "#TRACK8\n001,03,00 1.0 1 0 0\n002,02,00 0.2 2 0 0\n#END\n");
             using var pane = new SongStudioPane(home,new ExportContext(wav,wav,[folder],[]),"gpu",InitializePicker,_=>{},previewOnly:true);
             SongPreviewHost.Children.Add(pane);
             try {
                 await pane.OpenPreview();
                 pane.ChartPreview.IsChecked = true;
-                await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline is { Layout:"sdvx",Lasers.Length:2,Notes.Length:2 },
+                await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline is { Layout:"sdvx",Lasers.Length:15,Notes.Length:2 },
                     "SDVX laser and button preview");
                 var audio=pane.Player.Source;
                 var timeline=pane.ChartView!.Timeline!;
@@ -111,6 +195,22 @@ public sealed partial class MainWindow
                     throw new Exception("SDVX chart kept moving after pause");
                 string capture=Path.Combine(testRoot,"chart-sdvx.png"); File.WriteAllBytes(capture,[]);
                 await CapturePreview(capture,pane);
+                var chart=pane.ChartView!;
+                chart.ShowSettings();
+                await AwaitState(()=>chart.Options is { ActualHeight:>140 },"laser settings");
+                var palette=chart.Options!;
+                if (!chart.Tuning.Lasers.SequenceEqual(new[]{0,1})) throw new Exception("Laser defaults");
+                palette.SetLaser(0,2); palette.SetLaser(1,3);
+                if (!chart.Tuning.Lasers.SequenceEqual(new[]{2,3}) || !new ChartTuning("sdvx").Lasers.SequenceEqual(new[]{2,3}) ||
+                    !ReferenceEquals(audio,pane.Player.Source) || !ReferenceEquals(timeline,chart.Timeline))
+                    throw new Exception("Laser colors changed playback or were lost");
+                string laserSettings=Path.Combine(testRoot,"chart-lasers.png"); File.WriteAllBytes(laserSettings,[]);
+                await Task.Delay(220); await CapturePreview(laserSettings,palette);
+                chart.CloseSettings();
+                await Task.Delay(180);
+                string laserColors=Path.Combine(testRoot,"chart-colors.png"); File.WriteAllBytes(laserColors,[]);
+                await CapturePreview(laserColors,pane);
+                LaserPalette.Save([0,1]);
             } finally { SongPreviewHost.Children.Remove(pane); }
         } finally {
             SongPreviewHost.Visibility = Visibility.Collapsed;

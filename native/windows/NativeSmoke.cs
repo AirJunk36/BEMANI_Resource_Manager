@@ -459,7 +459,7 @@ public sealed partial class MainWindow
             ready=false;LanguageChoice.SelectedIndex=1;ready=true;
             I18n.SetLanguage("en",false);ApplyLanguage();
             if(Title!="BEMANI Resource Manager"||FileSearch.PlaceholderText!="Search library"||I18n.Tr("副本 · 3 次修改")!="Copy · 3 changes")throw new Exception("English interface translation failed");
-            if(!Equals(SettingsButton.Content,"Settings") || !Equals(ThemeChoice.Header,"Appearance") || !Equals(LanguageChoice.Header,"Language")
+            if(AppHeading.Text!=Title || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SettingsButton)!="Settings" || Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(SettingsButton) as string!="Settings" || !Equals(ThemeChoice.Header,"Appearance") || !Equals(LanguageChoice.Header,"Language")
                 || !Equals(AccentChoice.Header,"Accent color") || preset.DisplayName!="Cobalt")
                 throw new Exception("The settings pane was not localized");
             if(I18n.Tr("原音轨")!="Original track"||I18n.Tr("正常")!="Normal")throw new Exception("English media/editor translation failed");
@@ -499,9 +499,19 @@ public sealed partial class MainWindow
                 throw new Exception("A top command has a border");
             var lastCommand = headerButtons[^1];
             double commandEdge = lastCommand.TransformToVisual(Root).TransformPoint(new(lastCommand.ActualWidth, 0)).X;
-            if (Math.Abs(Root.ActualWidth - commandEdge - 16) > 2)
+            double rightSpace=Microsoft.UI.Xaml.Controls.Grid.GetRow(HeaderCommands)==0 ? CaptionSpace.Width.Value+16 : 10;
+            if (Math.Abs(Root.ActualWidth - commandEdge - rightSpace) > 2)
                 throw new Exception("The top commands are not aligned to the right");
             checks["borderless_right_aligned_commands"]=true;
+            var leftVisible=LibraryPane.Visibility; var rightVisible=InspectorPane.Visibility;
+            int lastFrame=frame;
+            Focus_Click(FocusToggle,new RoutedEventArgs()); Root.UpdateLayout();
+            if (LibraryPane.Visibility!=Visibility.Collapsed || InspectorPane.Visibility!=Visibility.Collapsed || FileColumn.Width.Value!=0 || ContentColumn.Width.Value!=0)
+                throw new Exception("Focus mode kept a sidebar open");
+            Focus_Click(FocusToggle,new RoutedEventArgs()); Root.UpdateLayout();
+            if (LibraryPane.Visibility!=leftVisible || InspectorPane.Visibility!=rightVisible || lastFrame!=frame)
+                throw new Exception("Focus mode did not preserve the preview");
+            checks["preview_focus_restore"]=true;
             checks["english_preview_height"]=PreviewGrid.ActualHeight;
             foreach(var panel in new[]{PreviewTools,PreviewSettings})foreach(var child in panel.Children.OfType<FrameworkElement>()) {
                 if(panel.Visibility!=Visibility.Visible||child.Visibility!=Visibility.Visible)continue;

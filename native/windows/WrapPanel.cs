@@ -29,7 +29,9 @@ public sealed class WrapPanel : Panel
             var child = Children[index];
             if (child.Visibility == Visibility.Collapsed) continue;
             double childWidth = Math.Min(availableWidth, child.DesiredSize.Width);
-            if (rowWidth > 0 && rowWidth + Spacing + childWidth > availableWidth) {
+            // WinUI rounds the final layout slot to physical pixels. Do not
+            // break an extra row for subpixel differences at 125% display scale.
+            if (rowWidth > 0 && rowWidth + Spacing + childWidth > availableWidth + .5) {
                 if (arrange) ArrangeRow(first, index, availableWidth, rowWidth, rowHeight, y);
                 width = Math.Max(width, rowWidth);
                 y += rowHeight + Spacing;

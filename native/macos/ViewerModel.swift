@@ -85,6 +85,33 @@ final class ViewerModel: ObservableObject {
     @Published var status = "就绪"
     @Published var warnings: [String] = []
     @Published var working = false
+    private var browsing = false
+    private var nextBrowse: CheckedContinuation<Bool,Never>?
+    var navigationLocked: Bool { working && !browsing }
+
+    // The worker processes one request at a time. While busy, retain only
+    // the latest selection, never a backlog of unneeded packages and images.
+    private func beginBrowse() async -> Bool {
+        if !browsing {
+            browsing = true
+            working = true
+            return true
+        }
+        return await withCheckedContinuation { next in
+            nextBrowse?.resume(returning:false)
+            nextBrowse = next
+        }
+    }
+
+    private func endBrowse() {
+        if let nextBrowse {
+            self.nextBrowse = nil
+            nextBrowse.resume(returning:true)
+        } else {
+            browsing = false
+            working = false
+        }
+    }
     var frame: Double = 0
     var timelineFrame: Double { get { progress.timelineFrame } set { progress.timelineFrame = newValue } }
     @Published var isPlaying = false { didSet { updateClock(); mediaControls.refresh() } }
@@ -248,14 +275,16 @@ final class ViewerModel: ObservableObject {
     func open(_ path: String) async {
         if path != package?.path && !assetSearch.isEmpty { assetSearch = "" }
         clearPreview(); package = nil; selectedItem = nil
-        working = true; title = URL(fileURLWithPath: path).lastPathComponent
+        title = URL(fileURLWithPath: path).lastPathComponent
         openGeneration += 1
         let token = openGeneration
         status = "正在读取 \(title)…"
-        defer { if token == openGeneration { working = false } }
+        guard await beginBrowse() else { return }
+        defer { endBrowse() }
+        guard token == openGeneration, !Task.isCancelled else { return }
         do {
             let info = try await decodedRequest(PackageInfo.self, "open", ["path": path])
-            guard token == openGeneration else { return }
+            guard token == openGeneration, !Task.isCancelled else { return }
             accept(info)
         } catch { if token == openGeneration { fail(error) } }
     }
@@ -300,6 +329,9 @@ final class ViewerModel: ObservableObject {
         defer { mediaControls.refresh() }
         clearPreview()
         let token = generation
+        guard await beginBrowse() else { return }
+        defer { endBrowse() }
+        guard token == generation, !Task.isCancelled else { return }
         if isSongPreview {
             title = "完整乐曲预览"; previewKind = "song"
         } else if let a = animation {
@@ -307,15 +339,17 @@ final class ViewerModel: ObservableObject {
             await render(0)
         } else if let asset {
             title = URL(fileURLWithPath: asset.name).lastPathComponent
-            working = true; status = "正在读取素材…"
-            defer { if token == generation { working = false } }
+            status = "正在读取素材…"
             do {
-                let info = try await decodedRequest(PreviewInfo.self, "asset", ["asset": asset.id])
-                guard token == generation else { return }
+                let info = try await decodedRequest(PreviewInfo.self, "asset", ["asset": asset.id,"transport":"shared"])
+                guard token == generation, !Task.isCancelled else { return }
                 if info.kind == "tracks", let tracks = info.assets {
                     let existing = Set(package?.assets.map(\.id) ?? [])
                     package?.assets.append(contentsOf: tracks.filter { !existing.contains($0.id) })
                     if let first = tracks.first { selectedItem = "f:\(first.id)" }
+                } else if info.kind == "raw" {
+                    let bitmap = try rawFrames.image(info)
+                    image = bitmap; previewKind = "image"; warnings = info.warnings ?? []
                 } else if info.kind == "package", let nested = info.package {
                     accept(nested)
                 } else {

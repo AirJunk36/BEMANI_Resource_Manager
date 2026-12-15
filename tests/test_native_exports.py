@@ -52,6 +52,35 @@ class NativeExportTests(unittest.TestCase):
                 self.assertIs(service.asset(0),result)
             finally:service.close()
 
+    def test_shared_stills_are_native_sized_and_isolated_by_package(self):
+        class Pixels:
+            def __init__(self, size): self.size, self.calls = size, 0
+            def image(self):
+                self.calls += 1
+                return Image.new('RGBA', self.size, (240, 90, 12, 255))
+        with tempfile.TemporaryDirectory() as folder:
+            service = ResourceService(folder)
+            sources = [Pixels((2048, 4)), Pixels((2200, 1000))]
+            try:
+                service.accept_package(Package(Path('demo.ifs'), assets=[
+                    Asset(str(i), '图片', source) for i, source in enumerate(sources)]))
+                for _ in range(2):
+                    for i, src in enumerate(sources):
+                        item = service.dispatch(dict(method='asset', asset=i, transport='shared'))
+                        self.assertEqual(item['kind'], 'raw')
+                        self.assertEqual((item['width'], item['height']), src.size)
+                        with open(item['path'], 'rb') as raw:
+                            raw.seek(item['offset'])
+                            self.assertEqual(raw.read(4), bytes((12,90,240,255)))
+                        self.assertEqual(src.calls, 1)
+                big = Path(item['path'])
+                service.accept_package(moving_package(Path('other.ifs')))
+                self.assertFalse(big.exists())
+                self.assertEqual(service.asset(0, 'shared')['width'], 11)
+                self.assertFalse(list(Path(folder).glob('*.png')))
+            finally:
+                service.close()
+
     def test_texture_memory_is_bounded_and_recent_textures_survive(self):
         class Pixels:
             width=height=4096

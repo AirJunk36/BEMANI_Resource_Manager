@@ -5,8 +5,22 @@
  <Application.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
   <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls"/>
  </ResourceDictionary.MergedDictionaries>
- <CornerRadius x:Key="ControlCornerRadius">0</CornerRadius>
- <CornerRadius x:Key="OverlayCornerRadius">0</CornerRadius>
+ <ResourceDictionary.ThemeDictionaries>
+  <ResourceDictionary x:Key="Light">
+   <SolidColorBrush x:Key="StudioSurface" Color="#FFFFFFFF"/>
+   <SolidColorBrush x:Key="StudioChrome" Color="#FFF6F7F9"/>
+  </ResourceDictionary>
+  <ResourceDictionary x:Key="Default">
+   <SolidColorBrush x:Key="StudioSurface" Color="#FF202126"/>
+   <SolidColorBrush x:Key="StudioChrome" Color="#FF191A1F"/>
+  </ResourceDictionary>
+  <ResourceDictionary x:Key="HighContrast">
+   <SolidColorBrush x:Key="StudioSurface" Color="{ThemeResource SystemColorWindowColor}"/>
+   <SolidColorBrush x:Key="StudioChrome" Color="{ThemeResource SystemColorWindowColor}"/>
+  </ResourceDictionary>
+ </ResourceDictionary.ThemeDictionaries>
+ <CornerRadius x:Key="ControlCornerRadius">5</CornerRadius>
+ <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
  <local:InterfaceText x:Key="InterfaceText"/>
  </ResourceDictionary></Application.Resources>
 </Application>

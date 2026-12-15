@@ -1,0 +1,293 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace IIDXResourceViewer;
+
+internal sealed partial class SdvxStage
+{
+    // The camera moves the console, lane and judgement line together.
+    // Song information and the two VOL notices are in screen coordinates.
+    internal readonly Canvas Front=new() { IsHitTestVisible=false }, Hints=new() { IsHitTestVisible=false };
+    private readonly Image shade=Layer(), tailLeft=Layer(), tailRight=Layer();
+    private readonly RectangleGeometry progressClip=new(),leftClip=new(),rightClip=new();
+    private readonly Border bed=new() { Background=new SolidColorBrush(Microsoft.UI.Colors.Black) };
+    private readonly Image[] notices=[Layer(),Layer()],pointers=[Layer(),Layer()],
+        rings=[Layer(),Layer()],glows=[Layer(),Layer()],flares=[Layer(),Layer()],
+        spins=[Layer(),Layer()],slams=[Layer(),Layer()];
+    private readonly Image[] flashes=Enumerable.Range(0,6).Select(_=>Layer()).ToArray();
+    private readonly Image[] deckLights=Enumerable.Range(0,8).Select(_=>Layer()).ToArray();
+    private SdvxSkin.DeckPart?[]? deckParts;
+    private static string[] Keys(string name,int count) => Enumerable.Range(0,count).Select(i=>name+i).ToArray();
+    private static readonly string[][] hits=[Keys("hit_near_",56),Keys("hit_critical_",37),Keys("hit_scritical_",37),Keys("hit_error_",56)];
+    private static readonly string[][] spinKeys=[Keys("spin_0_",32),Keys("spin_1_",32),Keys("spin_2_",30),Keys("spin_3_",30)];
+    private static readonly string[][] slamKeys=[Keys("slam_0_",30),Keys("slam_1_",30)];
+    private static readonly string[] colors=["ef_cursor_sb","ef_cursor_sr","ef_cursor_sg","ef_cursor_sy"];
+    private static readonly string[] cursors=["cursor_0","cursor_1","cursor_2","cursor_3"];
+    private readonly Dictionary<Image,WriteableBitmap> frameBuffers=new();
+    private readonly Dictionary<string,WriteableBitmap> lights=new();
+    private double center,lineY,unit;
+    private (double Width,double Height,double Far,double Split,uint Tint) previousTail;
+
+    private static void Place(FrameworkElement view,double x,double y,double width,double height) {
+        Canvas.SetLeft(view,x); Canvas.SetTop(view,y);
+        view.Width=width; view.Height=height;
+    }
+
+    private void InstallField(SdvxSkin? skin) {
+        tailLeft.Source=tailRight.Source=skin?["lane"]?.Image();
+        shade.Source=skin?["lane_mask"]?.Image();
+        judgement.Source=null;
+        previousTail=default;
+        lights.Clear();
+        foreach (var group in new[]{glows,flares,rings,pointers,flashes,notices,spins,slams,deckLights})
+            foreach (var image in group) { image.Source=null; image.Tag=null; }
+        frameBuffers.Clear();
+        if (skin is null) return;
+        // Warm the small set of impact sprites before the first laser arrives.
+        foreach (var key in colors.Concat(cursors).Concat(
+            new[]{"io_eff_wa_l_10","io_eff_wa_R_10","hantei_line01","judgement"}))
+            if (skin[key] is {} sprite) lights[key]=sprite.Image();
+    }
+
+    internal void Arrange(double w,double h,ChartTuning tuning) {
+        if (Overlay.Children.Count==0) {
+            progress.Clip=progressClip;
+            tailLeft.Clip=leftClip; tailRight.Clip=rightClip;
+            foreach (var item in new FrameworkElement[]{monitor,logo,bed,progress,title,track}) Overlay.Children.Add(item);
+            foreach (var item in new[]{tailLeft,tailRight,shade,console}) Controller.Children.Add(item);
+            foreach (var key in deckLights) Controller.Children.Add(key);
+            foreach (var flash in flashes) Front.Children.Add(flash);
+            foreach (var slam in slams) Front.Children.Add(slam);
+            Front.Children.Add(judgement);
+            foreach (var group in new[]{rings,glows,flares,spins,pointers})
+                foreach (var image in group) Front.Children.Add(image);
+            Hints.Children.Add(hud);
+            Hints.Children.Add(profileLayer);
+            foreach (var hint in notices) Hints.Children.Add(hint);
+            Controller.RenderTransform=Front.RenderTransform=deckCamera;
+        }
+        unit=w/1080; center=w/2;
+        hudScale.ScaleX=hudScale.ScaleY=unit;
+        Transition.Width=w; Transition.Height=h;
+        double anchor=HasDeck ? tuning.TrackPosition/100 : .75;
+        double top=Math.Max(0,h*(anchor-tuning.TrackLength/100));
+        lineY=HasDeck ? h*anchor : h-24;
+        deckCamera.CenterX=center;
+        deckCamera.CenterY=(top+(HasDeck ? lineY : h))/2;
+        double banner=Math.Min(top,Skin?["gamehud_top"] is {} cap ? w*cap.Height/cap.Width : h*.166);
+        Place(monitor,0,0,w,banner);
+        double logoWidth=banner>45 ? Math.Min(w,(banner-26)*5.36) : 0;
+        Place(logo,(w-logoWidth)/2,27,logoWidth,logoWidth/5.36);
+        var visible=tuning.Display.ShowInfo && top>h*.17 && title.Source is not null && !hudParts.ContainsKey("title")
+            ? Visibility.Visible : Visibility.Collapsed;
+        title.Visibility=track.Visibility=progress.Visibility=bed.Visibility=visible;
+        double x=72*unit,y=.128*h;
+        barWidth=628*unit;
+        foreach (var slot in new FrameworkElement[]{bed,progress}) Place(slot,x+162*unit,y+42*unit,barWidth,10*unit);
+        Place(title,x,y,1002*unit,62*unit);
+        track.FontSize=Math.Max(1,21*unit);
+        Place(track,x+326*unit,y+10*unit,562*unit,28*unit);
+        for (int side=0;side<2;side++) Place(notices[side],824*unit*side,h*1064/1920,256*unit,320*unit);
+        bool authored=deckName=="@version" && Skin?["controller"]?.Width==1800;
+        double width=(authored ? 1800*unit : Math.Max(w,.296*h*deckAspect))*tuning.DeckSize/100;
+        Place(console,(w-width)/2,authored ? lineY-19*width/1800 : h*(anchor-.02),width,width/deckAspect);
+        deckParts=HasDeck ? Skin?.Deck(deckName ?? "") : null;
+        var (panelScale,panelTop)=Skin?.DeckTransform(deckName ?? "") ?? (1d,0d);
+        for (int i=0;i<deckLights.Length;i++) {
+            if (deckParts?[i] is not {} part) { Show(deckLights[i],null); continue; }
+            bool original=deckName=="@version";
+            double sx=original ? unit*tuning.DeckSize/100 : width*panelScale/1350;
+            double sy=original ? sx : console.Height*panelScale/710;
+            double partX=center+(part.X-(original ? 600 : 599))*sx;
+            double partY=original ? lineY+(part.Y-121)*sy :
+                Canvas.GetTop(console)+panelTop*console.Height/710+(part.Y-118)*sy;
+            Place(deckLights[i],partX,partY,part.W*sx,part.H*sy);
+        }
+        string rail=HasDeck && lights.ContainsKey("judgement") ? "judgement" : "hantei_line01";
+        judgement.Source=lights.GetValueOrDefault(rail);
+        if (Skin?[rail] is {} marker) {
+            double span=rail=="judgement" ? marker.Width*unit : w*1.10;
+            double thick=span*marker.Height/marker.Width;
+            Place(judgement,center-span/2,lineY-thick/2,span,thick);
+        }
+        shade.Visibility=tailLeft.Visibility=tailRight.Visibility=HasDeck ? Visibility.Visible : Visibility.Collapsed;
+        if (Skin?["lane_mask"] is {} mask)
+            Place(shade,center-mask.Width*unit/2,lineY,mask.Width*unit,mask.Height*unit);
+        previousTail=default;
+    }
+
+    private void LaneTail(double width,double height,double far,ChartVisuals visual) {
+        if (!HasDeck || tailLeft.Source is null) return;
+        var state=(width,height,far,visual.Split,visual.Tint);
+        if (state==previousTail) return;
+        previousTail=state;
+        double extra=(Skin?["lane_mask"]?.Height ?? 300)*unit;
+        double depth=1+(1-far)*extra/height;
+        double wide=width*depth,full=height*.9*depth/(1-far);
+        double half=wide*(.5-.36*visual.Split);
+        double opacity=(visual.Tint>>24)/255d;
+        Place(tailLeft,center-wide/2,lineY+extra-full,wide,full);
+        Place(tailRight,center-wide/2,lineY+extra-full,wide,full);
+        tailLeft.Opacity=tailRight.Opacity=opacity;
+        leftClip.Rect=new(0,full-extra,half,extra);
+        rightClip.Rect=new(wide-half,full-extra,half,extra);
+    }
+
+    internal void Transform(double angle,double scale,double shift) {
+        if (deckCamera.Rotation!=angle) deckCamera.Rotation=angle;
+        if (deckCamera.ScaleX!=scale) deckCamera.ScaleX=deckCamera.ScaleY=scale;
+        if (deckCamera.TranslateY!=shift) deckCamera.TranslateY=shift;
+    }
+
+    // Bind a reusable bitmap per light. The atlas may contain hundreds of
+    // frames, but only the current frame of each visible light needs a surface.
+    private WriteableBitmap? Show(Image view,string? key) {
+        if (view.Tag as string==key) return view.Source as WriteableBitmap;
+        view.Tag=key;
+        if (key is null) { view.Source=null; return null; }
+        if (!lights.TryGetValue(key,out var sprite) && Skin?[key] is {} frame &&
+            (frame.Pixels.Length!=1 || frame.Pixels[0]!=0))
+            frameBuffers[view]=sprite=frame.Image(frameBuffers.GetValueOrDefault(view));
+        if (view.Source!=sprite) view.Source=sprite;
+        return sprite;
+    }
+
+    private void Light(Image view,string? key,double x,double w,double anchor,double alpha=1,
+                       double height=0,bool mirror=false,double? knobX=null,double knobY=0) {
+        if (Show(view,key) is not {} sprite) return;
+        double h=height>0 ? height : w*sprite.PixelHeight/sprite.PixelWidth;
+        // Keep the image's layout size stable as the effect pulses or flips.
+        if (view.Width!=sprite.PixelWidth) view.Width=sprite.PixelWidth;
+        if (view.Height!=sprite.PixelHeight) view.Height=sprite.PixelHeight;
+        if (view.RenderTransform is not CompositeTransform offset)
+            view.RenderTransform=offset=new CompositeTransform();
+        double signed=mirror ? -w : w;
+        offset.ScaleX=signed/sprite.PixelWidth;
+        offset.ScaleY=h/sprite.PixelHeight;
+        // The two rays in ef_cursor_s* meet 12% down the texture. Shear
+        // around that point so both stay attached to the moving cursor.
+        double slope=knobX is double target ? (target-x)/Math.Max(1,knobY+h*(anchor-.12)) : 0;
+        if (knobX is not null || offset.SkewX!=0) offset.SkewX=Math.Atan(slope)*180/Math.PI;
+        offset.TranslateX=x-signed/2-.12*h*slope;
+        offset.TranslateY=lineY-h*anchor;
+        if (view.Opacity!=alpha) view.Opacity=alpha;
+    }
+
+    private void DeckLight(int slot,int frame) {
+        if (deckParts?[slot] is {} part)
+            Show(deckLights[slot],(uint)frame<part.Frames.Length ? part.Frames[frame] : null);
+    }
+
+    private void DrawButtons(ChartTrack notes,int[] slots,double time,bool enabled) {
+        if (deckParts is null) return;
+        Span<int> active=stackalloc int[6];
+        active.Fill(-1);
+        if (enabled) foreach (var note in notes.Visible(time-8d/120,time)) {
+            int lane=(int)note[2],button=lane<4 ? slots[lane] : lane;
+            if ((uint)button>=6 || run?.Grade(note[0],lane)==3) continue;
+            int tick=(int)((time-note[0])*120);
+            active[button]=tick<8 ? tick : note[1]>=time ? 8+((tick-8)/4)%5 : -1;
+        }
+        for (int i=0;i<active.Length;i++) DeckLight(i,active[i]);
+    }
+
+    internal void DrawField(ChartTimeline data,ChartTuning tuning,ChartTrack notes,ChartTrack lasers,
+        int[] slots,double time,double width,double height,double far,ChartVisuals visual) {
+        if (Skin is null) return;
+        LaneTail(width,height,far,visual);
+        bool enabled=tuning.ChartVisuals;
+        DrawButtons(notes,slots,time,enabled);
+        Span<int> pending=stackalloc int[2] { -1,-1 };
+        for (int side=0;side<2;side++) {
+            string? frame=null;
+            double opacity=0;
+            if (enabled && data.Laser_starts is {} heads && side<heads.Length)
+                foreach (var clip in Skin.Notices)
+                    if (clip.Side==side) {
+                        frame=clip.At(heads[side],time,tuning.NoticeMS,out opacity);
+                        if (frame is null || deckParts is null) continue;
+                        int next=ChartTrack.LowerBound(heads[side],time);
+                        double lead=tuning.NoticeMS>0 ? tuning.NoticeMS/1000d : clip.Out/clip.Fps;
+                        if (next<heads[side].Length && heads[side][next]<=time+lead)
+                            pending[side]=14+(int)(Math.Max(0,time+lead-heads[side][next])*30)%9;
+                    }
+            Show(notices[side],frame);
+            if (frame is not null) notices[side].Opacity=opacity;
+        }
+        Span<double> positions=stackalloc double[2] { double.NaN,double.NaN };
+        Span<double> turns=stackalloc double[2];
+        Span<int> turnFrames=stackalloc int[2] { -1,-1 };
+        Span<bool> reverse=stackalloc bool[2] { false,false };
+        bool vivid=theme?.Id==5;
+        int duration=vivid ? 30 : 20;
+        if (enabled) foreach (var laser in lasers.Visible(time-duration/120d,time)) {
+            int side=(int)laser[2];
+            if (laser[1]>laser[0]) {
+                if (time<=laser[1]) positions[side]=laser[3]+(laser[4]-laser[3])*(time-laser[0])/(laser[1]-laser[0]);
+            } else {
+                int step=(int)((time-laser[0])*120);
+                if ((uint)step>=duration) continue;
+                turns[side]=laser[4];
+                reverse[side]=!vivid && laser[4]<laser[3];
+                turnFrames[side]=step;
+                if (step<7) positions[side]=laser[4];
+            }
+        }
+        double deckUnit=unit*tuning.DeckSize/100;
+        double travel=width*(1-2*ChartSurface.LaserHalfWidth);
+        for (int side=0;side<2;side++) {
+            int color=tuning.Lasers[side];
+            bool on=!double.IsNaN(positions[side]);
+            double x=center+travel*(positions[side]-.5);
+            double start=0;
+            if (on && data.Laser_starts is {} chains && side<chains.Length) {
+                var heads=chains[side];
+                int first=ChartTrack.LowerBound(heads,Math.BitIncrement(time))-1;
+                if (first>=0) start=heads[first];
+            }
+            int tick=(int)((time-start)*120);
+            int knob=tick/4;
+            DeckLight(side+6,!on ? pending[side] : knob<8 ? knob : 8+(knob-8)%6);
+            double pulse=1-Math.Abs(tick%60-30)/30d;
+            string? glow=on && !vivid ? colors[color] : null;
+            double? target=null;
+            if (glow is not null && HasDeck) {
+                var lamp=deckLights[6+side];
+                target=deckParts?[6+side] is null ? center+(side==0 ? -420 : 420)*deckUnit :
+                    Canvas.GetLeft(lamp)+lamp.Width/2;
+            }
+            Light(glows[side],glow,x,(140-54.7*pulse)*unit,76.3/350,height:350*unit,knobX:target,knobY:140*deckUnit);
+            Light(flares[side],glow,x,493.85*unit,99.4/350,1-.2*pulse,350*unit,knobX:target,knobY:140*deckUnit);
+            int tone=vivid ? side : color;
+            Light(spins[side],on ? spinKeys[tone][tick%(vivid ? 32 : 30)] : null,x,
+                (vivid ? 450 : 140)*unit,vivid ? 63d/405 : 58.8/126,height:(vivid ? 405 : 126)*unit);
+            string pointer=lights.ContainsKey(cursors[color]) ? cursors[color] : cursors[side];
+            Light(pointers[side],on ? pointer : null,x,120*unit,.5,height:130*unit);
+            Light(rings[side],on && HasDeck && deckParts?[6+side] is null ? (side==0 ? "io_eff_wa_l_10" : "io_eff_wa_R_10") : null,
+                center+(side==0 ? -420 : 420)*deckUnit,352*deckUnit,72d/302);
+            int turn=turnFrames[side];
+            Light(slams[side],turn>=0 ? slamKeys[side][turn] : null,center+travel*(turns[side]-.5),
+                (vivid ? 550 : 500)*unit,vivid ? .5 : .6,height:(vivid ? 400 : 300)*unit,mirror:reverse[side]);
+        }
+        Span<int> steps=stackalloc int[6],modes=stackalloc int[6];
+        steps.Fill(-1);
+        if (enabled) foreach (var note in notes.Visible(time-hits[0].Length/120d,time)) {
+            int lane=(int)note[2],step=(int)((time-note[0])*120);
+            int mode=(run?.Grade(note[0],lane) ?? -1) switch {
+                0=>2,1=>1,2=>0,3=>3,_=>tuning.Display.Judgment==3 ? 1 : tuning.Display.Judgment
+            };
+            modes[lane]=mode;
+            steps[lane]=mode>=0 && (uint)step<hits[mode].Length ? step : -1;
+        }
+        for (int lane=0;lane<6;lane++) {
+            bool fx=lane>=4;
+            int col=fx ? (lane-4)*2 : slots[lane];
+            double offset=(col+(fx ? 1 : .5))/4;
+            double x=center+width*.72*(offset*(1-visual.Split)+(col>=2 ? visual.Split : 0)-.5);
+            int step=steps[lane];
+            Light(flashes[lane],step>=0 && col>=0 ? hits[modes[lane]][step] : null,x,360*unit,.55);
+        }
+    }
+}
