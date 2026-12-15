@@ -11,6 +11,9 @@ public sealed class AnimationLayer : INotifyPropertyChanged
     public string Parent { get; init; } = "";
     public string Name { get; init; } = "";
     public string Detail { get; init; } = "";
+    public string? Name_label { get; init; }
+    public string DisplayName => LabeledName(Name,Name_label);
+    public string DisplayDetail => Tr(Detail);
     public int Level { get; init; }
     public Thickness Indent => new(Math.Min(Level, 8) * 12, 0, 0, 0);
     private bool visible;
@@ -69,8 +72,8 @@ public sealed partial class MainWindow
     {
         if (LayerSearch is null || LayersList is null) return;
         string query = LayerSearch.Text;
-        LayersList.ItemsSource = layerRows.Where(r => query.Length == 0 ? RowExpanded(r) : r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-            || r.Detail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        LayersList.ItemsSource = layerRows.Where(r => query.Length == 0 ? RowExpanded(r) : r.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || r.DisplayDetail.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
         LayersList.SelectedItem = layerRows.FirstOrDefault(r => r.Id == selectedLayerID);
     }
 

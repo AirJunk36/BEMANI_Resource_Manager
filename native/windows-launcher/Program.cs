@@ -8,7 +8,10 @@ namespace BemaniLauncher;
 
 internal static class Program
 {
-    private const string Title = "BEMANI素材管理器";
+    private static readonly bool English = IIDXResourceViewer.LanguagePreference.Read() == "en";
+    internal static string Local(string zh, string en) => English ? en : zh;
+    internal static string Title => Local("BEMANI素材管理器", "BEMANI Resource Manager");
+    private static string Preparing => Local("正在准备首次启动…", "Preparing for first launch…");
     private static readonly byte[] Magic = "BEMANI_BUNDLE_V1"u8.ToArray();
     private const int FooterSize = 16 + 8 + 32;
 
@@ -22,14 +25,14 @@ internal static class Program
     private static int Main(string[] args)
     {
         try {
-            Trace("Launcher started");
+            Trace($"Launcher started: {Title}");
             using var file = File.OpenRead(Environment.ProcessPath!);
-            if (file.Length < FooterSize) throw new InvalidDataException("应用文件不完整，请重新下载。");
+            if (file.Length < FooterSize) throw new InvalidDataException(Local("应用文件不完整，请重新下载。", "The application is incomplete. Download it again."));
             file.Position = file.Length - FooterSize;
             var footer = new byte[FooterSize]; file.ReadExactly(footer);
             long size = BitConverter.ToInt64(footer, 16);
             if (!footer.AsSpan(0, 16).SequenceEqual(Magic) || size <= 0 || size > file.Length - FooterSize)
-                throw new InvalidDataException("应用文件不完整，请重新下载。");
+                throw new InvalidDataException(Local("应用文件不完整，请重新下载。", "The application is incomplete. Download it again."));
             var hash = footer.AsSpan(24, 32).ToArray();
             string id = Convert.ToHexString(hash).ToLowerInvariant();
             string cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BEMANIResourceManager", "runtime");
@@ -41,7 +44,7 @@ internal static class Program
                 while (true) {
                     try { if (mutex.WaitOne(50)) break; }
                     catch (AbandonedMutexException) { break; }
-                    splash.Update("正在启动，请稍候…");
+                    splash.Update(Local("正在启动，请稍候…", "Starting, please wait…"));
                 }
                 try {
                     string marker = Path.Combine(home, ".ready");
@@ -49,14 +52,14 @@ internal static class Program
                             || !File.Exists(Path.Combine(home, ".venv", "Scripts", "python.exe")) || !File.Exists(Path.Combine(home, "backend.py"))) {
                         using var payload = new PayloadStream(file, file.Length - FooterSize - size, size);
                         Trace("Preparing payload");
-                        splash.Update("正在准备首次启动…");
+                        splash.Update(Preparing);
                         // Verify the complete payload before writing or running any executable.
                         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         var buffer = new byte[1024 * 1024];
                         int read;
                         while ((read = payload.Read(buffer)) != 0) { digest.AppendData(buffer, 0, read); splash.Pump(); }
                         if (!CryptographicOperations.FixedTimeEquals(digest.GetHashAndReset(), hash))
-                            throw new InvalidDataException("应用文件校验失败，请重新下载。");
+                            throw new InvalidDataException(Local("应用文件校验失败，请重新下载。", "Verification failed. Download the application again."));
                         payload.Position = 0;
                         string staging = Path.Combine(cacheRoot, id + ".new-" + Guid.NewGuid().ToString("N"));
                         Directory.CreateDirectory(staging);
@@ -79,7 +82,7 @@ internal static class Program
             using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
             start.Environment["BEMANI_LAUNCH_READY"] = readyName;
             for (int attempt = 0; ; attempt++) {
-                using var app = Process.Start(start) ?? throw new IOException("应用未能启动，请重试。");
+                using var app = Process.Start(start) ?? throw new IOException(Local("应用未能启动，请重试。", "Could not start the application. Try again."));
                 Trace("App started: " + app.Id);
                 app.WaitForExit();
                 Trace("App exit: " + app.ExitCode + "; window ready: " + ready.WaitOne(0));
@@ -87,7 +90,7 @@ internal static class Program
                 // Windows ARM can abort native runtime initialization before any
                 // application window exists. Never restart a session after it opens.
                 if (attempt >= 2 || app.ExitCode is not (unchecked((int)0xc0000374) or unchecked((int)0xc000027b)))
-                    throw new IOException($"应用启动失败（{app.ExitCode:X8}），请重试。");
+                    throw new IOException(Local($"应用启动失败（{app.ExitCode:X8}），请重试。", $"Startup failed ({app.ExitCode:X8}). Try again."));
                 Trace("Retrying native runtime initialization");
                 Thread.Sleep(250);
             }
@@ -111,7 +114,7 @@ internal static class Program
             string target = Path.GetFullPath(Path.Combine(staging, name));
             if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || name.Contains(':')
                     || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
-                throw new InvalidDataException("应用包包含无效路径。");
+                throw new InvalidDataException(Local("应用包包含无效路径。", "The application package contains an invalid path."));
             if (name.EndsWith('/')) { Directory.CreateDirectory(target); continue; }
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             using var incoming = entry.Open();
@@ -119,11 +122,11 @@ internal static class Program
             int read;
             while ((read = incoming.Read(buffer)) != 0) {
                 output.Write(buffer, 0, read); done += read;
-                splash.Update($"正在准备首次启动… {Math.Min(100, done * 100 / Math.Max(1, total))}%");
+                splash.Update($"{Preparing} {Math.Min(100, done * 100 / Math.Max(1, total))}%");
             }
         }
         if (!File.Exists(Path.Combine(staging, "IIDXResourceViewer.exe")) || !File.Exists(Path.Combine(staging, "backend.py")))
-            throw new InvalidDataException("应用包缺少必要文件。");
+            throw new InvalidDataException(Local("应用包缺少必要文件。", "Required application files are missing."));
     }
 
     [DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = CharSet.Unicode)]

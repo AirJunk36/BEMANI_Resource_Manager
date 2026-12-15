@@ -194,7 +194,7 @@ struct Live2DEditor: View {
                     }
                     HStack {
                         Picker(tr("动作"), selection: $model.selectedItem) {
-                            ForEach(model.package?.animations ?? []) { Text(tr($0.name)).tag(Optional("a:\($0.id)")) }
+                            ForEach(model.package?.animations ?? []) { Text($0.localizedName).tag(Optional("a:\($0.id)")) }
                         }.frame(maxWidth: 260)
                         Button { model.togglePlay() } label: { Image(systemName: model.isPlaying ? "pause.fill" : "play.fill") }.frame(width: 28)
                         Toggle(tr("循环"), isOn: $model.loop)
@@ -237,13 +237,13 @@ struct Live2DEditor: View {
                     let rows = professional ? all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.key.localizedCaseInsensitiveContains(query) } : Array((common.isEmpty ? all : common).prefix(18))
                     ForEach(rows) { p in
                         VStack(alignment: .leading, spacing: 5) {
-                            HStack { Text(tr(p.name)).lineLimit(1).help(tr(p.key)); Spacer(); Button(tr("重置")) { editor.parameter(p.id, editor.defaults[p.id] ?? p.default) }.controlSize(.mini) }
+                            HStack { Text(p.name).lineLimit(1).help(p.key); Spacer(); Button(tr("重置")) { editor.parameter(p.id, editor.defaults[p.id] ?? p.default) }.controlSize(.mini) }
                             HStack {
                                 Slider(value: Binding(get: { editor.values[p.id] ?? p.value }, set: { editor.parameter(p.id, $0) }), in: p.minimum...max(p.minimum + 0.00001, p.maximum))
                                 Text(tr((editor.values[p.id] ?? p.value).formatted(.number.precision(.fractionLength(2))))).monospacedDigit().frame(width: 60, alignment: .trailing)
                             }
                             if professional {
-                                DisclosureGroup("范围") {
+                                DisclosureGroup(tr("范围")) {
                                     HStack {
                                         LiveNumber(label: "最小", value: p.minimum) { await editor.edit(["operation":"field", "section":"parameters", "index":p.id, "field":"minimum", "value":$0], refresh:false) }
                                         LiveNumber(label: "最大", value: p.maximum) { await editor.edit(["operation":"field", "section":"parameters", "index":p.id, "field":"maximum", "value":$0], refresh:false) }
@@ -259,13 +259,13 @@ struct Live2DEditor: View {
     private var textures: some View {
         List(Array((editor.info?.textures ?? []).enumerated()), id: \.offset) { index, name in
             HStack {
-                Text(tr(name)).lineLimit(2); Spacer(); Button(tr("替换…")) { editor.texture(index) }
+                Text(name).lineLimit(2); Spacer(); Button(tr("替换…")) { editor.texture(index) }
             }.padding(.vertical, 8)
         }
     }
     private var documents: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker(tr("配置"), selection: $editor.document) { ForEach(editor.info?.documents.filter { !$0.hasSuffix(".model3.json") } ?? [], id: \.self) { Text(tr($0)) } }
+            Picker(tr("配置"), selection: $editor.document) { ForEach(editor.info?.documents.filter { !$0.hasSuffix(".model3.json") } ?? [], id: \.self) { Text($0) } }
                 .onChange(of: editor.document) { Task { await editor.loadJSON() } }
             TextEditor(text: $editor.json).font(.system(.caption, design: .monospaced)).scrollContentBackground(.hidden).border(.quaternary)
             HStack { Button(tr("重新载入")) { Task { await editor.loadJSON() } }; Spacer(); Button(tr("应用")) { Task { await editor.edit(["operation":"json", "document":editor.document, "text":editor.json], refresh:false) } }.disabled(editor.busy) }
@@ -275,15 +275,15 @@ struct Live2DEditor: View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(tr("搜索"), text: $query).textFieldStyle(.roundedBorder)
             Picker(tr("元素"), selection: $editor.selected) {
-                ForEach((editor.info?.sections[editor.section] ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { Text(tr($0.name)).tag($0.id) }
+                ForEach((editor.info?.sections[editor.section] ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { Text($0.name).tag($0.id) }
             }.onChange(of: editor.selected) { editor.form = 0; Task { await editor.detail() } }
             HStack {
-                Stepper("关键形 \(editor.form + 1) / \(editor.formCount)", value: $editor.form, in: 0...max(0, editor.formCount - 1)).onChange(of: editor.form) { Task { await editor.detail() } }
+                Stepper(tr("关键形 \(editor.form + 1) / \(editor.formCount)"), value: $editor.form, in: 0...max(0, editor.formCount - 1)).onChange(of: editor.form) { Task { await editor.detail() } }
                 if editor.section == "meshes" { Toggle(tr("UV"), isOn: $editor.uv).onChange(of: editor.uv) { Task { await editor.detail() } } }
             }
             if let keys=editor.details["keys"] as? [[String:Any]],!keys.isEmpty {
                 HStack {
-                    Text(tr(keys.map {"\($0["key"] as? String ?? "") = \(String(format:"%.3g",$0["value"] as? Double ?? 0))"}.joined(separator:" · "))).font(.caption).lineLimit(2).help(tr("当前关键形的参数值"))
+                    Text(keys.map {"\($0["key"] as? String ?? "") = \(String(format:"%.3g",$0["value"] as? Double ?? 0))"}.joined(separator:" · ")).font(.caption).lineLimit(2).help(tr("当前关键形的参数值"))
                     Spacer();Button(tr("预览关键形")) {Task {await editor.previewForm()}}
                 }
             }
@@ -295,7 +295,7 @@ struct Live2DEditor: View {
                                         drag:editor.drag) { id, point in Task { await editor.flush(); await editor.move(id, point) } }
                             .frame(height: 230)
                         HStack {
-                            Stepper("顶点 \(editor.vertex + 1)", value: $editor.vertex, in: 0...max(0,editor.points.count - 1))
+                            Stepper(tr("顶点 \(editor.vertex + 1)"), value: $editor.vertex, in: 0...max(0,editor.points.count - 1))
                             if editor.points.indices.contains(editor.vertex) {
                                 let point = editor.points[editor.vertex]
                                 LiveNumber(label: "X", value: point.x) { await editor.move(editor.vertex, CGPoint(x:$0,y:point.y)) }
@@ -317,11 +317,11 @@ struct Live2DEditor: View {
                     }
                     Picker(tr("父变形器"), selection: Binding(get: { editor.owner["parent"] as? Int ?? -1 }, set: { parent in Task { await editor.edit(["operation":"parent","section":editor.section,"index":editor.selected,"parent":parent]) } })) {
                         Text(tr("无")).tag(-1)
-                        ForEach(editor.info?.sections["deformers"] ?? []) { row in if editor.section != "deformers" || row.id != editor.selected { Text(tr(row.name)).tag(row.id) } }
+                        ForEach(editor.info?.sections["deformers"] ?? []) { row in if editor.section != "deformers" || row.id != editor.selected { Text(row.name).tag(row.id) } }
                     }
                     if editor.section == "meshes" {
                         Picker(tr("贴图"),selection:Binding(get:{editor.owner["texture"] as? Int ?? 0},set:{index in Task {await editor.edit(["operation":"field","section":"meshes","index":editor.selected,"field":"texture","value":index])}})) {
-                            ForEach(Array((editor.info?.textures ?? []).enumerated()),id:\.offset) {index,name in Text(tr(name)).tag(index)}
+                            ForEach(Array((editor.info?.textures ?? []).enumerated()),id:\.offset) {index,name in Text(name).tag(index)}
                         }
                         Picker(tr("混合"),selection:Binding(get:{(editor.owner["flags"] as? Int ?? 0)&3},set:{mode in Task {await editor.edit(["operation":"field","section":"meshes","index":editor.selected,"field":"flags","value":((editor.owner["flags"] as? Int ?? 0)&12)|mode])}})) {
                             Text(tr("正常")).tag(0);Text(tr("加法")).tag(1);Text(tr("正片叠底")).tag(2)
@@ -359,7 +359,7 @@ private struct LiveTransformTools: View {
     @State private var scale = 1.0
     @State private var angle = 0.0
     var body: some View {
-        DisclosureGroup("变换") {
+        DisclosureGroup(tr("变换")) {
             HStack { TextField(tr("X"),value:$dx,format:.number); TextField(tr("Y"),value:$dy,format:.number) }.textFieldStyle(.roundedBorder)
             HStack { TextField(tr("缩放"),value:$scale,format:.number); TextField(tr("旋转"),value:$angle,format:.number); Button(tr("应用")) { Task { await apply(dx,dy,scale,angle) } } }.textFieldStyle(.roundedBorder)
         }
@@ -372,8 +372,8 @@ private struct LiveTriangleTools: View {
     @State private var selected = 0
     @State private var indices = ""
     var body: some View {
-        DisclosureGroup("三角形") {
-            Stepper("三角形 \(selected + 1)",value:$selected,in:0...max(0,triangles.count - 1)).onChange(of:selected) { sync() }
+        DisclosureGroup(tr("三角形")) {
+            Stepper(tr("三角形 \(selected + 1)"),value:$selected,in:0...max(0,triangles.count - 1)).onChange(of:selected) { sync() }
             HStack { TextField(tr("顶点编号（从 1 开始）"),text:$indices).textFieldStyle(.roundedBorder); Button(tr("应用")) { let values = indices.split(whereSeparator: { $0 == "," || $0 == " " }).compactMap { Int($0).map { $0 - 1 } }; Task { await apply(selected,values) } } }
         }.onAppear { sync() }.onChange(of:triangles) { sync() }
     }

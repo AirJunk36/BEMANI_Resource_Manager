@@ -14,9 +14,9 @@ internal sealed class StartupWindow : IDisposable
         if (hidden) return;
         SetProcessDPIAware();
         int x = (GetSystemMetrics(0) - 420) / 2, y = (GetSystemMetrics(1) - 140) / 2;
-        window = CreateWindowEx(0x00000001, "STATIC", "BEMANI素材管理器", 0x00c00000 | 0x10000000,
+        window = CreateWindowEx(0x00000001, "STATIC", Program.Title, 0x00c00000 | 0x10000000,
                                 x, y, 420, 140, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        label = CreateWindowEx(0, "STATIC", "正在启动…", 0x50000001, 12, 36, 390, 36,
+        label = CreateWindowEx(0, "STATIC", Program.Local("正在启动…", "Starting…"), 0x50000001, 12, 36, 390, 36,
                               window, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
         if (Environment.ProcessPath is string executable)
         {

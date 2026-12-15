@@ -92,7 +92,7 @@ final class SongStudio: NSObject, ObservableObject {
     var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
     var visualSelection: [String] {
         audioSelection + [useBGA ? bgaPath : "", useLayer ? layerPath : "", model.renderMode,
-                          String(layerAnimation == -1 ? -2 : layerAnimation), layerState]
+                          String(layerAnimation == -1 ? -2 : layerAnimation), layerState, String(blackKey)]
     }
 
     init(model: ViewerModel) {

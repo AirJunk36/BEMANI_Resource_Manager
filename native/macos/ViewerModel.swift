@@ -58,7 +58,7 @@ final class ViewerModel: ObservableObject {
             songAvailable = package.map { $0.sdvx_song == true || Self.isSongBank($0.path) || $0.assets.contains { $0.kind == "音频包" && Self.isSongBank($0.name) } } ?? false
             animationsByID = Dictionary(uniqueKeysWithValues: (package?.animations ?? []).map { ($0.id, $0) })
             assetsByID = Dictionary(uniqueKeysWithValues: (package?.assets ?? []).map { ($0.id, $0) })
-            contentQuery = nil
+            packageRevision &+= 1
         }
     }
     let preview = PreviewState()
@@ -106,7 +106,7 @@ final class ViewerModel: ObservableObject {
     private var songAvailable = false
     var canExportSong: Bool { songAvailable && !working }
     var hasSongPreview: Bool { package?.song_preview == true }
-    var displayTitle: String { modified ? exportName(title,fallback:"asset",replaced:true) : isSongPreview || previewKind == "empty" ? tr(title) : title }
+    var displayTitle: String { modified ? exportName(title,fallback:"asset",replaced:true) : isSongPreview || previewKind == "empty" ? tr(title) : animation?.localizedName ?? title }
     var isSongPreview: Bool { selectedItem == "song" }
     var canOpenSongStudio: Bool {
         guard !working, let package else { return false }
@@ -116,9 +116,7 @@ final class ViewerModel: ObservableObject {
     }
     private var animationsByID: [Int: AnimationItem] = [:]
     private var assetsByID: [Int: AssetItem] = [:]
-    private var contentQuery: String?
-    private var animationMatches: [AnimationItem] = []
-    private var assetMatches: [String: [AssetItem]] = [:]
+    private(set) var packageRevision = 0
     private var clock: AnyCancellable?
     private var clockInterval: TimeInterval?
     private var lastTimelineUpdate = 0.0
@@ -136,14 +134,6 @@ final class ViewerModel: ObservableObject {
 
     var filteredFiles: [ResourceFile] { library.results.files }
     var versions: [String] { library.versions }
-    private func updateContentMatches() {
-        if contentQuery == assetSearch { return }
-        animationMatches = package?.animations.filter { matching($0.name) } ?? []
-        assetMatches = Dictionary(grouping: package?.assets.filter { matching($0.name) } ?? [], by: \.kind)
-        contentQuery = assetSearch
-    }
-    var filteredAnimations: [AnimationItem] { updateContentMatches(); return animationMatches }
-    func assets(in group: String) -> [AssetItem] { updateContentMatches(); return assetMatches[group] ?? [] }
     var animation: AnimationItem? {
         guard let selection = selectedItem, selection.hasPrefix("a:"), let id = Int(selection.dropFirst(2)) else { return nil }
         return animationsByID[id]
@@ -152,12 +142,10 @@ final class ViewerModel: ObservableObject {
         guard let selection = selectedItem, selection.hasPrefix("f:"), let id = Int(selection.dropFirst(2)) else { return nil }
         return assetsByID[id]
     }
-    var groups: [String] { ["图片", "图集", "音频", "音频包", "视频", "文件"] }
     var canReplaceAsset: Bool { asset?.replaceable == true && !working }
     var modified: Bool { package?.modified == true && package?.format != "live2d" }
     var canUndoReplacement: Bool { package?.can_undo == true && !working && package?.format != "live2d" }
     var draftLabel: String { package?.modified == true ? "副本 · \(package?.change_count ?? 0) 次修改" : "" }
-    func matching(_ name: String) -> Bool { assetSearch.isEmpty || name.localizedCaseInsensitiveContains(assetSearch) }
 
     func request(_ method: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
         guard let backend else { throw BackendError(message: "解析核心不可用，请重新打开应用。") }

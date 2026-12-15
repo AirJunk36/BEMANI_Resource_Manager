@@ -138,26 +138,42 @@ def chart_choices(charts, ratings):
     return sorted(choices, key=lambda item: (order[item["slot"]], not item["included"], item["file"].casefold()))
 
 
-def list_import(charts, database, *, folder=None, table_url=None):
+def list_import(charts, database, *, folder=None, table_url=None, output=None):
     target = inspect_target(database)
-    parsed = load_charts(folder_charts(folder) if folder else charts, for_export=False)
+    warnings = []
+    parsed = load_charts(folder_charts(folder) if folder else charts, for_export=False,
+                         warnings=warnings if folder else None)
     matched = {}
     if table_url:
         from .bms_table import ratings
         matched = ratings(table_url, [chart.path for chart in parsed])
     occupied = occupied_ids(target)
-    default_id = next((mid for mid in range(99999, 89999, -1)
+    if output and Path(output).is_dir():
+        for entry in Path(output).iterdir():
+            if match := re.fullmatch(r"BMS_(\d{5})", entry.name, re.I):
+                occupied.add(int(match[1]))
+    default_id = next((mid for mid in range(99999, 0, -1)
                        if mid not in occupied and not song_exists(target, mid)), None)
     return dict(version=target.version, default_id=default_id, occupied=sorted(occupied),
-                title=bms.song_title(parsed[0].title), artist=parsed[0].artist,
+                title=bms.song_title(parsed[0].title), artist=parsed[0].artist, warnings=warnings,
                 table_matches=len(matched) if table_url else None, charts=chart_choices(parsed, matched))
 
 
-def load_charts(charts, *, for_export=True):
+def load_charts(charts, *, for_export=True, warnings=None):
     paths = list(dict.fromkeys(Path(path).resolve() for path in charts))
     if not paths or (for_export and len(paths) > 10):
         raise ValueError("请选择同一首歌曲的一至十张 BMS 谱面")
-    parsed = [bms.load(path) for path in paths]
+    parsed, indexes = [], {}
+    for path in paths:
+        try:
+            parsed.append(bms.load(path, indexes=indexes))
+        except (OSError, ValueError) as exc:
+            if for_export or warnings is None:
+                raise
+            reason = str(exc) if isinstance(exc, ValueError) else "无法读取谱面文件"
+            warnings.append(f"已跳过谱面 {path.name}：{reason}")
+    if not parsed:
+        raise ValueError(warnings[0])
     if len({(bms.song_title(chart.title).casefold(), chart.artist.strip().casefold()) for chart in parsed}) != 1:
         raise ValueError("请选择同一首歌曲的 BMS 谱面")
     return parsed

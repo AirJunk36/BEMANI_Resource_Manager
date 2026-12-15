@@ -71,7 +71,7 @@
          <x:String>跟随系统</x:String><x:String>浅色</x:String><x:String>深色</x:String>
         </ComboBox>
         <ComboBox x:Name="LanguageChoice" Header="语言" HorizontalAlignment="Stretch" SelectionChanged="Language_Changed">
-         <ComboBoxItem Content="简体中文" Tag="zh-Hans"/><ComboBoxItem Content="English" Tag="en"/>
+         <x:String>简体中文</x:String><x:String>英语</x:String>
         </ComboBox>
         <StackPanel Spacing="6">
          <ComboBox x:Name="AccentChoice" Header="强调色" HorizontalAlignment="Stretch" SelectionChanged="Accent_Changed">
@@ -114,17 +114,21 @@
     <Grid RowSpacing="6">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <TextBlock Text="资源库" FontSize="22"/>
-    <TextBox x:Name="FileSearch" Grid.Row="1" PlaceholderText="搜索文件、路径或乐曲名" TextChanged="Filter_Changed"/>
+    <TextBox x:Name="FileSearch" Grid.Row="1" PlaceholderText="搜索资源库" ToolTipService.ToolTip="搜索文件、路径、乐曲名或作曲家" TextChanged="Filter_Changed"/>
     <Grid Grid.Row="2" RowSpacing="4">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <ComboBox x:Name="Versions" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
      <ComboBox x:Name="Kinds" Grid.Row="1" HorizontalAlignment="Stretch" SelectionChanged="Filter_SelectionChanged"/>
      </Grid>
     <ListView x:Name="FilesList" ItemContainerStyle="{StaticResource MetroListRow}" Grid.Row="3" SelectionMode="Single" SelectionChanged="Files_SelectionChanged">
-     <ListView.ItemTemplate><DataTemplate x:DataType="local:FileEntry"><StackPanel Padding="0,4" Spacing="3" ToolTipService.ToolTip="{x:Bind Path}">
-      <TextBlock Tag="data" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
-      <TextBlock Tag="data" Text="{x:Bind Subtitle}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
-     </StackPanel></DataTemplate></ListView.ItemTemplate>
+     <ListView.ItemTemplate><DataTemplate x:DataType="local:FileEntry"><Grid Padding="0,5" RowSpacing="3" ColumnSpacing="7" ToolTipService.ToolTip="{x:Bind Path}">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{x:Bind KindGlyph}" FontSize="13" AutomationProperties.Name="{x:Bind KindLabel}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <TextBlock Grid.Column="1" Tag="data" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Grid.Column="2" Tag="data" Text="{x:Bind SizeLabel}" FontSize="11" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Tag="data" Text="{x:Bind DirectoryLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+     </Grid></DataTemplate></ListView.ItemTemplate>
     </ListView>
     <TextBlock x:Name="FileCount" Grid.Row="4" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
    </Grid>
@@ -193,7 +197,8 @@
      <local:WrapPanel Grid.Row="1" Spacing="6">
      <Button x:Name="PlayButton" Style="{StaticResource AccentButtonStyle}" Background="{ThemeResource MetroAccentBrush}"
              Foreground="{ThemeResource MetroOnAccentBrush}" Click="Play_Click" AutomationProperties.Name="播放"><SymbolIcon x:Name="PlayIcon" Symbol="Play"/></Button>
-     <Button Content="‹" Click="Previous_Click"/><Button Content="›" Click="Next_Click"/>
+     <Button AutomationProperties.Name="上一帧" ToolTipService.ToolTip="上一帧" Click="Previous_Click"><FontIcon Glyph="&#xE76B;" FontSize="13"/></Button>
+     <Button AutomationProperties.Name="下一帧" ToolTipService.ToolTip="下一帧" Click="Next_Click"><FontIcon Glyph="&#xE76C;" FontSize="13"/></Button>
      <CheckBox x:Name="LoopChoice" Content="循环" IsChecked="True"/>
      <ComboBox x:Name="SpeedChoice" Width="80" SelectionChanged="Speed_Changed"><x:String>0.25×</x:String><x:String>0.5×</x:String><x:String>1×</x:String><x:String>1.5×</x:String><x:String>2×</x:String></ComboBox>
      </local:WrapPanel>
@@ -242,7 +247,7 @@
         <ListView x:Name="LayersList" ItemContainerStyle="{StaticResource MetroListRow}" Grid.Row="2" SelectionMode="Single" SelectionChanged="LayerSelection_Changed"><ListView.ItemTemplate><DataTemplate x:DataType="local:AnimationLayer">
          <Grid Margin="{x:Bind Indent}" ColumnSpacing="3"><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <Button Tag="{x:Bind Id}" Click="FoldLayer_Click" Visibility="{x:Bind GroupVisibility, Mode=OneWay}" Padding="2" MinWidth="22" MinHeight="24"><FontIcon FontFamily="Segoe MDL2 Assets" Glyph="{x:Bind Chevron, Mode=OneWay}" FontSize="11"/></Button>
-          <CheckBox Grid.Column="1" MinWidth="0" Padding="0" IsChecked="{x:Bind Visible, Mode=OneWay}" Checked="Layer_Checked" Unchecked="Layer_Checked" ToolTipService.ToolTip="{x:Bind Id}"><StackPanel><TextBlock Tag="data" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{x:Bind Detail}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/></StackPanel></CheckBox>
+          <CheckBox Grid.Column="1" MinWidth="0" Padding="0" IsChecked="{x:Bind Visible, Mode=OneWay}" Checked="Layer_Checked" Unchecked="Layer_Checked" ToolTipService.ToolTip="{x:Bind Id}"><StackPanel><TextBlock Tag="data" Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis"/><TextBlock Tag="data" Text="{x:Bind DisplayDetail}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/></StackPanel></CheckBox>
          </Grid>
         </DataTemplate></ListView.ItemTemplate></ListView>
         <TextBlock x:Name="LayerStatus" Grid.Row="3" FontSize="12" TextWrapping="Wrap"/>

@@ -87,14 +87,16 @@ class NativeExportTests(unittest.TestCase):
                 for kind,name in [('frame','frame.png'),('sequence','frames'),('webp','animation.webp'),('gif','animation.gif'),('mp4','animation.mp4')]:
                     target=root/name
                     service.dispatch(dict(method='export',kind=kind,animation=0,frame=2,target=str(target),renderer='cpu',resolution='1080p'))
-                    if kind=='frame':self.assertEqual(Image.open(target).size,(11,13))
+                    if kind=='frame':
+                        with Image.open(target) as image:self.assertEqual(image.size,(11,13))
                     elif kind=='sequence':
                         frames=[Image.open(p).convert('RGBA') for p in sorted(target.glob('*.png'))]
                         self.assertEqual([im.size for im in frames],[(19,13)]*3)
                         self.assertEqual([im.getbbox() for im in frames],[(0,0,11,13),(4,0,15,13),(8,0,19,13)])
                     elif kind=='mp4':
                         stat=target.stat();self.assertEqual(video_size(str(target),stat.st_size,stat.st_mtime_ns),(19,13))
-                    else:self.assertEqual(Image.open(target).size,(19,13))
+                    else:
+                        with Image.open(target) as image:self.assertEqual(image.size,(19,13))
                 self.assertEqual(service.package.animations[0].movie.rect,(0,640,0,480))
                 self.assertEqual((service.render(0,0,renderer='cpu')['kind']),'image')
             finally:service.close()
@@ -133,7 +135,7 @@ class NativeExportTests(unittest.TestCase):
                         self.assertGreater(image.pixelColor(102,1).alpha(),0)
                     finally:drawing.close()
                     target=root/'frame.png';service.dispatch(dict(method='export',kind='frame',animation=0,frame=frame,target=str(target),renderer='cpu'))
-                    self.assertEqual(Image.open(target).size,(100,180))
+                    with Image.open(target) as image:self.assertEqual(image.size,(100,180))
                     if service.package.format=='legacy':
                         local=next(i for i,a in enumerate(service.package.animations) if a.name=='K_')
                         info=service.render(local,30,renderer='cpu')

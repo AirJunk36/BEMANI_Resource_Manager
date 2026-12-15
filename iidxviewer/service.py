@@ -319,7 +319,7 @@ class ResourceService:
     def animation_info(self, i, a):
         from .afp_hosts import canvas
         rect = canvas(self.package,a)
-        return {"id": i, "name": a.name, "length": a.length, "fps": a.movie.fps, "width": rect[1] - rect[0], "height": rect[3] - rect[2], "warnings": sorted(a.movie.warnings)}
+        return {"id": i, "name": a.name, "name_label": getattr(a, "name_label", ""), "length": a.length, "fps": a.movie.fps, "width": rect[1] - rect[0], "height": rect[3] - rect[2], "warnings": sorted(a.movie.warnings)}
 
     def asset_info(self, i, a):
         return {"id": i, "name": a.name, "kind": a.kind, "size": a.size or len(a.payload or b""), "details": a.details,
@@ -431,7 +431,7 @@ class ResourceService:
         candidate, selected, messages = self.editor.replace(self.original_path, self.package, asset, request["source"], scope == "file")
         self.accept_package(candidate)
         self.selected_asset = selected
-        self.edit_notice = "已替换。" + " ".join(messages)
+        self.edit_notice = "\n".join(["已替换", *messages])
         return self.info()
 
     def render(self, index, frame, full=False, transport="png", resolution=None, renderer="gpu"):
@@ -593,7 +593,7 @@ class ResourceService:
         if method == "bms_import_info":
             from .bms_import import list_import
             return list_import(request.get("charts", []), request.get("database"), folder=request.get("folder"),
-                               table_url=request.get("table_url"))
+                               table_url=request.get("table_url"), output=request.get("output"))
         if method == "bms_export":
             from .bms_import import export_pack
             return export_pack(request["charts"], request.get("database"), int(request["song_id"]),
@@ -732,7 +732,7 @@ class ResourceService:
             candidate, selected = self.editor.undo(self.original_path, external=resolver.settings if resolver else None)
             self.accept_package(candidate)
             self.selected_asset = selected
-            self.edit_notice = "已撤销替换。"
+            self.edit_notice = "已撤销替换"
             return self.info()
         if method == "save_replacement":
             target = self.destination(request["target"])

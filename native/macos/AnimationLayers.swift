@@ -3,6 +3,8 @@ import SwiftUI
 struct AnimationLayer: Decodable, Identifiable {
     let id: String
     let parent: String
+    let name_label: String?
+    var localizedName: String { displayName(name, label:name_label) }
     let name: String
     let detail: String
     let level: Int
@@ -44,7 +46,7 @@ private struct AnimationLayerList: View {
     private var visibleRows: [AnimationLayer] {
         let closed = collapsed
         let rows = reply?.layers ?? []
-        if !search.isEmpty { return rows.filter { $0.name.localizedCaseInsensitiveContains(search) || $0.detail.localizedCaseInsensitiveContains(search) } }
+        if !search.isEmpty { return rows.filter { $0.localizedName.localizedCaseInsensitiveContains(search) || tr($0.detail).localizedCaseInsensitiveContains(search) } }
         return rows.filter { row in
             var parent = row.parent
             while !parent.isEmpty {
@@ -111,7 +113,7 @@ private struct AnimationLayerList: View {
                     } else { Color.clear.frame(width: 12, height: 1) }
                     Toggle(isOn: Binding(get: { layer.visible }, set: { set(layer.id, $0) })) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(tr(layer.name)).lineLimit(1)
+                            Text(layer.localizedName).lineLimit(1)
                             Text(tr(layer.detail)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }.toggleStyle(.checkbox).help(tr(layer.id))

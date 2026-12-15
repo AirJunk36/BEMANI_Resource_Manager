@@ -14,6 +14,7 @@ from queue import Queue, Empty, Full
 from threading import Event, Thread
 
 import imageio_ffmpeg
+from imageio_ffmpeg._parsing import parse_ffmpeg_header
 
 from .resources import open_package, unwrap_media, media_suffix, VIDEO_EXT, IMAGE_EXT
 from .native_memory import native_scope
@@ -308,9 +309,19 @@ def layer_renderer(path, index, renderer, notes=(), measures=(),state='clear',ga
 
 @lru_cache(maxsize=32)
 def video_metadata(path,size,stamp):
-    stream=imageio_ffmpeg.read_frames(path)
-    try:return next(stream)
-    finally:stream.close()
+    # Probe the first video stream including its display rotation. A read_frames
+    # generator can leave its pipes open when a short clip exits early.
+    try:
+        result = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-nostdin', '-i', str(path),
+                                 '-map', '0:v:0', '-frames:v', '0', '-f', 'null', '-'],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, timeout=15, check=True, creationflags=FLAGS)
+        info = parse_ffmpeg_header(result.stderr.decode('utf8', 'replace'))
+        if min(info['size']) > 0:
+            return info
+    except (subprocess.SubprocessError, IndexError, AttributeError, ValueError):
+        pass
+    raise ValueError('无法读取视频信息')
 
 
 def video_size(path,size,stamp):
@@ -349,14 +360,12 @@ def song_movie(audio, target, cache, options, notes=(), measures=()):
                     scale=min(1,viewport[0]/sw,viewport[1]/sh);render_size=(max(1,round(sw*scale)),max(1,round(sh*scale)))
                 args.extend(['-f','rawvideo','-pix_fmt','rgba','-s',f'{render_size[0]}x{render_size[1]}','-r',str(fps),'-i','pipe:0']); n+=1
                 frames=frames_for(drawing,duration,render_size,fps,bool(options.get('layer_loop',False)) and options.get('_chart_end') is None,layer_offset,True,buffers=True)
-                filters.append(f'[0:v]scale={viewport[0]}:{viewport[1]},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000'+
-                               (',colorkey=black:0.08:0.02' if options.get('layer_black_key') else '')+'[fg]')
+                filters.append(f'[0:v]scale={viewport[0]}:{viewport[1]},format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000[fg]')
             elif layer:
                 if Path(layer).suffix.lower() in IMAGE_EXT: args.extend(['-loop','1'])
                 elif options.get('layer_loop',False) or options.get('layer_animation') == -2: args.extend(['-stream_loop','-1'])
                 args.extend(['-i',str(layer)]); n+=1
-                filters.append(f'[0:v]trim=start={max(0,-layer_offset)},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps={fps},format=rgba' +
-                               (',colorkey=black:0.08:0.02' if options.get('layer_black_key') else '') +
+                filters.append(f'[0:v]trim=start={max(0,-layer_offset)},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps={fps}' +
                                f',tpad=start_duration={max(0,layer_offset)}:stop_mode=add:stop_duration=1800:color=0x00000000[fg]')
             if bga:
                 if options.get('bga_loop',True): args.extend(['-stream_loop','-1'])
@@ -365,12 +374,20 @@ def song_movie(audio, target, cache, options, notes=(), measures=()):
                 n+=1
             else:
                 filters.append(f'color=c=black:s={w}x{h}:r={fps}[bg]')
-            if drawing:
-                filters.append('[bg][fg]overlay=shortest=1:format=auto,format=yuv420p[v]')
-            elif layer:
-                until=options.get('_chart_end')
+            if layer:
+                fg = 'fg'
+                if options.get('layer_black_key'):
+                    # colorkey replaces alpha. Multiply its mask by the original
+                    # alpha to keep translucent edges and transparent padding.
+                    filters.extend(['[fg]split=3[color][original][key]',
+                                    '[original]alphaextract[opacity]',
+                                    '[key]colorkey=black:0.08:0.02,alphaextract[mask]',
+                                    '[opacity][mask]blend=all_mode=multiply[alpha]',
+                                    '[color][alpha]alphamerge[keyed]'])
+                    fg = 'keyed'
+                until = None if drawing else options.get('_chart_end')
                 enabled='' if until is None else f":enable='lt(t,{max(0,until+layer_offset)})'"
-                filters.append('[bg][fg]overlay=shortest=1:format=auto'+enabled+',format=yuv420p[v]')
+                filters.append(f'[bg][{fg}]overlay=shortest=1:format=auto'+enabled+',format=yuv420p[v]')
             else:
                 filters.append('[bg]format=yuv420p[v]')
             args.extend(['-i',str(audio),'-filter_complex',';'.join(filters),'-map','[v]','-map',f'{n}:a:0',

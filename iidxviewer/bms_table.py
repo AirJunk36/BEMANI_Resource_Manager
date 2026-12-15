@@ -76,7 +76,7 @@ def table_json(text):
 def ratings(url, paths):
     base, text = download(url.strip())
     page = TablePage()
-    if text.lstrip().startswith("<"):
+    if text.lstrip("\ufeff \r\n\t").startswith("<"):
         page.feed(text)
         if not page.header:
             raise ValueError("网页没有 BMS 难度表")

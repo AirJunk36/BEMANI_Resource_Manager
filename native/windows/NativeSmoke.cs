@@ -402,7 +402,7 @@ public sealed partial class MainWindow
             string previousLanguage=I18n.Code;var languagePackage=package;int languageFrame=frame;
             ready=false;LanguageChoice.SelectedIndex=1;ready=true;
             I18n.SetLanguage("en",false);ApplyLanguage();
-            if(Title!="BEMANI Resource Manager"||FileSearch.PlaceholderText!="Search files, paths, songs or composers"||I18n.Tr("副本 · 3 次修改")!="Copy · 3 changes")throw new Exception("English interface translation failed");
+            if(Title!="BEMANI Resource Manager"||FileSearch.PlaceholderText!="Search library"||I18n.Tr("副本 · 3 次修改")!="Copy · 3 changes")throw new Exception("English interface translation failed");
             if(!Equals(SettingsButton.Content,"Settings") || !Equals(ThemeChoice.Header,"Appearance") || !Equals(LanguageChoice.Header,"Language")
                 || !Equals(AccentChoice.Header,"Accent color") || preset.DisplayName!="Cobalt")
                 throw new Exception("The settings pane was not localized");
@@ -412,6 +412,29 @@ public sealed partial class MainWindow
             checks["english_parser_errors"]=true;
             if(I18n.ExportName("日本語","song_1",true)!="song_1_replaced" || I18n.ExportName("title_replaced",replaced:true)!="title_replaced")throw new Exception("English replacement/export names failed");
             if(new ContentItem("正常","","animation",0).DisplayName!="正常")throw new Exception("Localization changed an animation name");
+            if(I18n.Tr("动画：正常\r\n图像：完成\n  depth 3 [遮罩至 depth 5]")!="Animation: 正常\nImage: 完成\n  depth 3 [mask through depth 5]")
+                throw new Exception("Localization changed authored names in the layer report");
+            if(new ContentItem("默认姿态","","animation",0,NameLabel:"默认姿态").DisplayName!="Default pose"
+                || new ContentItem("表情 · 正常","","animation",1,NameLabel:"表情").DisplayName!="Expression · 正常"
+                || new ContentItem("track","音频 · 编号 4 · SD9","asset",1).DisplaySubtitle!="Audio · ID 4 · SD9"
+                || new AnimationLayer { Name="图层 6", Name_label="图层", Detail="几何" } is not { DisplayName:"Layer 6", DisplayDetail:"Geometry" }
+                || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(BackgroundChoice)!="Preview background"
+                || I18n.Tr("已替换\n图片：24 × 24")!="Replaced\nImage: 24 × 24")
+                throw new Exception("Generated labels or replacement notices were not localized");
+            if(I18n.Tr("已跳过谱面 extra.bms：暂不支持带随机分支的 BMS 谱面").Contains("谱面"))throw new Exception("BMS warning language");
+            if(new AnimationItem(0,"默认姿态",1,60,32,32,[],"默认姿态").DisplayName!="Default pose"
+                || new ContentItem("demo","动画 · 1 帧","animation",0).DisplaySubtitle!="Animation · 1 frame"
+                || I18n.Tr("简体中文")!="Simplified Chinese" || I18n.Tr("英语")!="English")
+                throw new Exception("Editor or language menu translation failed");
+            var directoryRow = new FileEntry(@"C:\game\data\graphic\title.ifs","data/graphic/title.ifs","title.ifs","27+","动画/图像资源",1048576);
+            if(directoryRow.DirectoryLabel!=@"data\graphic" || directoryRow.SizeLabel!="1 MB" || directoryRow.KindLabel!="Animation / Images")
+                throw new Exception("File row lost its folder, category or size");
+            checks["localized_generated_labels"]=true;
+            var bmsChart=new BmsChart("demo.bms","demo.bms",0,5,true,"",[new(0,"SP HYPER"),new(1,"SP NORMAL"),new(2,"SP ANOTHER")]);
+            var recommended=bmsChart with { Slot=1 };
+            if(recommended.KeepEdits(bmsChart,2,9,false) is not { Slot:2,Level:9,Included:false }
+                || recommended.KeepEdits(bmsChart,0,5,true).Slot != 1)throw new Exception("Refreshing difficulty reset a BMS edit");
+            checks["bms_manual_edits"]=true;
             Root.UpdateLayout();
             if(AppHeading.ActualHeight>48||PreviewGrid.ActualHeight<60)throw new Exception("English heading compressed the preview");
             var headerButtons = HeaderCommands.Children.OfType<Microsoft.UI.Xaml.Controls.Control>()
@@ -433,7 +456,7 @@ public sealed partial class MainWindow
             string englishScreenshot=Path.Combine(testRoot,"interface-en.png");File.WriteAllBytes(englishScreenshot,Array.Empty<byte>());await CapturePreview(englishScreenshot);
             ready=false;LanguageChoice.SelectedIndex=previousLanguage=="en"?1:0;ready=true;
             I18n.SetLanguage(previousLanguage,false);ApplyLanguage();
-            if(Title!="BEMANI素材管理器"||FileSearch.PlaceholderText!="搜索文件、路径或乐曲名")throw new Exception("Chinese interface restore failed");
+            if(Title!="BEMANI素材管理器"||FileSearch.PlaceholderText!="搜索资源库" || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(BackgroundChoice)!="预览背景")throw new Exception("Chinese interface restore failed");
             if(!ReferenceEquals(package,languagePackage)||frame!=languageFrame)throw new Exception("Language switch reloaded the asset");
             checks["english_and_chinese_interface"]=true;
             checks["ok"] = true;

@@ -119,10 +119,26 @@ public sealed class Backend : IDisposable
 
 public sealed record FileEntry(string Path, string Relative, string Name, string Version, string Kind, long Size, string? Song_title = null)
 {
-    public string Subtitle => $"{Relative} · {Tr(Kind)} · {Size / 1024.0:0.0} KB";
+    public string DirectoryLabel {
+        get {
+            var directory = System.IO.Path.GetDirectoryName(Relative);
+            return string.IsNullOrEmpty(directory) ? System.IO.Path.GetDirectoryName(Path) ?? Relative : directory.Replace('/','\\');
+        }
+    }
+    public string KindLabel => Tr(Kind);
+    public string KindGlyph => Kind switch { "音频类文件" => "\uE8D6", "BGA" => "\uE8B2", _ => "\uE91B" };
+    public string SizeLabel => Size switch {
+        < 1024 => $"{Size} B",
+        < 1024 * 1024 => $"{Size / 1024d:0.#} KB",
+        < 1024 * 1024 * 1024 => $"{Size / 1048576d:0.#} MB",
+        _ => $"{Size / 1073741824d:0.##} GB"
+    };
 }
 public sealed record ScanReply(string Root, List<FileEntry> Files);
-public sealed record AnimationItem(int Id, string Name, int Length, double Fps, int Width, int Height, List<string> Warnings);
+public sealed record AnimationItem(int Id, string Name, int Length, double Fps, int Width, int Height, List<string> Warnings, string? Name_label = null)
+{
+    public string DisplayName => LabeledName(Name,Name_label);
+}
 public sealed record AssetItem(int Id, string Name, string Kind, long Size, string Details, bool Replaceable = false);
 public sealed record PackageInfo(string Path, List<AssetItem> Assets, List<AnimationItem> Animations, List<string> Warnings,
     bool Modified = false, int Change_count = 0, bool Can_undo = false, string? Selected_asset = null, string? Edit_notice = null, EngineInfo? Engine = null, string? Format = null, bool Song_preview = false,
@@ -142,10 +158,10 @@ public sealed record PreviewReply(string Kind, string? Path, int? Frame, string?
 public sealed record RendererInfo(bool Hardware, string? Api, string? Device, string? Reason);
 public sealed record ExportReply(string Path);
 public sealed record AudioExportInfo(string Name);
-public sealed record ContentItem(string Name, string Subtitle, string Type, int Index, string Group = "", bool IsHeader = false, bool Expanded = true)
+public sealed record ContentItem(string Name, string Subtitle, string Type, int Index, string Group = "", bool IsHeader = false, bool Expanded = true, string? NameLabel = null)
 {
-    public string DisplayName=>IsHeader ? Tr(Group)+Name[Name.LastIndexOf(" · ",StringComparison.Ordinal)..] : Type=="song" ? Tr(Name) : Name;
-    public string DisplaySubtitle=>Type=="asset"&&Subtitle.Contains(" · ") ? Tr(Subtitle[..Subtitle.IndexOf(" · ",StringComparison.Ordinal)])+Subtitle[Subtitle.IndexOf(" · ",StringComparison.Ordinal)..] : Tr(Subtitle);
+    public string DisplayName=>IsHeader ? Tr(Group)+Name[Name.LastIndexOf(" · ",StringComparison.Ordinal)..] : Type=="song" ? Tr(Name) : LabeledName(Name,NameLabel);
+    public string DisplaySubtitle=>Type=="asset"&&Subtitle.Contains(" · ") ? string.Join(" · ",Subtitle.Split(" · ",2).Select(Tr)) : Tr(Subtitle);
     public string HeaderGlyph => Expanded ? "\uE70D" : "\uE76C";
     public Microsoft.UI.Xaml.Visibility HeaderVisibility => IsHeader ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
 }

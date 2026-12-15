@@ -81,11 +81,18 @@ struct SongExportView: View {
                             Toggle(tr("Layer"),isOn:$studio.useLayer).disabled(studio.layerPath.isEmpty)
                             Toggle(tr("循环"),isOn:$model.loop)
                             Spacer()
-                            Menu(tr("选择素材")) { Button(tr("BGA…")) { studio.choose("bga") }; Button(tr("Layer…")) { studio.choose("layer") } }
+                            Menu(tr("选择素材")) {
+                                Button(tr("BGA…")) { studio.choose("bga") }
+                                Button(tr("Layer…")) { studio.choose("layer") }
+                                if studio.useLayer {
+                                    Divider()
+                                    Toggle(tr("黑色透明"),isOn:$studio.blackKey)
+                                }
+                            }
                         }.toggleStyle(.checkbox) }
                         if studio.useLayer && !studio.layerChoices.isEmpty {
                             HStack {
-                                Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text(tr($0.name)).tag($0.id) } }
+                                Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text($0.id == -2 ? tr($0.name) : $0.name).tag($0.id) } }
                                 if studio.poorDuration > 0 { Button("POOR",action:studio.previewPOOR) }
                             }
                             layerStateSettings
@@ -95,18 +102,18 @@ struct SongExportView: View {
                         Picker(tr("来源"),selection:$studio.originalAudio) { Text(tr("完整乐曲")).tag(false); Text(tr("原音轨")).tag(true) }.pickerStyle(.segmented)
                     }
                     if studio.originalAudio {
-                        Text(tr(studio.originalAsset?.name ?? "")).lineLimit(1)
+                        Text(studio.originalAsset?.name ?? "").lineLimit(1)
                         Text(tr("原格式：\(URL(fileURLWithPath:studio.originalName).pathExtension.uppercased())")).font(.caption).foregroundStyle(.secondary)
                     } else {
                     HStack {
                         if !studio.songs.isEmpty {
-                            Picker(tr("对应乐曲"),selection:$studio.songPath) { ForEach(studio.songs) { Text(tr($0.name)).tag($0.path) } }
+                            Picker(tr("对应乐曲"),selection:$studio.songPath) { ForEach(studio.songs) { Text($0.name).tag($0.path) } }
                         }
                         Spacer(); Button(tr("选择乐曲…"),action:studio.chooseSong)
                     }
                     if let info = studio.info {
                         HStack {
-                            Picker(tr("音频包"),selection:$studio.bank) { ForEach(info.banks) { Text(tr($0.name)).tag($0.id) } }
+                            Picker(tr("音频包"),selection:$studio.bank) { ForEach(info.banks) { Text($0.name).tag($0.id) } }
                             Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
                             Button(tr("选择谱面…")) { studio.choose("chart") }
                             if studio.isSDVX { Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects) }
@@ -198,7 +205,7 @@ struct SongExportView: View {
                 Toggle(tr("循环"),isOn:$studio.layerLoop).disabled(studio.layerAnimation == -2)
                 Text(tr("偏移（秒）")); TextField(tr("0"),value:$studio.layerOffset,format:.number).frame(width:85)
                 if studio.useLayer && !studio.layerChoices.isEmpty {
-                    Picker(tr("Layer 动画"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text(tr($0.name)).tag($0.id) } }
+                    Picker(tr("Layer 动画"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text($0.id == -2 ? tr($0.name) : $0.name).tag($0.id) } }
                 }
                 Toggle(tr("黑色透明"),isOn:$studio.blackKey)
             }

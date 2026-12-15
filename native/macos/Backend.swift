@@ -165,6 +165,8 @@ struct ResourceFile: Decodable, Identifiable, Sendable {
 }
 struct ScanResult: Decodable { let root: String; let files: [ResourceFile] }
 struct AnimationItem: Decodable, Identifiable {
+    let name_label: String?
+    var localizedName: String { displayName(name, label:name_label) }
     let id: Int
     let name: String
     let length: Int

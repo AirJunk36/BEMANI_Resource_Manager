@@ -30,7 +30,7 @@ public sealed class WrapPanel : Panel
             if (child.Visibility == Visibility.Collapsed) continue;
             double childWidth = Math.Min(availableWidth, child.DesiredSize.Width);
             if (rowWidth > 0 && rowWidth + Spacing + childWidth > availableWidth) {
-                if (arrange) ArrangeRow(first, index, availableWidth, rowWidth, y);
+                if (arrange) ArrangeRow(first, index, availableWidth, rowWidth, rowHeight, y);
                 width = Math.Max(width, rowWidth);
                 y += rowHeight + Spacing;
                 rowWidth = rowHeight = 0;
@@ -40,11 +40,11 @@ public sealed class WrapPanel : Panel
             rowWidth += childWidth;
             rowHeight = Math.Max(rowHeight, child.DesiredSize.Height);
         }
-        if (arrange) ArrangeRow(first, Children.Count, availableWidth, rowWidth, y);
+        if (arrange) ArrangeRow(first, Children.Count, availableWidth, rowWidth, rowHeight, y);
         return new Size(Math.Max(width, rowWidth), y + rowHeight);
     }
 
-    private void ArrangeRow(int first, int end, double availableWidth, double rowWidth, double y)
+    private void ArrangeRow(int first, int end, double availableWidth, double rowWidth, double rowHeight, double y)
     {
         double start = AlignRight ? Math.Max(0, availableWidth - rowWidth) : 0;
         double used = 0;
@@ -53,7 +53,13 @@ public sealed class WrapPanel : Panel
             if (child.Visibility == Visibility.Collapsed) continue;
             double width = Math.Min(availableWidth, child.DesiredSize.Width);
             if (used > 0) used += Spacing;
-            child.Arrange(new Rect(start + used, y, width, child.DesiredSize.Height));
+            double spare = Math.Max(0, rowHeight - child.DesiredSize.Height);
+            double offset = (child as FrameworkElement)?.VerticalAlignment switch {
+                VerticalAlignment.Bottom => spare,
+                VerticalAlignment.Center => spare / 2,
+                _ => 0
+            };
+            child.Arrange(new Rect(start + used, y + offset, width, child.DesiredSize.Height));
             used += width;
         }
     }

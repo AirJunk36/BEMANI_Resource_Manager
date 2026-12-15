@@ -15,4 +15,7 @@
     <ApplicationIcon>../assets/Application.ico</ApplicationIcon>
     <DebugType>none</DebugType>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../windows/LanguagePreference.cs" Link="LanguagePreference.cs" />
+  </ItemGroup>
 </Project>

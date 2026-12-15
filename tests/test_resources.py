@@ -174,9 +174,11 @@ class RealResourceTests(unittest.TestCase):
             self.service.dispatch({"method": "export", "kind": "frame", "animation": 0, "target": str(self.effect.parent / "should_not_exist.png")})
 
     def test_sd9_2dx_s3p_decode_to_native_audio(self):
-        paths = [next((ROOT / "20_tricoro").rglob("*.sd9")), next((ROOT / "20_tricoro").rglob("*.2dx")), next((ROOT / "33_Sparkle_Shower").rglob("*.s3p"))]
-        for path in paths:
-            with self.subTest(path=path.name):
+        for version, pattern in [("20_tricoro", "*.sd9"), ("20_tricoro", "*.2dx"), ("33_Sparkle_Shower", "*.s3p")]:
+            with self.subTest(version=version, pattern=pattern):
+                path = next((ROOT / version).rglob(pattern), None)
+                if path is None:
+                    self.skipTest(f"No {pattern} fixture in {version}")
                 before = digest(path)
                 info = self.service.open(path)
                 self.assertTrue(info["assets"])
@@ -189,6 +191,8 @@ class RealResourceTests(unittest.TestCase):
 
     def test_wmv_becomes_native_mp4(self):
         paths = list((ROOT / "20_tricoro/data/movie").glob("*.wmv"))
+        if not paths:
+            self.skipTest("No WMV fixture in 20_tricoro")
         path = min(paths, key=lambda p: p.stat().st_size)
         before = digest(path)
         self.service.open(path)

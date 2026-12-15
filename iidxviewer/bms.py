@@ -9,6 +9,7 @@ from functools import cached_property
 from pathlib import Path, PurePosixPath
 import re
 import struct
+from unicodedata import normalize
 
 from .song import CHART_NAMES, MAX_SECONDS
 
@@ -18,7 +19,7 @@ LANES = {"1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 7, "8": 5, "9": 6}
 SLOTS = ((3, 1, 0, 2, 4), (9, 7, 6, 8, 10))
 DIFFICULTIES = dict(beginner=1, normal=2, hyper=3, another=4, insane=5, leggendaria=5)
 SHORT_DIFFICULTIES = dict(b=1, n=2, h=3, a=4, i=5, l=5)
-CHART_TAG = re.compile(r"(?:[\[(]([^\[\]()]+)[\])]|\s+-\s+([^\[\]()]+))\s*$")
+CHART_TAG = re.compile(r"(?:[\[(［（【]([^\[\]()［］（）【】]+)[\])］）】]|\s+-\s+([^\[\]()]+))\s*$")
 DATA = re.compile(r"^#(\d{3})([0-9A-Z]{2})\s*:\s*(\S+)\s*$", re.I)
 HEADER = re.compile(r"^#([0-9A-Z]+)\s+(.+?)\s*$", re.I)
 PAIR = re.compile(r"(?:[0-9A-Z]{2})+", re.I)
@@ -60,7 +61,7 @@ class Chart:
             return True
         if self.player in {"1", "2", "4"}:
             return False
-        mode = " ".join((self.path.stem, self.subtitle, chart_tag(self.title)))
+        mode = normalize("NFKC", " ".join((self.path.stem, self.subtitle, chart_tag(self.title))))
         return bool(re.search(r"(?<![a-z0-9])(?:dp[bnhail]?|(?:10|14)\s*k(?:ey)?s?)(?![a-z0-9])", mode, re.I))
 
 
@@ -72,7 +73,7 @@ def difficulty_id(value):
 
 
 def named_difficulty(value):
-    for token in reversed(re.findall(r"[a-z0-9]+", value.casefold())):
+    for token in reversed(re.findall(r"[a-z0-9]+", normalize("NFKC", value).casefold())):
         if token in DIFFICULTIES:
             return DIFFICULTIES[token]
         if len(token) == 3 and token[:2] in {"sp", "dp"} and token[-1] in SHORT_DIFFICULTIES:
@@ -140,7 +141,16 @@ def read_lines(path):
     return headers, measures, rows
 
 
-def referenced_file(folder, filename, *, audio=False):
+def file_index(directory):
+    names, audio = defaultdict(list), defaultdict(list)
+    for path in directory.iterdir():
+        names[path.name.casefold()].append(path)
+        if path.suffix.casefold() in AUDIO_EXTENSIONS:
+            audio[path.stem.casefold()].append(path)
+    return names, audio
+
+
+def referenced_file(folder, filename, *, audio=False, indexes=None):
     parts = PurePosixPath(filename.strip().strip('"').replace("\\", "/"))
     if parts.is_absolute() or ".." in parts.parts or any(":" in p for p in parts.parts):
         raise ValueError(f"BMS 素材路径无效：{filename}")
@@ -149,11 +159,16 @@ def referenced_file(folder, filename, *, audio=False):
         exact = path / part
         if not exact.exists():
             try:
-                siblings = list(path.iterdir())
-                matches = [p for p in siblings if p.name.casefold() == part.casefold()]
+                # BMS packs often replace every .wav with .ogg. Scan each
+                # directory at most once per import, never across requests.
+                if indexes is None:
+                    indexes = {}
+                if path not in indexes:
+                    indexes[path] = file_index(path)
+                names, sounds = indexes[path]
+                matches = names.get(part.casefold(), ())
                 if not matches and audio and index == len(parts.parts) - 1:
-                    matches = [p for p in siblings if p.suffix.casefold() in AUDIO_EXTENSIONS
-                               and p.stem.casefold() == Path(part).stem.casefold()]
+                    matches = sounds.get(Path(part).stem.casefold(), ())
             except OSError:
                 matches = []
             if len(matches) != 1:
@@ -167,7 +182,9 @@ def referenced_file(folder, filename, *, audio=False):
     return path
 
 
-def load(path):
+def load(path, *, indexes=None):
+    if indexes is None:
+        indexes = {}
     path = Path(path).resolve(strict=True)
     if path.suffix.lower() not in EXTENSIONS or not path.is_file():
         raise ValueError("请选择 BMS、BME 或 BML 谱面")
@@ -209,7 +226,7 @@ def load(path):
             filename = headers.get("WAV" + code)
             if not filename:
                 raise ValueError(f"BMS 未定义键音 WAV{code}")
-            files[code] = referenced_file(path.parent, filename, audio=True)
+            files[code] = referenced_file(path.parent, filename, audio=True, indexes=indexes)
         return files[code]
 
     hold_start, last_note = {}, {}
@@ -286,7 +303,7 @@ def load(path):
         value = headers.get("BMP" + bga[0][2], "")
         if Path(value).suffix.lower() in {".mp4", ".m4v", ".wmv", ".avi", ".mov", ".webm", ".mpg", ".mpeg"}:
             try:
-                video = referenced_file(path.parent, value)
+                video = referenced_file(path.parent, value, indexes=indexes)
             except ValueError:
                 pass
     def integer(key, default):

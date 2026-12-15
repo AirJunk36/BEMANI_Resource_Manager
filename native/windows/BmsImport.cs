@@ -6,9 +6,16 @@ using static IIDXResourceViewer.I18n;
 namespace IIDXResourceViewer;
 
 public sealed record BmsSlot(int Id, string Name);
-public sealed record BmsChart(string Path, string File, int Slot, int Level, bool Included, string Table_level, List<BmsSlot> Slots);
+public sealed record BmsChart(string Path, string File, int Slot, int Level, bool Included, string Table_level, List<BmsSlot> Slots)
+{
+    public BmsChart KeepEdits(BmsChart original, int slot, int level, bool included) => this with {
+        Slot = slot != original.Slot && Slots.Any(s => s.Id == slot) ? slot : Slot,
+        Level = level != original.Level ? level : Level,
+        Included = included != original.Included ? included : Included
+    };
+}
 public sealed record BmsSource(string Title, string Artist, int Version, int? Default_id, List<int> Occupied,
-                               int? Table_matches, List<BmsChart> Charts);
+                               int? Table_matches, List<BmsChart> Charts, List<string> Warnings);
 public sealed record BmsExportReply(string Folder, List<string> Warnings);
 
 public sealed partial class MainWindow
@@ -51,7 +58,7 @@ public sealed partial class MainWindow
             Busy(true, "正在读取 BMS…");
             Task<BmsSource> ReadSource(string reference, string tableUrl = "") =>
                 worker.Request<BmsSource>("bms_import_info", new() {
-                    ["folder"] = folder.Path, ["database"] = reference, ["table_url"] = tableUrl
+                    ["folder"] = folder.Path, ["database"] = reference, ["table_url"] = tableUrl, ["output"] = output.Path
                 });
             BmsSource source;
             try {
@@ -81,16 +88,17 @@ public sealed partial class MainWindow
         var referenceLabel = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, Tag = "data" };
         var changeDb = new Button { Content = Tr("参考曲库") };
         var resetDb = new Button { Content = Tr("用内置曲库") };
-        var referenceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var referenceRow = new WrapPanel { Spacing = 8 };
         referenceRow.Children.Add(changeDb);
         referenceRow.Children.Add(resetDb);
         var table = new TextBox { Header = Tr("联网难度表"), PlaceholderText = "https://",
                                   MinWidth = 275 };
         var fetch = new Button { Content = Tr("获取难度表"), VerticalAlignment = VerticalAlignment.Bottom };
-        var tableRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var tableRow = new WrapPanel { Spacing = 8 };
         tableRow.Children.Add(table);
         tableRow.Children.Add(fetch);
         var tableStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        var warnings = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         var rows = new StackPanel { Spacing = 8 };
         var fields = new List<(BmsChart Chart, CheckBox Include, ComboBox Slot, ComboBox Level)>();
         var body = new StackPanel { Spacing = 12 };
@@ -99,6 +107,7 @@ public sealed partial class MainWindow
         body.Children.Add(referenceRow);
         body.Children.Add(tableRow);
         body.Children.Add(tableStatus);
+        body.Children.Add(warnings);
         body.Children.Add(box);
         body.Children.Add(new TextBlock { Text = Tr("谱面 · 难度槽 · 等级") });
         body.Children.Add(rows);
@@ -125,19 +134,33 @@ public sealed partial class MainWindow
 
         void Apply(BmsSource info)
         {
+            if (box.Text.Length == 0 || box.Text == source.Default_id?.ToString())
+                box.Text = info.Default_id?.ToString() ?? "";
+            source = info;
             title.Text = $"{info.Title} · {info.Artist} · IIDX {info.Version}";
             referenceLabel.Text = database.Length == 0 ? Tr("内置 IIDX 34 曲库") : database;
             resetDb.Visibility = database.Length > 0 && hasDefault ? Visibility.Visible : Visibility.Collapsed;
             occupied = info.Occupied.ToHashSet();
+            warnings.Text = string.Join("\n", info.Warnings.Select(Tr));
+            warnings.Visibility = info.Warnings.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var previous = fields.ToDictionary(f => f.Chart.Path);
             rows.Children.Clear();
             fields.Clear();
-            foreach (var chart in info.Charts) {
+            foreach (var suggestion in info.Charts) {
+                var chart = suggestion;
+                var selected = chart;
+                if (previous.TryGetValue(chart.Path, out var old) && old.Slot.SelectedIndex >= 0) {
+                    if (info.Table_matches is null && chart.Slots.SequenceEqual(old.Chart.Slots)) chart = old.Chart;
+                    selected = chart.KeepEdits(old.Chart, old.Chart.Slots[old.Slot.SelectedIndex].Id,
+                                               old.Level.SelectedIndex + 1, old.Include.IsChecked == true);
+                }
                 string text = chart.Table_level.Length == 0 ? chart.File : $"{chart.File} · {chart.Table_level}";
                 var include = new CheckBox { Content = new TextBlock { Text = text, Tag = "data",
-                    TextTrimming = TextTrimming.CharacterEllipsis }, IsChecked = chart.Included, MinWidth = 0 };
+                    TextTrimming = TextTrimming.CharacterEllipsis }, IsChecked = selected.Included, MinWidth = 0 };
+                ToolTipService.SetToolTip(include, text);
                 var slot = new ComboBox { ItemsSource = chart.Slots.Select(x => x.Name).ToList(), MinWidth = 144,
-                                          SelectedIndex = chart.Slots.FindIndex(x => x.Id == chart.Slot) };
-                var level = new ComboBox { ItemsSource = Enumerable.Range(1, 12).ToList(), SelectedIndex = chart.Level - 1 };
+                                          SelectedIndex = chart.Slots.FindIndex(x => x.Id == selected.Slot) };
+                var level = new ComboBox { ItemsSource = Enumerable.Range(1, 12).ToList(), SelectedIndex = selected.Level - 1 };
                 var row = new Grid { ColumnSpacing = 8 };
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

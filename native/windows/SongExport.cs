@@ -8,7 +8,7 @@ using Windows.Storage.Pickers;
 
 namespace IIDXResourceViewer;
 
-public sealed record SongBank(string Id, string Name) { public string DisplayName=>Tr(Name); }
+public sealed record SongBank(string Id, string Name);
 public sealed record SongChart(int Id, string Name, string? Bank = null) { public string DisplayName=>Tr(Name); }
 public sealed record SongInfo(List<SongBank> Banks, string Bank, List<SongChart> Charts, bool Needs_chart,
     bool Sdvx = false, int? Default_chart = null);
@@ -27,7 +27,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private readonly AssetItem? originalAsset;
     private AudioExportInfo? originalInfo;
     private readonly ComboBox audioSource = new() { Header = Tr("来源"), ItemsSource = new[] { "完整乐曲", "原音轨" }, SelectedIndex = 0, Visibility = Visibility.Collapsed };
-    private readonly TextBlock originalLabel = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+    private readonly TextBlock originalLabel = new() { Tag = "data", TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly StackPanel songSettings = new() { Spacing = 10 };
     public bool OriginalAudio => audioSource.SelectedIndex == 1;
     private CancellationTokenSource? cancellation;
@@ -46,7 +46,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private readonly ComboBox mode = new() { ItemsSource = new[] { "音频", "视频" }, SelectedIndex = 0, Width = 150, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly WrapPanel commands = new() { Spacing = 6 };
     private readonly ComboBox songs = new() { Header = Tr("对应乐曲"), DisplayMemberPath = "Name", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
-    private readonly ComboBox banks = new() { Header = Tr("音频包"), DisplayMemberPath = "DisplayName", MinWidth = 240, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox banks = new() { Header = Tr("音频包"), DisplayMemberPath = "Name", MinWidth = 240, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox charts = new() { Header = Tr("谱面"), DisplayMemberPath = "DisplayName", MinWidth = 150 };
     private readonly CheckBox chartEffects = new() { Content = Tr("谱面音效"), IsChecked = true, Visibility = Visibility.Collapsed };
     private readonly ComboBox layers = new() { Header = Tr("Layer 动画"), DisplayMemberPath = "DisplayName", Visibility = Visibility.Collapsed, MinWidth = 160 };
@@ -94,8 +94,8 @@ internal sealed class SongStudioPane : Grid, IDisposable
     private static NumberBox OffsetBox() => new() { Header = Tr("偏移（秒）"), Value = 0, Minimum = -1800, Maximum = 1800, Width = 125, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
     private static TextBox PathInput(string placeholder) => new() { PlaceholderText = Tr(placeholder), HorizontalAlignment = HorizontalAlignment.Stretch };
     private static string InputPath(string path) => Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
-    private static StackPanel Row(params UIElement[] children) {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+    private static WrapPanel Row(params UIElement[] children) {
+        var row = new WrapPanel { Spacing = 10 };
         foreach (var child in children) row.Children.Add(child);
         return row;
     }
@@ -130,7 +130,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (previewOnly) {
             var loop = new CheckBox { Content = Tr("循环"), IsChecked = true };
             loop.Checked += (_, _) => player.IsLoopingEnabled = true; loop.Unchecked += (_, _) => player.IsLoopingEnabled = false;
-            settings.Children.Add(Row(charts,chooseChart,chartEffects)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer)); settings.Children.Add(layers);
+            settings.Children.Add(Row(charts,chooseChart,chartEffects)); settings.Children.Add(Row(allVisuals,bga,layer,loop)); settings.Children.Add(Row(chooseBGA,chooseLayer,blackKey)); settings.Children.Add(layers);
             allVisuals.Click += async (_,_) => await ToggleAllVisuals();
         } else {
             settings.Children.Add(audioSource); settings.Children.Add(originalLabel); settings.Children.Add(songSettings);
@@ -192,7 +192,9 @@ internal sealed class SongStudioPane : Grid, IDisposable
         };
         layers.SelectionChanged += async (_, _) => { layerLoop.IsEnabled = (layers.SelectedItem as LayerChoice)?.Id != -2;UpdateStateControls(); await RefreshPreview(); };
         bga.Checked += async (_, _) => await RefreshPreview(); bga.Unchecked += async (_, _) => await RefreshPreview();
-        layer.Checked += async (_, _) => await RefreshPreview(); layer.Unchecked += async (_, _) => await RefreshPreview();
+        layer.Checked += async (_, _) => { blackKey.IsEnabled = !IsBusy; await RefreshPreview(); };
+        layer.Unchecked += async (_, _) => { blackKey.IsEnabled = false; await RefreshPreview(); };
+        blackKey.Click += async (_,_) => await RefreshPreview();
         chartEffects.Checked += async (_, _) => await RefreshPreview();
         chartEffects.Unchecked += async (_, _) => await RefreshPreview();
         layerState.SelectionChanged += async (_,_)=> { if(!updating) await RefreshPreview(true); };
@@ -242,6 +244,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         IsBusy = value; mode.IsEnabled = !value; Enable(settings,!value); layerLoop.IsEnabled = !value && (layers.SelectedItem as LayerChoice)?.Id != -2;
         foreach (var button in commands.Children.OfType<Button>()) button.IsEnabled = !value;
         if (previewOnly) { bga.IsEnabled = !value && bgaPath.Length > 0; layer.IsEnabled = !value && layerPath.Length > 0; allVisuals.IsEnabled = !value && (bgaPath.Length > 0 || layerPath.Length > 0); cancelButton.IsEnabled = value; cancelButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
+        blackKey.IsEnabled = !value && layer.IsChecked == true;
         ring.IsActive = value; StateChanged?.Invoke();
     }
     private async Task Run(string message, Func<CancellationToken,Task> operation) {
@@ -280,7 +283,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     public Task Initialize(bool audio) => Run("正在读取音频…",async token => {
         if (originalAsset is not null && audioBackend is not null) {
             originalInfo = await audioBackend.Request<AudioExportInfo>("audio_export_info",new() { ["asset"] = originalAsset.Id });
-            originalLabel.Text = Tr(originalAsset.Name + "\n原格式：" + System.IO.Path.GetExtension(originalInfo.Name).TrimStart('.').ToUpperInvariant());
+            originalLabel.Text = originalAsset.Name + "\n" + Tr("原格式：" + System.IO.Path.GetExtension(originalInfo.Name).TrimStart('.').ToUpperInvariant());
             bool voiceBank=System.IO.Path.GetExtension(context.Context_path).Equals(".s3p",StringComparison.OrdinalIgnoreCase) && !File.Exists(System.IO.Path.ChangeExtension(context.Context_path,".1"));
             updating = true; audioSource.Visibility = audio ? Visibility.Visible : Visibility.Collapsed; audioSource.SelectedIndex = audio && !voiceBank ? 0 : 1; updating = false;
             UpdateAudioMode();
@@ -308,7 +311,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         finally { updating = false; }
         if (visuals) {
             var result = await worker.Request<SongVisuals>("song_visuals");
-            Title = Tr(string.IsNullOrEmpty(result.Title) ? "乐曲" : result.Title); StateChanged?.Invoke();
+            Title = string.IsNullOrEmpty(result.Title) ? Tr("乐曲") : result.Title; StateChanged?.Invoke();
             bgaPath = result.Bga_path ?? ""; layerPath = result.Layer_path ?? "";
             updating = true; bgaName.Text = bgaPath; layerName.Text = layerPath; updating = false;
             bga.IsChecked = bgaPath.Length > 0; layer.IsChecked = layerPath.Length > 0; bgaOffset.Value = result.Bga_offset; layerOffset.Value = 0;

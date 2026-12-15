@@ -14,6 +14,14 @@ struct BmsImportView: View {
         let table_level: String
         let slots: [Slot]
         var id: String { path }
+
+        func keepingEdits(_ current: Chart, from original: Chart) -> Chart {
+            var result = self
+            if current.slot != original.slot && slots.contains(where: { $0.id == current.slot }) { result.slot = current.slot }
+            if current.included != original.included { result.included = current.included }
+            if current.level != original.level { result.level = current.level }
+            return result
+        }
     }
     struct Source: Decodable {
         let title: String
@@ -22,7 +30,8 @@ struct BmsImportView: View {
         let default_id: Int?
         let occupied: [Int]
         let table_matches: Int?
-        let charts: [Chart]
+        var charts: [Chart]
+        let warnings: [String]
     }
     struct Result: Decodable { let folder: String; let warnings: [String] }
 
@@ -56,7 +65,11 @@ struct BmsImportView: View {
             Text(tr("转换 BMS")).font(.headline)
             Group {
                 picker("BMS 文件夹", folder) {
-                    if let path = choose(folder: true) { folder = path; Task { await readSource() } }
+                    if let path = choose(folder: true) {
+                        let reset = folder != path
+                        folder = path
+                        Task { await readSource(reset:reset) }
+                    }
                 }
                 HStack {
                     picker("参考曲库", database.isEmpty ? defaultDatabase : database) {
@@ -67,7 +80,7 @@ struct BmsImportView: View {
                     }
                 }
                 picker("输出文件夹", output) {
-                    if let path = choose(folder: true) { output = path; result = nil }
+                    if let path = choose(folder: true) { output = path; Task { await readSource() } }
                 }
                 HStack {
                     Text(tr("联网难度表")).frame(width: 112, alignment: .leading)
@@ -79,6 +92,12 @@ struct BmsImportView: View {
             if let source {
                 Text([source.title, source.artist, "IIDX \(source.version)"].filter { !$0.isEmpty }.joined(separator: " · "))
                     .lineLimit(2)
+                if !source.warnings.isEmpty {
+                    ScrollView {
+                        Text(source.warnings.map(tr).joined(separator:"\n"))
+                            .font(.caption).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+                    }.frame(maxHeight:52)
+                }
             }
             if !charts.isEmpty {
                 List($charts) { $chart in
@@ -144,22 +163,37 @@ struct BmsImportView: View {
         return panel.runModal() == .OK ? panel.url?.path : nil
     }
 
-    private func readSource(table: Bool = false) async {
-        if !table { source = nil; charts = []; occupied = []; songID = "" }
+    private func readSource(table: Bool = false, reset: Bool = false) async {
+        if reset { source = nil; charts = []; occupied = []; songID = "" }
         result = nil; message = ""
         guard !folder.isEmpty, !database.isEmpty || !defaultDatabase.isEmpty else { return }
-        busy = true; message = "正在读取 BMS…"
+        busy = true; message = table ? "正在获取难度表…" : "正在读取 BMS…"
         defer { busy = false }
         do {
             let worker = try Backend(home: home, background: true)
             defer { worker.stop() }
-            let info = try await worker.decoded(Source.self, "bms_import_info", [
-                "folder": folder, "database": database, "table_url": table ? tableURL : ""
+            var info = try await worker.decoded(Source.self, "bms_import_info", [
+                "folder": folder, "database": database, "output": output, "table_url": table ? tableURL : ""
             ])
-            source = info; charts = info.charts; occupied = Set(info.occupied)
-            if songID.isEmpty { songID = info.default_id.map(String.init) ?? "" }
+            let previous = Dictionary(uniqueKeysWithValues:(source?.charts ?? []).map { ($0.id,$0) })
+            let edited = Dictionary(uniqueKeysWithValues:charts.map { ($0.id,$0) })
+            if !table {
+                info.charts = info.charts.map { chart in
+                    guard let old = previous[chart.id], old.slots.map(\.id) == chart.slots.map(\.id) else { return chart }
+                    return old
+                }
+            }
+            charts = info.charts.map { chart in
+                guard let old = previous[chart.id], let current = edited[chart.id] else { return chart }
+                return chart.keepingEdits(current,from:old)
+            }
+            if songID.isEmpty || number == source?.default_id { songID = info.default_id.map(String.init) ?? "" }
+            source = info; occupied = Set(info.occupied)
             message = info.table_matches.map { "已匹配难度表中的 \($0) 张谱面" } ?? ""
-        } catch { message = error.localizedDescription }
+        } catch {
+            if !table { source = nil; charts = []; occupied = [] }
+            message = error.localizedDescription
+        }
     }
 
     private func export() async {
@@ -173,7 +207,7 @@ struct BmsImportView: View {
             let args: [String: Any] = ["charts": rows, "database": database, "song_id": number,
                                        "output": output, "include_bga": includeBga]
             let report = try await worker.decoded(Result.self, "bms_export", args)
-            result = report; message = "已导出：" + report.folder
+            result = report; occupied.insert(number); message = "已导出：" + report.folder
         } catch { message = error.localizedDescription }
     }
 }

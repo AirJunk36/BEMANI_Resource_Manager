@@ -11,7 +11,8 @@ import numpy as np
 from PIL import Image
 from PySide6.QtGui import QGuiApplication, QImage, QColor
 
-from iidxviewer.media_export import animation_mp4, song_movie, video_mp4
+from iidxviewer.media_export import animation_mp4, song_movie, video_mp4, video_metadata
+from iidxviewer.song_preview import SongPreview, black_key
 from iidxviewer.musicdb import entry, visual_info, annotate, related_songs
 from iidxviewer.resources import Asset, Package, CatalogEntry
 from iidxviewer.service import ResourceService
@@ -49,6 +50,49 @@ def db_fixture(root, version=20):
 class MediaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QGuiApplication.instance() or QGuiApplication([])
+
+    def test_keying_preserves_original_alpha_and_input_pixels(self):
+        image = QImage(5, 1, QImage.Format.Format_RGBA8888)
+        for x, color in enumerate([(0,0,0,255),(20,20,20,255),(23,23,23,255),(40,40,40,128),(255,0,0,0)]):
+            image.setPixelColor(x, 0, QColor(*color))
+        out = black_key(image)
+        self.assertEqual([out.pixelColor(x,0).alpha() for x in range(5)], [0,0,130,128,0])
+        self.assertEqual(image.pixelColor(0,0).alpha(),255)
+
+    def test_layer_preview_matches_export_on_black_and_translucent_pixels(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict('iidxviewer.media_export.SIZES',{'480p':(96,54)}):
+            root=Path(folder)
+            audio=root/'song.wav'; audio.write_bytes(pcm(2000,44100//4))
+            bga=root/'bga.avi'
+            ffmpeg('-f','lavfi','-i','color=c=blue:s=96x54:r=30:d=0.5','-c:v','mpeg4',bga)
+            layer=root/'layer.png'
+            image=Image.new('RGBA',(96,54),'black')
+            image.paste((255,0,0,128),(32,0,64,54))
+            image.paste((255,255,255,0),(64,0,96,54))
+            image.save(layer)
+            for keyed in [False,True]:
+                options=dict(bga_path=str(bga),layer_path=str(layer),layer_black_key=keyed,resolution='480p',fps=60)
+                preview=SongPreview(root,options,[],[])
+                try:
+                    frame=preview.render(0)
+                    colors=[frame.pixelColor(x*frame.width()//6,frame.height()//2).getRgb()[:3] for x in (1,3,5)]
+                    self.assertIsNone(preview.render(0))
+                    self.assertIsNotNone(preview.render(.1))
+                finally:
+                    preview.close()
+                self.assertTrue(np.allclose(colors,[(0,0,255 if keyed else 0),(128,0,127),(0,0,255)],atol=4),colors)
+                target=root/f'movie-{keyed}.mp4'
+                song_movie(audio,target,root,options)
+                raw=ffmpeg('-i',target,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1')
+                exported=np.frombuffer(raw,dtype=np.uint8).reshape(54,96,3)[27,[16,48,80]]
+                self.assertTrue(np.allclose(colors,exported,atol=8),(colors,exported))
+
+    def test_invalid_video_probe_is_localizable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'invalid.mp4'
+            path.write_bytes(b'not a movie')
+            with self.assertRaisesRegex(ValueError,'无法读取视频信息'):
+                video_metadata(str(path),11,0)
 
     def test_live_song_preview_draws_frames_on_demand_and_seeks(self):
         with tempfile.TemporaryDirectory() as folder:

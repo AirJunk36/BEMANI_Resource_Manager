@@ -110,10 +110,10 @@ public sealed partial class MainWindow : Window
             else if(args.Contains("--live2d-self-test"))await LiveSelfTest();
         };
         Closed += (_, _) => {
-            liveEditorWindow?.Close();
             shuttingDown = true; ready = false; generation++; openGeneration++; searchGeneration++;
+            liveEditorWindow?.Close();
             searchCancellation?.Cancel(); searchCancellation?.Dispose();
-            timer.Stop(); Pause(); Video.SetMediaPlayer(null); player.Source = null;
+            timer.Stop(); playing = false; Video.SetMediaPlayer(null); player.Source = null;
             songPreviewPane?.Dispose(); player.Dispose(); rawFrames.Dispose(); mediaJob?.Dispose(); backend?.Dispose(); Backend.FinishCleanup();
         };
         LanguageChoice.SelectedIndex=I18n.English?1:0;
@@ -208,11 +208,13 @@ public sealed partial class MainWindow : Window
             var shown=FilesList.ItemsSource;var selected=FilesList.SelectedItem;var content=ContentsList.SelectedItem;
             FilesList.ItemsSource=null;FilesList.ItemsSource=shown;FilesList.SelectedItem=selected;
             ContentsList.ItemsSource=null;FilterContents();ContentsList.SelectedItem=content;
+            FilterLayers();
         } finally { localizing=false; }
     }
     private void RefreshPreviewLabel() {
         if(package?.Modified==true)PreviewTitle.Text=ExportName((ContentsList.SelectedItem as ContentItem)?.Name??"asset",replaced:true);
         else if(previewKind=="song")PreviewTitle.Text=Tr("完整乐曲预览");
+        else if(ContentsList.SelectedItem is ContentItem { IsHeader:false } item)PreviewTitle.Text=item.DisplayName;
         else if(package is null)PreviewTitle.Text=Tr("选择素材");
     }
 
@@ -335,7 +337,7 @@ public sealed partial class MainWindow : Window
     private void FilterContents()
     {
         if (!ready) return;
-        var matching = contents.Where(c => c.Name.Contains(AssetSearch.Text, StringComparison.OrdinalIgnoreCase)).ToList();
+        var matching = contents.Where(c => c.DisplayName.Contains(AssetSearch.Text, StringComparison.OrdinalIgnoreCase)).ToList();
         if (AssetSearch.Text.Length > 0) { ContentsList.ItemsSource = matching; return; }
         var rows = new List<ContentItem>();
         foreach (var group in matching.GroupBy(c => c.Type == "animation" ? "动画" : c.Group)) {
@@ -348,7 +350,7 @@ public sealed partial class MainWindow : Window
 
     private async Task Open(string path)
     {
-        if (working) return;
+        if (shuttingDown || working) return;
         ResetPreview(); package = null; PackageSummary.Visibility = Visibility.Collapsed;
         contents.Clear(); ContentsList.ItemsSource = null;
         Busy(true, "正在读取资源…");
@@ -357,18 +359,18 @@ public sealed partial class MainWindow : Window
             var info = await Request<PackageInfo>("open", new() { ["path"] = path });
             if (token == openGeneration) Accept(info);
         } catch (Exception ex) { if (token == openGeneration) ShowError(ex); }
-        finally { Busy(false); }
+        finally { if (!shuttingDown) Busy(false); }
     }
     private void Accept(PackageInfo info)
     {
-        package = info; PackageTitle.Text = Tr(info.DisplayTitle);
+        package = info; PackageTitle.Text = info.DisplayTitle;
         PackageSummary.Visibility = Visibility.Visible;
         ToolTipService.SetToolTip(PackageTitle,info.DisplayTitle);
         LiveEditorButton.Visibility=info.Format=="live2d"?Visibility.Visible:Visibility.Collapsed;
         AnimationInfoButton.Visibility=info.Format=="live2d"?Visibility.Collapsed:Visibility.Visible;
         EngineSummary.Text = Tr(info.Engine?.Label ?? "");
-        ToolTipService.SetToolTip(EngineSummary, info.Engine?.Detail);
-        contents = info.Animations.Select(a => new ContentItem(a.Name, $"动画 · {a.Length} 帧", "animation", a.Id))
+        ToolTipService.SetToolTip(EngineSummary, Tr(info.Engine?.Detail));
+        contents = info.Animations.Select(a => new ContentItem(a.Name, $"动画 · {a.Length} 帧", "animation", a.Id, NameLabel:a.Name_label))
             .Concat(info.Assets.Select(a => new ContentItem(a.Name, string.IsNullOrEmpty(a.Details) ? a.Kind : $"{a.Kind} · {a.Details}", "asset", a.Id, a.Kind))).ToList();
         if (info.Song_preview) contents.Insert(0,new ContentItem("完整乐曲预览","BGA · Layer","song",-1,"预览"));
         FilterContents(); Warn(info.Warnings); Status.Text = Tr($"{info.Assets.Count} 个素材 · {info.Animations.Count} 个动画");
@@ -391,12 +393,12 @@ public sealed partial class MainWindow : Window
     }
     private async void Contents_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (localizing || working || package is null || ContentsList.SelectedItem is not ContentItem item) return;
+        if (shuttingDown || localizing || working || package is null || ContentsList.SelectedItem is not ContentItem item) return;
         if (item.IsHeader) {
             if (!collapsedCategories.Add(item.Group)) collapsedCategories.Remove(item.Group);
             FilterContents(); return;
         }
-        ResetPreview(); int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.Type=="song" ? Tr(item.Name) : item.Name;
+        ResetPreview(); int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.DisplayName;
         PreviewSource.Text = Path.GetFileName(package.Path);
         PreviewSource.Visibility = Visibility.Visible;
         if (item.Type == "song") {
@@ -417,7 +419,7 @@ public sealed partial class MainWindow : Window
         if (item.Type == "animation") {
             animation = package.Animations.First(a => a.Id == item.Index);
             PreviewDetail.Text = Tr(""); PreviewSettings.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(ResolutionChoice, $"原始尺寸 {animation.Width} × {animation.Height}；小素材不放大");
+            ToolTipService.SetToolTip(ResolutionChoice, Tr($"原始尺寸 {animation.Width} × {animation.Height}；小素材不放大"));
             SetSlider(0, Math.Max(1, animation.Length - 1));
             await Render(0);
             UpdateEditing();
@@ -488,7 +490,7 @@ public sealed partial class MainWindow : Window
             } else if (preview.Path is not null) await DisplayImage(preview.Path, token);
             if (rendererInfo != preview.Renderer) {
                 rendererInfo = preview.Renderer;
-                ToolTipService.SetToolTip(RendererChoice, rendererInfo?.Device ?? rendererInfo?.Reason ?? "CPU");
+                ToolTipService.SetToolTip(RendererChoice, Tr(rendererInfo?.Device ?? rendererInfo?.Reason ?? "CPU"));
             }
             if (token != generation || animation is null) return;
             frame = preview.Frame ?? desired;
@@ -520,7 +522,7 @@ public sealed partial class MainWindow : Window
     }
     private void TogglePlay()
     {
-        if (working) return;
+        if (shuttingDown || working) return;
         if (songPreviewPane is not null) { songPreviewPane.TogglePlayback(); return; }
         if (playing) { Pause(); return; }
         selectedLayerBounds = null; UpdateLayerOutline();
@@ -531,12 +533,17 @@ public sealed partial class MainWindow : Window
             if (player.PlaybackSession.Position >= player.PlaybackSession.NaturalDuration) player.PlaybackSession.Position = TimeSpan.Zero;
             player.Play(); player.PlaybackSession.PlaybackRate = Speed;
         } else return;
-        playing = true; PlayIcon.Symbol = Symbol.Pause; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayButton, "暂停"); UpdateClock();
+        playing = true; PlayIcon.Symbol = Symbol.Pause; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayButton, Tr("暂停")); UpdateClock();
     }
     private void Pause(bool updateProgress = true)
     {
+        if (shuttingDown) return;
         songPreviewPane?.Player.Pause();
-        playing = false; player.Pause(); PlayIcon.Symbol = Symbol.Play; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayButton, "播放"); UpdateClock();
+        playing = false;
+        if (player.Source is not null) player.Pause();
+        PlayIcon.Symbol = Symbol.Play;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayButton, Tr("播放"));
+        UpdateClock();
         if (updateProgress && animation is not null) {
             SetSlider(frame, Math.Max(1, animation.Length - 1));
             TimeLabel.Text = Tr($"{frame + 1} / {animation.Length}");
@@ -571,6 +578,7 @@ public sealed partial class MainWindow : Window
     }
     private async void Step(int delta)
     {
+        if (shuttingDown) return;
         if (songPreviewPane is not null) { songPreviewPane.SeekBy(delta*5); return; }
         if (animation is null || working) return;
         Pause(); await Render(Math.Clamp(frame + delta, 0, animation.Length - 1));

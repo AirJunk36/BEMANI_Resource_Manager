@@ -22,10 +22,10 @@ struct IIDXViewerApp: App {
             CommandGroup(replacing: .appInfo) {
                 Button(tr("关于 BEMANI素材管理器")) { NSApplication.shared.orderFrontStandardAboutPanel(options:[.applicationVersion:Bundle.main.object(forInfoDictionaryKey:"BEMANIDisplayVersion") as? String ?? "1.0.0 Beta2"]) }
             }
-            CommandMenu("Language / 语言") {
-                Picker("Language / 语言",selection:$language.code) {
-                    Text("简体中文").tag("zh-Hans")
-                    Text("English").tag("en")
+            CommandMenu(tr("语言")) {
+                Picker(tr("语言"),selection:$language.code) {
+                    Text(tr("简体中文")).tag("zh-Hans")
+                    Text(tr("英语")).tag("en")
                 }
             }
             CommandGroup(replacing: .newItem) {
@@ -58,16 +58,6 @@ struct ViewerWindow: View {
     @State private var showHelp = false
     @State private var showExternalAssets = false
     @State private var showBmsImport = false
-    @State private var collapsedCategories: Set<String> = []
-
-    private func categoryHeader(_ name: String, count: Int) -> some View {
-        Button { if !collapsedCategories.insert(name).inserted { collapsedCategories.remove(name) } } label: {
-            HStack {
-                Image(systemName: collapsedCategories.contains(name) && model.assetSearch.isEmpty ? "chevron.right" : "chevron.down")
-                Text("\(tr(name)) · \(count)")
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("category.\(name)")
-    }
 
     private var previewHeading: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -171,40 +161,7 @@ struct ViewerWindow: View {
                     if let engine = model.package?.engine { Text(tr(engine.label)).font(.caption).foregroundStyle(.secondary).help(tr(engine.detail)) }
                     TextField(tr("搜索素材"), text: $model.assetSearch).textFieldStyle(.roundedBorder)
                 }.padding(12)
-                List(selection: Binding<String?>(get: { model.selectedItem }, set: { value in
-                    if let value { model.selectedItem = value }
-                })) {
-                    if let package = model.package {
-                        if model.hasSongPreview && (model.assetSearch.isEmpty || tr("完整乐曲预览").localizedCaseInsensitiveContains(model.assetSearch)) {
-                            Section {
-                                if !collapsedCategories.contains("预览") || !model.assetSearch.isEmpty {
-                                    Label(tr("完整乐曲预览"),systemImage:"music.note.list").tag("song")
-                                }
-                            } header: { categoryHeader("预览",count:1) }
-                        }
-                        if !package.animations.isEmpty {
-                            Section {
-                              if !collapsedCategories.contains("动画") || !model.assetSearch.isEmpty {
-                                ForEach(model.filteredAnimations) { a in
-                                    Label(a.name, systemImage: "play.rectangle").lineLimit(1).help(a.name).tag("a:\(a.id)")
-                                }
-                              }
-                            } header: { categoryHeader("动画", count: package.animations.count) }
-                        }
-                        ForEach(model.groups, id: \.self) { group in
-                            let assets = model.assets(in: group)
-                            if !assets.isEmpty {
-                                Section {
-                                  if !collapsedCategories.contains(group) || !model.assetSearch.isEmpty {
-                                    ForEach(assets) { asset in
-                                        Text(asset.name).lineLimit(1).truncationMode(.middle).help(asset.details.isEmpty ? asset.name : tr(asset.details)).tag("f:\(asset.id)")
-                                    }
-                                  }
-                                } header: { categoryHeader(group, count: assets.count) }
-                            }
-                        }
-                    }
-                }.listStyle(.inset)
+                PackageList(model: model, language: appLanguage.code)
             }.navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 420).disabled(model.working)
         } detail: {
             GeometryReader { detail in

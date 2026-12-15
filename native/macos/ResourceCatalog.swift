@@ -133,7 +133,9 @@ struct ResourceCatalogTable: NSViewRepresentable {
                 guard let table,let (snapshot,selected,language)=self.pending else { return }
                 self.pending=nil;self.updating=true;defer { self.updating=false }
                 if self.snapshot !== snapshot || self.language != language {
-                    self.snapshot=snapshot;self.language=language;table.reloadData()
+                    self.snapshot=snapshot;self.language=language
+                    table.setAccessibilityLabel(tr("资源库文件"))
+                    table.reloadData()
                 }
                 if let row=selected.flatMap({snapshot.indexesByPath[$0]}) {
                     if table.selectedRow != row { table.selectRowIndexes(IndexSet(integer:row),byExtendingSelection:false) }
@@ -188,7 +190,8 @@ private final class ResourceCell: NSTableCellView {
     }
     func show(_ file: ResourceFile) {
         nameLabel.stringValue = file.name; pathLabel.stringValue = file.relative
-        sizeLabel.stringValue = ByteCountFormatter.string(fromByteCount:Int64(file.size),countStyle:.file)
+        sizeLabel.stringValue = file.size < 1000 ? "\(file.size) B" :
+            Int64(file.size).formatted(.byteCount(style:.file).locale(Locale(identifier:"en_US")))
         icon.image = Self.symbols[file.kind]; toolTip = file.relative
     }
 }

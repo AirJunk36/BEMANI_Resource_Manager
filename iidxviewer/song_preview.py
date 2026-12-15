@@ -1,5 +1,6 @@
 """Draw only the frame requested by the native audio player's clock."""
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 import math
 import subprocess
@@ -18,6 +19,29 @@ def fit(size, box):
     width, height = size
     scale = min(box[0] / width, box[1] / height)
     return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+@lru_cache(maxsize=1)
+def _key_tables():
+    import numpy as np
+    # Above this distance FFmpeg's black:0.08:0.02 key is fully opaque.
+    limit = math.ceil(255 * math.sqrt(3) * .10)
+    square = np.minimum(np.arange(256, dtype=np.uint16), limit) ** 2
+    distance = np.sqrt(np.arange(3 * limit ** 2 + 1) / (3 * 255 ** 2))
+    # FFmpeg stores similarity and blend as single precision values.
+    mask = np.clip((distance - np.float32(.08)) / np.float32(.02), 0, 1)
+    return square, (255 * mask).astype(np.uint16)
+
+
+def black_key(image):
+    """Keep source alpha and color, applying only the black-key opacity mask."""
+    import numpy as np
+    square, opacity = _key_tables()
+    out = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    pixels = np.frombuffer(out.bits(), np.uint8).reshape(-1, 4)
+    distance = square[pixels[:, 0]] + square[pixels[:, 1]] + square[pixels[:, 2]]
+    pixels[:, 3] = (pixels[:, 3] * opacity[distance]) // 255
+    return out
 
 
 class VideoFrames:
@@ -100,6 +124,8 @@ class SongPreview:
         self.layer_offset = float(options.get('layer_offset', 0))
         self.chart_end = options.get('_chart_end')
         self.layer_loop = bool(options.get('layer_loop', False))
+        self.black_key = bool(options.get('layer_black_key'))
+        self.keyed_frame = self.keyed_at = None
         self.outcome_end = 0
         if not all(math.isfinite(x) and abs(x) <= 1800 for x in (self.bga_offset, self.layer_offset)):
             raise ValueError('偏移时间无效')
@@ -194,6 +220,11 @@ class SongPreview:
         key = self.bga.frame if bg is not None else None, fg is not None, layer_key
         if key == self.last_key and not seek:
             return None
+        if self.black_key and fg is not None:
+            if self.keyed_frame is None or layer_key != self.keyed_at:
+                self.keyed_frame = black_key(fg)
+                self.keyed_at = layer_key
+            fg = self.keyed_frame
         self.last_key = key
         width, height = self.size
         image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)

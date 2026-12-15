@@ -122,12 +122,54 @@ class BmsImportTests(unittest.TestCase):
                          {"chart.bme": (0, True), "SP-Normal.BME": (1, True),
                           "right-is-empty.bms": (8, True), "unused.bml": (0, False)})
 
+    def test_folder_skips_broken_siblings_but_never_mixes_songs_or_exports_them(self):
+        bad = self.source / "extra.bms"
+        bad.write_text("#RANDOM 2\n" + CHART, encoding="utf-8")
+        info = bms_import.list_import([], self.database, folder=self.source)
+        self.assertEqual([c["file"] for c in info["charts"]], ["chart.bme"])
+        self.assertEqual(info["warnings"], ["已跳过谱面 extra.bms：暂不支持带随机分支的 BMS 谱面"])
+        with self.assertRaisesRegex(ValueError, "随机分支"):
+            bms_import.load_charts([self.chart, bad])
+        bad.write_text(CHART.replace("テスト", "other song"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "同一首歌曲"):
+            bms_import.list_import([], self.database, folder=self.source)
+        for chart in (bad, self.chart):
+            chart.write_text("#TITLE broken\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "chart.bme.*没有谱面事件"):
+            bms_import.list_import([], self.database, folder=self.source)
+
+    def test_output_ids_reserved_and_fullwidth_difficulty_tags(self):
+        (self.output / "BMS_99999").mkdir()
+        (self.output / "bms_99998").mkdir()
+        (self.output / "BMS_99997_backup").mkdir()
+        chart = self.source / "second.bms"
+        chart.write_text(CHART.replace("#DIFFICULTY 3\n", "").replace("テスト","テスト【ＤＰ ＡＮＯＴＨＥＲ】"),encoding="utf-8")
+        info = bms_import.list_import([], self.database, folder=self.source, output=self.output)
+        self.assertEqual(info["default_id"],99997)
+        self.assertTrue({99999,99998}.issubset(info["occupied"]))
+        self.assertEqual([item["slot"] for item in info["charts"]],[0,8])
+        self.assertEqual(bms.song_title("Song （ＳＰＮ）"),"Song")
+        self.assertEqual(bms.song_title("別の曲【Special Mix】"),"別の曲【Special Mix】")
+
+    def test_audio_fallback_index_is_shared_for_one_import_only(self):
+        key = self.source / "key.wav"
+        key.rename(self.source / "key.ogg")
+        second = self.source / "other.bms"
+        second.write_text(CHART, encoding="utf-8")
+        with patch.object(bms, "file_index", wraps=bms.file_index) as index:
+            songs = bms_import.load_charts([self.chart,second])
+            self.assertEqual(index.call_count, 1)
+            self.assertEqual(songs[0].notes[0].sample.suffix, ".ogg")
+            (self.source / "key.ogg").rename(self.source / "key.flac")
+            self.assertEqual(bms.load(self.chart).notes[0].sample.suffix, ".flac")
+            self.assertEqual(index.call_count, 2)
+
     def test_table_matches_file_hash_and_keeps_right_side_as_dp(self):
         double = self.source / "generic.bms"
         double.write_text(CHART.replace("#DIFFICULTY 3\n", "") + "#00221:01\n", encoding="utf-8")
         digest = hashlib.sha256(double.read_bytes()).hexdigest()
         pages = {
-            "https://example.com/list/": '<meta name="bmstable" content="header.json">',
+            "https://example.com/list/": '\ufeff <meta name="bmstable" content="header.json">',
             "https://example.com/list/header.json": json.dumps({"symbol": "★", "data_url": "../data.json"}),
             "https://example.com/data.json": json.dumps([
                 {"sha256": digest, "level": "12", "difficulty": "normal"},

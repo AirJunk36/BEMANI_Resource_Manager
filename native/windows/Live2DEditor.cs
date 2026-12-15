@@ -68,7 +68,7 @@ internal sealed class LiveEditorPane : Grid
         var content=new Grid {ColumnSpacing=12,Margin=new Thickness(16,0,16,12)};content.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});content.ColumnDefinitions.Add(new(){Width=new GridLength(460)});SetRow(content,1);Children.Add(content);
         var preview=new Grid();preview.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});preview.RowDefinitions.Add(new(){Height=GridLength.Auto});preview.RowDefinitions.Add(new(){Height=GridLength.Auto});preview.Children.Add(Preview);
         var controls=new StackPanel { Orientation=Orientation.Horizontal,Spacing=8,Margin=new Thickness(0,10,0,0) };
-        var motions=new ComboBox { ItemsSource=animations,DisplayMemberPath="Name",SelectedItem=animations.FirstOrDefault(a=>a.Id==animationId),MinWidth=200 };
+        var motions=new ComboBox { ItemsSource=animations,DisplayMemberPath="DisplayName",SelectedItem=animations.FirstOrDefault(a=>a.Id==animationId),MinWidth=200 };
         motions.SelectionChanged+=(_,_)=>{if(motions.SelectedItem is AnimationItem a)selectMotion(a.Id);};
         controls.Children.Add(motions);controls.Children.Add(Button("播放 / 暂停",()=>{play();return Task.CompletedTask;}));
         controls.Children.Add(Button("跟随动作",async()=>{await Flush();await Edit(new(){["operation"]="release"},false);BuildTools();}));
@@ -159,7 +159,7 @@ internal sealed class LiveEditorPane : Grid
             list.Children.Clear();var common=info.Parameters.Where(p=>p.Common).ToList();
             var rows=Professional?info.Parameters.Where(p=>filter.Text.Length==0||p.Name.Contains(filter.Text,StringComparison.OrdinalIgnoreCase)||p.Key.Contains(filter.Text,StringComparison.OrdinalIgnoreCase)):(common.Count>0?common:info.Parameters).Take(18);
             foreach(var p in rows){
-                var row=new StackPanel{Spacing=4};row.Children.Add(new TextBlock{Text=p.Name,TextTrimming=TextTrimming.CharacterEllipsis});
+                var row=new StackPanel{Spacing=4};row.Children.Add(new TextBlock{Tag="data",Text=p.Name,TextTrimming=TextTrimming.CharacterEllipsis});
                 var slider=new Slider{Minimum=p.Minimum,Maximum=Math.Max(p.Minimum+.00001,p.Maximum),Value=p.Value,StepFrequency=Math.Max(.00001,(p.Maximum-p.Minimum)/1000)};
                 var value=new NumberBox{Value=p.Value,Minimum=p.Minimum,Maximum=p.Maximum,Width=95};
                 var controls=new Grid{ColumnSpacing=8};controls.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});controls.ColumnDefinitions.Add(new(){Width=GridLength.Auto});controls.Children.Add(slider);SetColumn(value,1);controls.Children.Add(value);row.Children.Add(controls);
@@ -176,7 +176,7 @@ internal sealed class LiveEditorPane : Grid
     private void BuildTextures()
     {
         if(info is null)return;
-        for(int i=0;i<info.Textures.Count;i++){int index=i;var row=new StackPanel{Spacing=6};row.Children.Add(new TextBlock{Text=info.Textures[i],TextWrapping=TextWrapping.Wrap});row.Children.Add(Button("替换…",async()=>{
+        for(int i=0;i<info.Textures.Count;i++){int index=i;var row=new StackPanel{Spacing=6};row.Children.Add(new TextBlock{Tag="data",Text=info.Textures[i],TextWrapping=TextWrapping.Wrap});row.Children.Add(Button("替换…",async()=>{
             var choose=new FileOpenPicker();picker(choose);choose.FileTypeFilter.Add(".png");choose.FileTypeFilter.Add(".jpg");var file=await choose.PickSingleFileAsync();if(file is not null)await Edit(new(){["operation"]="texture",["index"]=index,["path"]=file.Path},false);
         }));tools.Children.Add(row);}
     }

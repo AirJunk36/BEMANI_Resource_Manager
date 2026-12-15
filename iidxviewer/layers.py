@@ -23,7 +23,7 @@ class LayerControls:
         self.truncated = False
         self.package, self.animation = package, animation
         self.loaded = False
-        self.add('root', '', animation.name, '动画', 0)
+        self.add('root', '', animation.name, '动画', 0, getattr(animation, 'name_label', ''))
 
     def load(self):
         if self.loaded:
@@ -36,8 +36,9 @@ class LayerControls:
             for row in rows:
                 key = parent + '/' + str(row['path'][-1]) if legacy else layer_key(parent, row['depth'], row['character'])
                 source = row.get('source', '')
-                name = ' / '.join(row['exports']) or row.get('instance_name') or PurePosixPath(source).name or f"图层 {row['depth']}"
-                self.add(key, parent, name, source or {'sprite': '分组', 'image': '图片', 'shape': '几何'}.get(row['kind'], row['kind']), level)
+                name = ' / '.join(row['exports']) or row.get('instance_name') or PurePosixPath(source).name
+                detail = source or {'sprite': '分组', 'image': '图片', 'shape': '几何'}.get(row['kind'], row['kind'])
+                self.add(key, parent, name or f"图层 {row['depth']}", detail, level, '' if name else '图层')
                 for texture in row.get('textures', []):
                     self.add(texture_key(key, texture.removeprefix('tex/')), key, PurePosixPath(texture).name, texture, level + 1)
                 walk(row['children'], key, level + 1)
@@ -47,13 +48,15 @@ class LayerControls:
             self.add('root/host-hp','root','HP','宿主血条',1)
         self.loaded = True
 
-    def add(self, key, parent, name, detail, level):
+    def add(self, key, parent, name, detail, level, name_label=''):
         if key in self.rows:
             return
         if len(self.rows) >= self.LIMIT:
             self.truncated = True
             return
         self.rows[key] = dict(id=key, parent=parent, name=name, detail=detail, level=level)
+        if name_label:
+            self.rows[key]['name_label'] = name_label
 
     def visible(self, key):
         if not self.hidden:
@@ -87,7 +90,8 @@ class LayerControls:
                 key = child.layer_key
                 kind, data = child.definition
                 source = ('tex/' + data + '.png') if kind == 'image' else 'geo/' + data if kind == 'shape' else '分组'
-                self.add(key, parent, child.name or (PurePosixPath(source).name if kind != 'sprite' else '动态图层'), source, level)
+                name = child.name or (PurePosixPath(source).name if kind != 'sprite' else '')
+                self.add(key, parent, name or '动态图层', source, level, '' if name else '动态图层')
                 if kind == 'shape':
                     for name, _, _, _ in scene.shape(data, child.movie.asset_package(scene.package)):
                         if name:

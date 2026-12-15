@@ -1,4 +1,4 @@
-using System.Globalization;
+using Microsoft.UI.Xaml.Automation;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -19,19 +19,17 @@ public static class I18n
         if(name.Length==0)name=fallback.All(c=>c<=127)?fallback:"asset";
         return replaced&&!name.EndsWith("_replaced",StringComparison.Ordinal)?name+"_replaced":name;
     }
-    private static readonly string Preference=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"BEMANIResourceManager","language.txt");
-    public static string Code { get; private set; }=InitialLanguage();
+    public static string Code { get; private set; }=LanguagePreference.Read();
     public static bool English=>Code.StartsWith("en",StringComparison.OrdinalIgnoreCase);
     public static event Action? Changed;
-    private static string InitialLanguage() {
-        string? value=Environment.GetEnvironmentVariable("BEMANI_LANGUAGE");
-        if(value is null)try{value=File.ReadAllText(Preference).Trim();}catch(IOException){}catch(UnauthorizedAccessException){}
-        return value is "en" or "zh-Hans" ? value : CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="zh" ? "zh-Hans" : "en";
-    }
     public static void SetLanguage(string code,bool persist=true) {
         if(code is not ("en" or "zh-Hans"))return;
         Code=code;
-        if(persist) { Directory.CreateDirectory(Path.GetDirectoryName(Preference)!);File.WriteAllText(Preference,code); }
+        if(persist) {
+            string file=LanguagePreference.FilePath;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file,code);
+        }
         Changed?.Invoke();
     }
     private static readonly Dictionary<string,string> Values=Load();
@@ -55,26 +53,40 @@ public static class I18n
         if(!ReferenceEquals(shown,original))Originals.GetValue(shown,_=>new OriginalText(original));
         return shown;
     }
+    public static string LabeledName(string name, string? label) =>
+        !string.IsNullOrEmpty(label) && name.StartsWith(label,StringComparison.Ordinal)
+            ? Tr(label) + name[label.Length..] : name;
+
     public static T Tr<T>(T value)=>value is string text ? (T)(object)Translate(text) : value;
     private static string Translate(string text) {
         if(!English||!text.Any(c=>c is >= '\u4e00' and <= '\u9fff'))return text;
         if(Values.TryGetValue(text,out string? direct))return Remember(direct,text);
         lock(Cache)if(Cache.TryGetValue(text,out string? cached))return Remember(cached,text);
-        string result=text;
-        foreach(var pattern in Patterns) {
-            var match=pattern.Regex.Match(text);if(!match.Success)continue;
-            result=pattern.Value;
-            for(int i=0;i<pattern.Slots.Length;i++)result=result.Replace(pattern.Slots[i],Translate(match.Groups[i+1].Value),StringComparison.Ordinal);
-            break;
-        }
-        if(result==text) {
-            if(text.Contains('\n'))result=string.Join("\n",text.Split('\n').Select(Translate));
-            else {
-                int colon=text.IndexOf('：');
-                if(colon>=0&&Values.TryGetValue(text[..colon].Trim(),out string? label))result=new string(' ',text.TakeWhile(c=>c==' ').Count())+label+": "+Translate(text[(colon+1)..]);
+        // Keep templates within a single diagnostic or layer row.
+        string result=text.Contains('\n')
+            ? string.Join("\n",text.ReplaceLineEndings("\n").Split('\n').Select(Translate))
+            : TranslateLine(text);
+        if(text.Length<=65536)lock(Cache){if(Cache.Count>=4096)Cache.Clear();Cache[text]=result;}
+        return Remember(result,text);
+    }
+    private static string TranslateLine(string text) {
+        int colon=text.IndexOf('：');
+        string? prefix=null;
+        if(colon>=0) {
+            string key=text[..colon].Trim();
+            if(Values.TryGetValue(key,out var label)) {
+                prefix=new string(' ',text.TakeWhile(c=>c==' ').Count())+label+": ";
+                if(key is "资源" or "动画" or "图像" or "标签" or "路径引用" or "动画名引用" or "同名引用（目录不符）" or "游戏 DLL")
+                    return prefix+text[(colon+1)..];
             }
         }
-        lock(Cache){if(Cache.Count>=4096)Cache.Clear();Cache[text]=result;}return Remember(result,text);
+        foreach(var pattern in Patterns) {
+            var match=pattern.Regex.Match(text);if(!match.Success)continue;
+            string result=pattern.Value;
+            for(int i=0;i<pattern.Slots.Length;i++)result=result.Replace(pattern.Slots[i],Translate(match.Groups[i+1].Value),StringComparison.Ordinal);
+            return result;
+        }
+        return prefix is null ? text : prefix+Translate(text[(colon+1)..]);
     }
     private sealed class State {
         public readonly Dictionary<string,(string Original,string Shown)> Strings=new();
@@ -88,6 +100,8 @@ public static class I18n
     }
     public static void Apply(DependencyObject root) {
         if(root is FrameworkElement element) {
+            string name=AutomationProperties.GetName(element);
+            if(!string.IsNullOrEmpty(name))AutomationProperties.SetName(element,Display(root,"AutomationName",name));
             var state=States.GetOrCreateValue(root);
             if(!state.Watched){state.Watched=true;element.Loaded+=(_,_)=>Apply(element);}
         }

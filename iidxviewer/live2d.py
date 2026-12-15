@@ -143,6 +143,7 @@ class LiveAnimation:
     expression:str=''
     live2d:bool=True
     legacy:bool=True
+    name_label:str=''
 
 
 class LiveDocument:
@@ -435,12 +436,12 @@ def open_live2d(path):
     package.assets=[Asset(p.relative_to(doc.root).as_posix(),'图片' if p.suffix.lower()=='.png' else '文件',p,p.stat().st_size) for p in package.source_files]
     width,height=map(round,doc.core.canvas)
     movie=SimpleNamespace(rect=(0,width,0,height),fps=60,warnings=set())
-    package.animations=[LiveAnimation('默认姿态',movie,doc)]
+    package.animations=[LiveAnimation('默认姿态',movie,doc,name_label='默认姿态')]
     for group,entries in doc.refs.get('Motions',{}).items():
         for i,row in enumerate(entries):
             motion=doc.json_files[row['File']];duration=float(motion.get('Meta',{}).get('Duration',1))
             package.animations.append(LiveAnimation(group+(f' {i+1}' if len(entries)>1 else ''),movie,doc,group,i,max(1,math.ceil(duration*60))))
-    for row in doc.refs.get('Expressions',[]):package.animations.append(LiveAnimation('表情 · '+row['Name'],movie,doc,length=180,expression=row['Name']))
+    for row in doc.refs.get('Expressions',[]):package.animations.append(LiveAnimation('表情 · '+row['Name'],movie,doc,length=180,expression=row['Name'],name_label='表情'))
     return package
 
 

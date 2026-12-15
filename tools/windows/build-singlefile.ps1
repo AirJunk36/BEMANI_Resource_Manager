@@ -7,6 +7,8 @@ $portable = Get-Content (Join-Path $testRoot 'portable-bundle.json') -Raw | Conv
 $sharedProject = if ($env:IIDX_SHARED_PROJECT) { $env:IIDX_SHARED_PROJECT } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
 Copy-Item -LiteralPath (Join-Path $sharedProject 'native\windows-launcher') -Destination (Join-Path $paths.home 'native') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $sharedProject 'native\assets') -Destination (Join-Path $paths.home 'native') -Recurse -Force
+$ui = New-Item -ItemType Directory -Path (Join-Path $paths.home 'native\windows') -Force
+Copy-Item -LiteralPath (Join-Path $sharedProject 'native\windows\LanguagePreference.cs') -Destination $ui.FullName -Force
 $project = Join-Path $paths.home 'native\windows-launcher\Launcher.csproj'
 $publish = Join-Path $testRoot 'singlefile-launcher'
 $env:DOTNET_ROOT = Split-Path $paths.dotnet

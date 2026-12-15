@@ -221,7 +221,7 @@ def load_viewer_list(package, data):
             if index.is_file():
                 entries.append({"场景": name, "资源": str(index)})
     summary = json.dumps({"格式": "旧版素材场景列表", "可打开的关联素材": entries}, ensure_ascii=False, indent=2).encode("utf8")
-    package.assets.append(Asset("00_场景列表.json", "文件", payload=summary))
+    package.assets.append(Asset("00_scene_list.json", "文件", payload=summary))
     package.assets.append(Asset("original/" + package.path.name, "文件", package.path, len(data)))
     package.warnings.append("此 BIN 仅含场景列表，请打开关联的 system.idx / GCZ")
     return package

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import unittest
+from xml.etree import ElementTree
 
 HOME=Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,44 @@ def message(node):
 
 
 class LocalizationTests(unittest.TestCase):
+    def test_catalog_has_no_duplicate_keys_untranslated_values_or_lost_arguments(self):
+        pairs=json.loads((HOME/'iidxviewer/locales/en.json').read_text(encoding='utf8'),object_pairs_hook=list)
+        self.assertEqual(len(pairs),len(dict(pairs)))
+        for key,value in pairs:
+            self.assertTrue(value.strip(),key)
+            self.assertNotRegex(value,'[\u4e00-\u9fff]',key)
+            self.assertCountEqual(re.findall(r'\{\d+\}',key),re.findall(r'\{\d+\}',value),key)
+
+    def test_native_labels_have_catalog_entries(self):
+        catalog=json.loads((HOME/'iidxviewer/locales/en.json').read_text(encoding='utf8'))
+        missing=set()
+        def check(value):
+            if value and re.search('[\u4e00-\u9fff]',value) and value not in catalog:
+                missing.add(value)
+        for path in (HOME/'native/windows').glob('*.xaml'):
+            for element in ElementTree.parse(path).iter():
+                for value in element.attrib.values():
+                    check(value)
+                check((element.text or '').strip())
+        literals=re.compile(r'\b(?:tr|Tr)\("([^"\\]+)"\)')
+        # A catalog entry alone cannot localize SwiftUI's literal control titles.
+        raw_title=re.compile(r'\b(?:Text|Toggle|Menu|Label|Stepper|Picker|Button|DisclosureGroup|GroupBox|'
+                             r'Section|TextField|Window|Alert|Link|accessibilityLabel|help|CommandMenu|navigationTitle)'
+                             r'\(\s*"([^"]*[\u4e00-\u9fff][^"]*)"')
+        for folder, extension in [('macos','*.swift'),('windows','*.cs')]:
+            for path in (HOME/'native'/folder).glob(extension):
+                if 'Smoke' in path.name:continue
+                source=path.read_text(encoding='utf8')
+                if folder=='macos':
+                    self.assertEqual(raw_title.findall(source),[],path.name)
+                for label in literals.findall(source):
+                    check(label)
+        # Labels synthesized by the parser have no literal call in the view.
+        for label in ('默认姿态','表情','图层','分组','几何','动态图层','编号 {0} · SD9',
+                      'IDX 动画按索引顺序读取','已跳过谱面 {0}：{1}'):
+            check(label)
+        self.assertEqual(missing,set())
+
     def test_generated_export_names_are_english_and_replacement_suffix_is_stable(self):
         from iidxviewer.exporting import safe_name
         self.assertEqual(safe_name('画像.png'),'asset.png')
