@@ -57,7 +57,9 @@ public sealed partial class MainWindow : Window
     private AccentPalette Accents => ((App)Application.Current).Accent;
     private string previewKind = "empty";
     private static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-    private double Speed => SpeedChoice.SelectedIndex switch { 1 => .5, 2 => 1, 3 => 1.5, 4 => 2, _ => .25 };
+    private static readonly string[] VisualSpeeds = ["0.25×","0.5×","1×","1.5×","2×"];
+    private int audioSpeed=2, visualSpeed=2;
+    private double Speed => previewKind=="audio" ? AudioRates.Selected(SpeedChoice) : SpeedChoice.SelectedIndex switch { 1 => .5, 2 => 1, 3 => 1.5, 4 => 2, _ => .25 };
 
     public MainWindow()
     {
@@ -84,7 +86,7 @@ public sealed partial class MainWindow : Window
         try { backend = new Backend(home); } catch (Exception ex) { ShowError(ex); }
         Versions.ItemsSource = new[] { "全部版本" }; Versions.SelectedIndex = 0;
         Kinds.ItemsSource = new[] { "所有类型", "动画/图像资源", "音频类文件", "BGA" }; Kinds.SelectedIndex = 0;
-        SpeedChoice.SelectedIndex = 2; BackgroundChoice.SelectedIndex = 0;
+        SpeedChoice.ItemsSource = VisualSpeeds; SpeedChoice.SelectedIndex = 2; BackgroundChoice.SelectedIndex = 0;
         Video.SetMediaPlayer(player);
         player.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(() => {
             if (shuttingDown) return;
@@ -92,7 +94,7 @@ public sealed partial class MainWindow : Window
             else Pause();
         });
         player.MediaFailed += (_, e) => DispatcherQueue.TryEnqueue(() => { if (!shuttingDown) { Pause(); ShowError(new IOException(e.ErrorMessage)); } });
-        player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!shuttingDown) UpdatePreviewLayout(); });
+        player.MediaOpened += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!shuttingDown) { player.PlaybackSession.PlaybackRate=Speed; UpdatePreviewLayout(); } });
         timer = DispatcherQueue.CreateTimer(); timer.Interval = TimeSpan.FromSeconds(1 / AnimationPlaybackFps);
         timer.Tick += Timer_Tick;
         Root.KeyboardAccelerators.Add(Accelerator(VirtualKey.Space, () => TogglePlay()));
@@ -229,7 +231,7 @@ public sealed partial class MainWindow : Window
         if (mediaDialogOpen || Root.XamlRoot is null) return false;
         var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
         for (var node = focused; node is not null; node = VisualTreeHelper.GetParent(node)) {
-            if (node is TextBox or RichEditBox or PasswordBox or AutoSuggestBox or ComboBox or Slider or TextBlock { IsTextSelectionEnabled: true }) return false;
+            if (node is TextBox or RichEditBox or PasswordBox or AutoSuggestBox or ComboBox or NumberBox or Slider or TextBlock { IsTextSelectionEnabled: true }) return false;
             if (node is not UIElement) break;
         }
         return true;
@@ -281,7 +283,9 @@ public sealed partial class MainWindow : Window
         InspectorTabs.SelectedItem = PackageTab;
         layerRows.Clear(); layerReport = null; FilterLayers(); LayerStatus.Text = "";
         Pause(); generation++; rendering = false; pendingFrame = null; frame = 0;
+        bool wasAudio=previewKind=="audio";
         player.Source = null; animation = null; asset = null; previewKind = "empty";
+        if (wasAudio) { SpeedChoice.ItemsSource = VisualSpeeds; SpeedChoice.SelectedIndex = visualSpeed; }
         UpdateClock();
         PreviewSettings.Visibility = Visibility.Collapsed;
         PreviewImage.Source = null; ImageScroll.Visibility = Video.Visibility = TextScroll.Visibility = Visibility.Collapsed;
@@ -351,6 +355,7 @@ public sealed partial class MainWindow : Window
     private async Task Open(string path)
     {
         if (shuttingDown || working) return;
+        if (package?.Path != path) AssetSearch.Text = "";
         ResetPreview(); package = null; PackageSummary.Visibility = Visibility.Collapsed;
         contents.Clear(); ContentsList.ItemsSource = null;
         Busy(true, "正在读取资源…");
@@ -378,6 +383,7 @@ public sealed partial class MainWindow : Window
         UpdateEditing();
         // Selection is deferred so Open can finish its busy state first.
         var preferred = contents.FirstOrDefault(c => c.Type == "asset" && c.Name == info.Selected_asset)
+            ?? (info.Song_preview && info.Format=="ifs" ? contents.FirstOrDefault(c => c.Type=="song") : null)
             ?? contents.FirstOrDefault(c => c.Type == "animation")
             ?? contents.FirstOrDefault(c => c.Type == "asset" && info.Assets.Any(a => a.Id == c.Index && a.Kind is "图片" or "音频" or "视频"))
             ?? contents.FirstOrDefault();
@@ -443,7 +449,9 @@ public sealed partial class MainWindow : Window
             } else if (preview.Kind == "package" && preview.Package is not null) Accept(preview.Package);
             else if (preview.Kind == "image" && preview.Path is not null) await DisplayImage(preview.Path, token);
             else if (preview.Kind is "audio" or "video" && preview.Path is not null) {
-                previewKind = preview.Kind; player.Source = MediaSource.CreateFromUri(new Uri(preview.Path));
+                previewKind = preview.Kind;
+                if (previewKind == "audio") { SpeedChoice.ItemsSource = AudioRates.Labels; SpeedChoice.SelectedIndex = audioSpeed; }
+                player.Source = MediaSource.CreateFromUri(new Uri(preview.Path));
                 player.PlaybackSession.PlaybackRate = Speed;
                 Video.Visibility = preview.Kind == "video" ? Visibility.Visible : Visibility.Collapsed;
                 UpdateClock();
@@ -601,8 +609,11 @@ public sealed partial class MainWindow : Window
     }
     private void Speed_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!ready) return;
-        baseFrame = frame; startedAt = Now; player.PlaybackSession.PlaybackRate = Speed;
+        if (!ready || SpeedChoice.SelectedIndex < 0) return;
+        if (previewKind=="audio") audioSpeed=SpeedChoice.SelectedIndex;
+        else visualSpeed=SpeedChoice.SelectedIndex;
+        baseFrame = frame; startedAt = Now;
+        if (player.Source is not null) player.PlaybackSession.PlaybackRate = Speed;
     }
 
     private void Fps_Changed(object sender, SelectionChangedEventArgs e)

@@ -15,15 +15,59 @@ def column(side, lane):
     return 8 + lane
 
 
-def timeline(layout, notes, bars, tempos, lasers=()):
+# IIDX normal HI-SPEED 1..20, before applying lane cover.
+NORMAL_GREEN = [1200, 1000, 800, 700, 650, 600, 550, 500, 480, 460,
+                440, 420, 400, 380, 360, 340, 320, 300, 280, 260]
+
+
+def scroll_clock(tempos, end, sdvx=False, stops=(), *, manual=None, constant=False, representative=0):
+    """Integrate visual beats once, independently of the media/notes clock.
+
+    Anchor fields: seconds, accumulated scroll, audio BPM, scroll units/second.
+    A zero slope freezes the highway, including any holds crossing the stop.
+    """
+    points = {t: bpm for t, bpm in tempos if math.isfinite(bpm) and bpm > 0}
+    first = next(iter(points.values()), 120)
+    points.setdefault(0, first)
+    speeds = manual or {}
+    stops = set(stops)
+    durations = {}
+    changes = []
+    current, factor, frozen = first, 1, False
+    previous = 0
+    for t in sorted(points.keys() | stops | speeds.keys()):
+        if previous < end:
+            durations[current] = durations.get(current, 0) + min(t, end) - previous
+        if t in points or t in stops:
+            current = points.get(t, current)
+            frozen = t in stops
+        factor = speeds.get(t, factor)
+        changes.append((t, current, 0 if frozen else factor))
+        previous = t
+    durations[current] = durations.get(current, 0) + max(0, end - previous)
+    # EXCEED GEAR normally uses the longest BPM. Charts can override it.
+    reference = (representative or max(durations, key=durations.get)) if sdvx else first
+    clock = []
+    beat = previous = slope = 0
+    for t, bpm, factor in changes:
+        beat += (t - previous) * slope
+        slope = (reference if constant else bpm) * factor / 60
+        clock.append((t, beat, bpm, slope))
+        previous = t
+    return dict(clock=clock, reference=reference, normal=NORMAL_GREEN)
+
+
+def timeline(layout, notes, bars, tempos, lasers=(), *, end=0, **scroll):
     if not notes and not lasers:
         raise ValueError("谱面没有可预览的音符")
     if len(notes) + len(lasers) > 200000 or any(
             not 0 <= event[0] <= event[1] <= MAX_SECONDS for track in (notes, lasers) for event in track):
         raise ValueError("谱面时间无效或超过 30 分钟")
+    tempos = sorted((t, bpm) for t, bpm in tempos.items() if 0 <= t <= MAX_SECONDS)
+    end = max(end, max(event[1] for track in (notes, lasers) for event in track))
     return dict(layout=layout, notes=sorted(notes), lasers=sorted(lasers),
-                bars=sorted({t for t in bars if 0 <= t <= MAX_SECONDS}),
-                tempos=sorted((t, bpm) for t, bpm in tempos.items() if 0 <= t <= MAX_SECONDS))
+                bars=sorted({t for t in bars if 0 <= t <= MAX_SECONDS}), tempos=tempos,
+                **scroll_clock(tempos, end, layout == 'sdvx', **scroll))
 
 
 def song_timeline(package, original, request):
@@ -60,7 +104,8 @@ def bms_timeline(chart):
     notes = [(n.time / 1000, (n.time + n.hold) / 1000, column(n.side, n.lane)) for n in chart.notes]
     tempos = {0: float(chart.initial_bpm)}
     tempos.update((tick / 1000, float(bpm)) for tick, bpm in chart.bpms)
-    return timeline('dp' if chart.double else 'sp', notes, (t / 1000 for t in chart.bars), tempos)
+    stops = {tick / 1000 for tick in chart.stop_ticks}
+    return timeline('dp' if chart.double else 'sp', notes, (t / 1000 for t in chart.bars), tempos, stops=stops)
 
 
 def bms_audio(chart, target, cache):
@@ -93,6 +138,26 @@ def laser_segments(chart):
                 t, x = u, y
 
 
+def vox_scroll(chart):
+    options = dict(row.split()[:2] for row in chart.scroll_options if len(row.split()) >= 2)
+    representative = float(options.get('RepresentativeBpm', 0))
+    if not 0 <= representative <= 100000:
+        raise ValueError
+    manual = {}
+    for row in chart.scroll_controls:
+        point, name, _, _, raw, *_ = row.split()
+        if name != 'ManualSpeed':
+            continue
+        factor = float(raw.removeprefix('f'))
+        if not 0 <= factor <= 100000:
+            raise ValueError
+        time = chart.seconds(chart.tick(point))
+        if 0 <= time <= MAX_SECONDS:
+            manual[time] = factor
+    return dict(manual=manual, representative=representative, constant=options.get('ConstantScroll') == '1',
+                stops={chart.seconds(t) for t in chart.scroll_stops if chart.seconds(t) <= MAX_SECONDS})
+
+
 def vox_timeline(chart):
     notes, lasers, bars = [], [], []
     try:
@@ -116,6 +181,7 @@ def vox_timeline(chart):
                 break
             bars.append(start)
         tempos = {chart.seconds(t): bpm for t, bpm in zip(chart.tempo_ticks, chart.bpms)}
+        scroll = vox_scroll(chart)
     except (ValueError, OverflowError) as error:
         raise ValueError('VOX 谱面格式无效') from error
-    return timeline('sdvx', notes, bars, tempos, lasers)
+    return timeline('sdvx', notes, bars, tempos, lasers, end=end, **scroll)

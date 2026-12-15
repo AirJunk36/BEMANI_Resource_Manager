@@ -53,7 +53,11 @@ class Chart:
     end: int
     has_bga: bool
     video: Path | None
-    stops: int
+    stop_ticks: tuple[int, ...]
+
+    @property
+    def stops(self):
+        return len(self.stop_ticks)
 
     @cached_property
     def double(self):
@@ -233,7 +237,7 @@ def load(path, *, indexes=None):
     notes, background, bpms, bga = [], [], [], []
     last_beat, elapsed, bpm = Fraction(0), 0.0, initial_bpm
     bar_times = []
-    stops = 0
+    stop_ticks = []
     for beat in sorted(set(points).union(bars)):
         elapsed += float((beat - last_beat) * 60000 / bpm)
         if elapsed > MAX_SECONDS * 1000:
@@ -280,10 +284,10 @@ def load(path, *, indexes=None):
             notes.append(Note(tick, side, lane, sample(item)))
         if "09" in objects:
             length = rational(headers.get("STOP" + objects["09"], ""))
-            bpms.append((tick, Fraction(1)))
             elapsed += float(length * 60000 / (48 * bpm))
-            bpms.append((round(elapsed), bpm))
-            stops += 1
+            if round(elapsed) > tick:
+                stop_ticks.append(tick)
+                bpms.append((round(elapsed), bpm))
         last_beat = beat
     if hold_start:
         raise ValueError("BMS 长按缺少终点")
@@ -316,7 +320,7 @@ def load(path, *, indexes=None):
                   or named_difficulty(chart_tag(title)) or named_difficulty(path.stem))
     return Chart(path, title, headers.get("ARTIST", ""), headers.get("GENRE", ""), subtitle,
                  max(1, min(12, integer("PLAYLEVEL", 7))), difficulty, headers.get("PLAYER", ""),
-                 initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, stops)
+                 initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, tuple(stop_ticks))
 
 
 def bpm_fields(bpm):
@@ -333,6 +337,8 @@ def chart_blob(chart, sample_ids, durations):
     events.append((0, 5, 4, 4))
     events.extend((0, 8, n, value) for n, value in enumerate(JUDGE_WINDOWS))
     tempos = {0: chart.initial_bpm, **dict(chart.bpms)}
+    # A .1 chart approximates a BMS stop with one BPM. The preview can freeze exactly.
+    tempos.update((tick, Fraction(1)) for tick in chart.stop_ticks)
     events.extend((tick, 4, *bpm_fields(bpm)) for tick, bpm in tempos.items())
     for bar in sorted(set(chart.bars)):
         events.append((bar, 12, 0, 0))

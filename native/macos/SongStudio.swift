@@ -43,6 +43,7 @@ final class SongStudio: NSObject, ObservableObject {
     @Published var chart = -1
     @Published var chartPath: String?
     @Published var showChart = false
+    let chartPreferences = ChartPreferences()
     @Published private(set) var chartData: ChartTimeline?
     @Published private(set) var chartError = ""
     @Published var sdvxEffects = true

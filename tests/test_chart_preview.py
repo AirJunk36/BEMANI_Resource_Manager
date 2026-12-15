@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import wave
 
-from iidxviewer.chart_preview import iidx_timeline, vox_timeline
+from iidxviewer.chart_preview import iidx_timeline, vox_timeline, scroll_clock
 from iidxviewer.sdvx_chart import Chart
 from iidxviewer.service import ResourceService
 from iidxviewer.song import judgement_timing, source
@@ -14,6 +14,17 @@ from tests.test_song import chart_file, pcm
 
 
 class ChartPreviewTests(unittest.TestCase):
+    def test_beat_axis_tracks_tempo_and_preserves_initial_or_dominant_bpm(self):
+        tempos = [(0, 120), (1, 180), (4, 120)]
+        iidx = scroll_clock(tempos, 5)
+        self.assertEqual(iidx['clock'], [(0, 0, 120, 2), (1, 2, 180, 3), (4, 11, 120, 2)])
+        self.assertEqual(iidx['reference'], 120)
+        self.assertEqual(scroll_clock(tempos, 5, sdvx=True)['reference'], 180)
+        self.assertEqual(scroll_clock(tempos, 9, sdvx=True)['reference'], 120)
+        self.assertEqual(scroll_clock([], 10)['clock'], [(0, 0, 120, 2)])
+        self.assertEqual(len(iidx['normal']), 20)
+        self.assertEqual(iidx['normal'][17], 300)
+
     def test_iidx_distinguishes_both_decks_scratch_hcn_and_autoplay(self):
         data = chart_file([(-1,0,3,0), (0,4,2,255), (0,12,0,0), (0,12,1,0), (0,2,0,1),
                            (0,7,0,7), (100,0,107,400), (200,0,6,0), (200,1,0,100),
@@ -65,6 +76,36 @@ class ChartPreviewTests(unittest.TestCase):
         self.assertLess(result['lasers'][5][-1], .5)
         self.assertFalse(any(t < 2 < u or t < 1.5 < u for t,u,*_ in result['lasers']))
 
+    def test_vox_stops_and_manual_speed_preserve_audio(self):
+        original = Chart(VOX)
+        flagged = Chart(VOX.replace('001,01,00 120.0 4', '001,01,00 120.0 4\n001,03,00 120 4-') + """
+#LOCKED_SPCONTROLER
+001,04,00 ManualSpeed 0 0 f0.50 0 0 0
+003,01,00 ManualSpeed 0 0 f1.0 0 0 0
+#END
+""")
+        timeline = vox_timeline(flagged)
+        self.assertEqual(timeline['clock'], [(0,0,120,2),(1,2,120,0),(1.5,2,120,0),
+                                            (2.25,2,60,.5),(3.25,2.5,60,1)])
+        self.assertEqual(timeline['notes'],vox_timeline(original)['notes'])
+        self.assertEqual(flagged.end,original.end)
+
+    def test_vox_authored_constant_scroll_uses_representative_bpm(self):
+        chart = Chart(VOX + """
+#BPM OPTION
+ConstantScroll 1
+RepresentativeBpm 180.0000
+#END
+#SPCONTROLER
+003,01,00 ManualSpeed 2147483648 0 f0.0 0 0 0
+003,02,00 ManualSpeed 0 0 f1.25 0 0 0
+#END
+""")
+        timeline = vox_timeline(chart)
+        self.assertEqual(timeline['reference'],180)
+        self.assertEqual(timeline['clock'],[(0,0,120,3),(2.25,6.75,60,3),(3.25,9.75,60,0),(4.25,9.75,60,3.75)])
+        self.assertEqual(timeline['bars'],[0,2,3.25,7.25])
+
     def test_sdvx_audio_selects_requested_difficulty_or_external_vox(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -109,7 +150,8 @@ class ChartPreviewTests(unittest.TestCase):
                 result = svc.dispatch(dict(method='bms_chart_preview', path=str(path)))
                 self.assertEqual(result['layout'], 'dp')
                 self.assertEqual(result['notes'], [(0,0,0), (.5,1.5,8), (3.5,3.5,1)])
-                self.assertEqual(result['tempos'], [(0,120), (2,1), (2.5,120)])
+                self.assertEqual(result['tempos'], [(0,120), (2.5,120)])
+                self.assertEqual(result['clock'], [(0,0,120,2), (2,4,120,0), (2.5,4,120,2)])
                 reply = svc.dispatch(dict(method='prepare_bms_preview', path=str(path)))
                 self.assertEqual((reply['kind'],reply['events'],reply['samples']), ('audio',4,1))
                 with wave.open(reply['path'], 'rb') as wav:

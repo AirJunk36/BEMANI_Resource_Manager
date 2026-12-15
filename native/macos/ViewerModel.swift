@@ -373,6 +373,8 @@ final class ViewerModel: ObservableObject {
         } catch { if token == generation { pause(); fail(error) } }
     }
 
+    private var mediaRate: Float { previewKind == "audio" ? player.defaultRate : Float(speed) }
+
     func togglePlay() {
         if isPlaying && (animation != nil || player.timeControlStatus != .paused) { pause(); return }
         selectedLayerBounds = nil
@@ -382,7 +384,7 @@ final class ViewerModel: ObservableObject {
             baseFrame = Int(frame); startTime = ProcessInfo.processInfo.systemUptime
         } else {
             if mediaDuration > 0 && mediaTime >= mediaDuration - 0.05 { player.seek(to: .zero) }
-            player.playImmediately(atRate: Float(speed))
+            player.playImmediately(atRate:mediaRate)
         }
         isPlaying = true
     }
@@ -399,7 +401,7 @@ final class ViewerModel: ObservableObject {
             if mediaTime != nextTime { mediaTime = nextTime }
             if let error = player.currentItem?.error { pause(); status = "播放失败：\(error.localizedDescription)" }
             if isPlaying && mediaDuration > 0 && mediaTime >= mediaDuration - 0.03 {
-                if loop { player.seek(to: .zero); player.playImmediately(atRate: Float(speed)) }
+                if loop { player.seek(to: .zero); player.playImmediately(atRate:mediaRate) }
                 else { pause() }
             }
         }
@@ -418,7 +420,7 @@ final class ViewerModel: ObservableObject {
     func step(_ delta: Int) { if let a = animation { seekFrame(Double(max(0, min(a.length - 1, Int(timelineFrame) + delta)))) } }
     func changeSpeed() {
         baseFrame = Int(frame); startTime = ProcessInfo.processInfo.systemUptime
-        if isPlaying && animation == nil { player.rate = Float(speed) }
+        if isPlaying && animation == nil { player.rate = mediaRate }
     }
 
     func changeRenderSettings() {

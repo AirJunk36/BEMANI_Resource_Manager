@@ -418,7 +418,14 @@ private struct PlaybackControls: View {
     private var options: some View {
         HStack(spacing: 10) {
             Toggle(tr("循环"), isOn: $model.loop).toggleStyle(.checkbox).accessibilityIdentifier("playback.loop").controlFrame("loop", enabled: measureLayout)
-            Picker(tr("速度"), selection: $model.speed) { ForEach([0.25, 0.5, 1, 1.5, 2], id: \.self) { Text(tr("\($0.formatted())×")).tag($0) } }.labelsHidden().frame(width: 74).accessibilityIdentifier("playback.speed").controlFrame("speed", enabled: measureLayout)
+            Group {
+                if model.previewKind == "audio" { AudioRatePicker(player:model.player) }
+                else {
+                    Picker(tr("速度"), selection:$model.speed) {
+                        ForEach([0.25, 0.5, 1, 1.5, 2], id:\.self) { Text("\($0.formatted())×").tag($0) }
+                    }.labelsHidden()
+                }
+            }.frame(width:78).accessibilityIdentifier("playback.speed").controlFrame("speed", enabled:measureLayout)
         }.fixedSize()
     }
 }

@@ -34,10 +34,13 @@ struct MacMediaControlsSmoke {
         await model.open(source.path); await model.selectItem()
         guard model.canOpenSongStudio else { fatalError("S3V audio studio unavailable") }
         _ = try await model.player.currentItem!.asset.load(.duration)
+        AudioRatePicker.apply(0.75,to:model.player)
+        guard model.player.rate == 0 else { fatalError("Audio played when changing the speed") }
         model.mediaControls.refresh()
         guard MPRemoteCommandCenter.shared().togglePlayPauseCommand.isEnabled else { fatalError("System media commands disabled") }
         model.mediaControls.perform(.play)
         try await wait("System play failed: \(model.status), playing=\(model.isPlaying), rate=\(model.player.rate), state=\(model.player.timeControlStatus.rawValue), item=\(model.player.currentItem?.status.rawValue ?? -1)") { model.isPlaying && model.player.currentTime().seconds > 0 }
+        guard model.player.rate == 0.75 else { fatalError("Media key ignored individual audio rate") }
         model.mediaControls.perform(.pause)
         guard !model.isPlaying else { fatalError("System pause failed") }
         model.mediaControls.perform(.forward)
@@ -52,9 +55,10 @@ struct MacMediaControlsSmoke {
         studio.preview(); try await settled(studio)
         model.mediaControls.perform(.pause)
         guard studio.player.rate == 0 else { fatalError("Studio system pause failed") }
+        AudioRatePicker.apply(1.25,to:studio.player)
         model.mediaControls.perform(.play)
         try await Task.sleep(for:.milliseconds(100))
-        guard studio.player.rate > 0, !model.isPlaying else { fatalError("System control targeted the wrong player") }
+        guard studio.player.rate == 1.25, !model.isPlaying else { fatalError("System control targeted the wrong player") }
         let output = model.home.appendingPathComponent("studio-original.wma")
         studio.exportOriginal(to:output); try await settled(studio)
         guard try Data(contentsOf:output) == Data(contentsOf:source) else { fatalError("Studio transcoded original audio") }

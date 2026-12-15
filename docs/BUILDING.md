@@ -37,7 +37,7 @@ $env:IIDX_VIEWER_HOME = (Get-Location).Path
 
 For ARM64, use `-p:Platform=ARM64 -p:RuntimeIdentifier=win-arm64`.
 `start_windows.bat` also builds and launches the application.
-Change the interface language using the list at the top right.
+Open Settings at the top right to change the language, theme and accent color.
 
 The single-EXE launcher is in `native/windows-launcher/`.
 The scripts in `tools/windows/` prepare fixtures, build bundles and run native

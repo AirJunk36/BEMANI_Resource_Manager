@@ -12,10 +12,14 @@
   Track lookup and texture-cache accounting no longer scan the entire package.
 - macOS package rows load lazily and image decoding runs in the background.
   Superseded selections are discarded before display.
+- Title playback prefetches external textures with a memory budget. The macOS
+  timeline updates independently of the resource lists.
+- Chart views locate visible notes and overlapping holds with binary search.
+  Changing speed or lane settings reuses the current player and timeline.
 
 ## Measurements
 
-Local Apple M4 comparisons using the same inputs and settings:
+These measurements use the same inputs and settings on an Apple M4.
 
 | Operation | Before | After |
 |---|---:|---:|
@@ -27,20 +31,36 @@ Local Apple M4 comparisons using the same inputs and settings:
 
 The complete WAV hashes and all decoded image / video-frame RGBA bytes match.
 Resolution, frame rate and encoding settings were unchanged. Label timings
-exclude scanning and list drawing; image timings cover the parsing core only.
+exclude scanning and list drawing. Image timings cover the parsing core only.
 Video probes were warmed. These samples do not predict whole-song timings
 or performance on other disks and systems.
 
+## Title playback
+
+The native test measures delivered frames and the gap between deliveries.
+Each Metal run on an Apple M4 lasted seven seconds at 1080p with a 60 FPS target.
+The ranges span two runs after the changes.
+
+| Package | FPS before | FPS after | 95th percentile gap before | After |
+|---|---:|---:|---:|---:|
+| 33, graphic/0 | 36.2 | 55.0–59.0 | 40 ms | 20–25 ms |
+| 33, graphic/1 | 41.1 | 59.3–59.6 | 32 ms | 20 ms |
+| RESIDENT in 31, graphic/0 | 22.8 | 57.7–59.3 | 54 ms | 19–20 ms |
+
+Across two complete runs of RESIDENT, the averages were 59.3 and 59.8 FPS.
+One gap reached 109 ms. Disk cache state and concurrent workloads can affect
+these measurements.
+
 ## Validation
 
-The macOS regression run covered 184 tests; the nine Live2D fixture checks
-were run separately against the local SDVX models. Windows passed 181 of 184
-core tests; three private-fixture checks were skipped. Both x64 and ARM64
-single EXEs passed first and cached launches, including native preview/export
-and GPU checks. The embedded macOS core and native interface were also verified.
+The macOS core suite passed 230 tests using local IIDX and SDVX fixtures.
+A separate local pass parsed 8,650 VOX charts and checked that the scroll
+clock stayed monotonic across tempo changes, manual speeds and stops.
+Native tests cover chart loading, seeking, playback rate, settings and
+GPU rendering on macOS and Windows.
 
 VANESSA alignment is checked against matching BGA pixels from GOLD, EMPRESS
 and Resort Anthem. Isolated previews retain their authored coordinates.
 
-Parameterized benchmarks are in `tools/benchmark_*.py`; regression coverage
-is in `tests/`. Game fixtures are not distributed.
+Find benchmarks in `tools/benchmark_*.py` and regression tests in `tests/`.
+Game fixtures are not distributed.

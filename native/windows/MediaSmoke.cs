@@ -10,8 +10,31 @@ namespace IIDXResourceViewer;
 
 public sealed partial class MainWindow
 {
+    private static void CheckSpeedModel() {
+        var data=new ChartTimeline("dp",[],[],[],[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],120,
+            Enumerable.Repeat(300,19).Append(260).ToArray());
+        var tuning=new ChartTuning("dp");
+        if (data.Beat(.5)!=1 || data.Beat(1.5)!=4 || data.Beat(2.9)!=6 || data.Seconds(6)!=3 || data.Seconds(8)!=3.5 ||
+            tuning.Readout(data,120)!=300 || tuning.Readout(data,240)!=150)
+            throw new Exception("Tempo changes or stops drifted from the audio clock");
+        Array.Reverse(tuning.Left);
+        if (!tuning.Columns().SequenceEqual(new[]{0,7,6,5,4,3,2,1,8,9,10,11,12,13,14,15}))
+            throw new Exception("Key order moved scratch");
+        tuning.SetCover(0,200); tuning.SetCover(1,150); tuning.SetCover(2,50);
+        if (tuning.Readout(data,120)!=300) throw new Exception("FHS lost green number");
+        tuning.Mode=SpeedMode.NHS; tuning.Level=20;
+        if (tuning.Readout(data,120)!=156) throw new Exception("Normal speed level");
+        tuning.Mode=SpeedMode.Classic; tuning.SetSpeed(2,240);
+        if (tuning.Readout(data,120)!=435) throw new Exception("Classic multiplier");
+        tuning.SetGreen(282,240);
+        if (tuning.Readout(data,120)!=564) throw new Exception("Green number failed to follow tempo");
+        tuning.SetCover(1,999);
+        if (tuning.Covers.Sum()!=999) throw new Exception("Cover exceeded lane");
+    }
+
     private async Task CheckChartPreviews(string testRoot)
     {
+        CheckSpeedModel();
         var folder = Directory.CreateDirectory(Path.Combine(testRoot,"charts-"+Guid.NewGuid())).FullName;
         var wav = Path.Combine(folder,"notes.wav");
         using (var file = new BinaryWriter(File.Create(wav))) {
@@ -35,10 +58,25 @@ public sealed partial class MainWindow
                         throw new Exception("BMS long note or audio missing");
                     await AwaitState(()=>bms.Player.PlaybackSession.NaturalDuration.TotalSeconds>=4,"BMS mixed audio");
                     await AwaitState(()=>bms.Chart.Seek.IsEnabled && bms.Chart.Seek.ActualWidth>80,"BMS seek controls");
+                    bms.Chart.AudioRate!.SelectedIndex=0;
+                    if (bms.Player.PlaybackSession.PlaybackRate!=.5 || bms.Player.PlaybackSession.PlaybackState==Windows.Media.Playback.MediaPlaybackState.Playing)
+                        throw new Exception("BMS speed started paused audio");
                     bms.Chart.Seek.Value=.6;
                     await AwaitState(()=>Math.Abs(bms.Chart.Position-.6)<.05,"BMS paused seek");
                     string capture=Path.Combine(testRoot,"chart-bms.png"); File.WriteAllBytes(capture,[]);
                     await CapturePreview(capture,bms);
+                    bms.Chart.ShowSettings();
+                    await AwaitState(()=>bms.Chart.Options is { ActualHeight:>120 },"chart settings");
+                    var opts=bms.Chart.Options!;
+                    opts.ModeChoice.SelectedIndex=0; opts.SideChoice.SelectedItem="2P";
+                    if (bms.Chart.Tuning.Mode!=SpeedMode.NHS || bms.Chart.Tuning.Columns().Length!=8 || bms.Chart.Tuning.Columns().Last()!=15)
+                        throw new Exception("DP deck selection or speed mode");
+                    opts.Green.Value=277; opts.SideChoice.SelectedItem="DP";
+                    if (bms.Chart.Tuning.Mode!=SpeedMode.FHS || bms.Chart.Tuning.Green!=277 || Math.Abs(bms.Chart.Position-.6)>.05)
+                        throw new Exception("Changing green number moved the player");
+                    string options=Path.Combine(testRoot,"chart-options.png"); File.WriteAllBytes(options,[]);
+                    await Task.Delay(270); await CapturePreview(options,opts);
+                    bms.Chart.CloseSettings(); await Task.Delay(200);
                 } finally { SongPreviewHost.Children.Remove(bms); }
             }
             File.WriteAllText(Path.Combine(folder,"notes_3e.vox"),
@@ -53,7 +91,20 @@ public sealed partial class MainWindow
                 pane.ChartPreview.IsChecked = true;
                 await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline is { Layout:"sdvx",Lasers.Length:2,Notes.Length:2 },
                     "SDVX laser and button preview");
+                var audio=pane.Player.Source;
+                var timeline=pane.ChartView!.Timeline!;
+                if (pane.AudioRate?.SelectedIndex!=2 || pane.ChartView.Tuning.Readout(timeline,timeline.Reference)!=6)
+                    throw new Exception("SDVX speed default");
                 pane.Player.IsMuted = true; pane.Player.Play();
+                double[] rates=[.5,.75,1,1.25,2];
+                for (int i=0;i<rates.Length;i++) {
+                    pane.AudioRate.SelectedIndex=i;
+                    await AwaitState(()=>pane.Player.PlaybackSession.PlaybackRate==rates[i],"audio rate "+rates[i],4);
+                    await Task.Delay(95);
+                }
+                if (!ReferenceEquals(audio,pane.Player.Source) || !ReferenceEquals(timeline,pane.ChartView.Timeline))
+                    throw new Exception("Changing speed reloaded the timeline or audio");
+                pane.AudioRate.SelectedIndex=2;
                 await AwaitState(()=>pane.ChartView!.Position>.35,"chart follows preview clock");
                 pane.Player.Pause(); await Task.Delay(160);
                 if (Math.Abs(pane.ChartView!.Position-pane.Player.PlaybackSession.Position.TotalSeconds)>.08)
@@ -147,12 +198,15 @@ public sealed partial class MainWindow
         if(PreviewTitle.Text!="完整乐曲预览"||localizedPane.StatusText!="就绪")throw new Exception("Song preview did not restore Chinese");
         if (songPreviewPane!.BGAPlayback.IsChecked == true || songPreviewPane.LayerPlayback.IsChecked == true || !songPreviewPane.HasPreviewUI)
             throw new Exception("Main song preview did not default to audio");
+        songPreviewPane.AudioRate!.SelectedIndex=3;
         songPreviewPane.Player.PlaybackSession.Position = TimeSpan.FromSeconds(.5);
         songPreviewPane.BGAPlayback.IsChecked = true;
         await AwaitState(() => songPreviewPane is { IsBusy:false } && songPreviewPane.Player.PlaybackSession.NaturalVideoWidth > 0,"main BGA checkbox");
         await CheckSongControlBackground();
+        await AwaitState(()=>localizedPane.Player.PlaybackSession.PlaybackRate==1.25,"BGA preserves audio speed",5);
         if (localizedPane.ChartView!.ActualWidth<=0 || localizedPane.PlayerPanel.ActualWidth<=0)
             throw new Exception("Movie or chart disappeared in side-by-side preview");
+        string sideBySide=Path.Combine(testRoot,"chart-side.png"); File.WriteAllBytes(sideBySide,[]); await CapturePreview(sideBySide,localizedPane);
         localizedPane.ChartPreview.IsChecked=false;
         if (localizedPane.ChartView is not null) throw new Exception("Chart did not close");
         if (songPreviewPane!.Player.PlaybackSession.PlaybackState == Windows.Media.Playback.MediaPlaybackState.Playing) throw new Exception("BGA checkbox started paused playback");

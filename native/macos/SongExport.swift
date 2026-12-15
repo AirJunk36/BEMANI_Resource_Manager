@@ -51,7 +51,8 @@ struct SongExportView: View {
                         HStack(spacing:8) {
                             if studio.showsVisuals { SongPicture(image:studio.previewImage) }
                             if studio.showChart {
-                                ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError)
+                                ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError,
+                                             preferences:studio.chartPreferences)
                             }
                         }
                     }
@@ -139,6 +140,7 @@ struct SongExportView: View {
                 if previewOnly {
                     Button(tr("播放")) { studio.preview() }.disabled(studio.busy || !studio.canPreview)
                     Button(tr("暂停")) { studio.player.pause() }
+                    AudioRatePicker(player:studio.player)
                 }
                 Spacer()
                 if studio.busy { Button(tr("取消处理"),action:studio.cancel) }
@@ -274,10 +276,41 @@ private struct SongPicture: View {
     }
 }
 
+struct AudioRatePicker: View {
+    static let rates: [Float] = [0.5, 0.75, 1, 1.25, 2]
+    let player: AVPlayer
+    @State private var rate: Float
+
+    init(player: AVPlayer) {
+        self.player = player
+        _rate = State(initialValue:player.defaultRate)
+    }
+
+    static func apply(_ rate: Float, to player: AVPlayer) {
+        let playing = player.rate != 0
+        player.defaultRate = rate
+        if playing { player.rate = rate }
+    }
+
+    var body: some View {
+        Picker(tr("音频倍速"), selection:Binding(get:{ rate },set:{ value in
+            rate = value
+            Self.apply(value,to:player)
+        })) {
+            ForEach(Self.rates, id:\.self) { value in
+                Text(verbatim:"\(value)×").tag(value)
+            }
+        }
+        .labelsHidden().frame(width:78).help(tr("音频倍速"))
+        .onReceive(player.publisher(for:\.defaultRate).removeDuplicates()) { rate = $0 }
+    }
+}
+
 struct NativeMediaPlayer: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView(); view.player = player; view.controlsStyle = .inline; view.videoGravity = .resizeAspect
+        view.speeds = AudioRatePicker.rates.map { AVPlaybackSpeed(rate:$0,localizedName:"\($0)×") }
         view.updatesNowPlayingInfoCenter = false
         return view
     }

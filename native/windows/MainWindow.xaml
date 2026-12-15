@@ -200,7 +200,7 @@
      <Button AutomationProperties.Name="上一帧" ToolTipService.ToolTip="上一帧" Click="Previous_Click"><FontIcon Glyph="&#xE76B;" FontSize="13"/></Button>
      <Button AutomationProperties.Name="下一帧" ToolTipService.ToolTip="下一帧" Click="Next_Click"><FontIcon Glyph="&#xE76C;" FontSize="13"/></Button>
      <CheckBox x:Name="LoopChoice" Content="循环" IsChecked="True"/>
-     <ComboBox x:Name="SpeedChoice" Width="80" SelectionChanged="Speed_Changed"><x:String>0.25×</x:String><x:String>0.5×</x:String><x:String>1×</x:String><x:String>1.5×</x:String><x:String>2×</x:String></ComboBox>
+     <ComboBox x:Name="SpeedChoice" Width="86" SelectionChanged="Speed_Changed" Tag="data"/>
      </local:WrapPanel>
     </Grid>
    </Grid>

@@ -274,6 +274,8 @@ public sealed partial class MainWindow
             string audioFile = Directory.GetFiles(dataRoot, "*.sd9", SearchOption.AllDirectories).First();
             await Open(audioFile);
             await AwaitState(() => previewKind == "audio" && player.PlaybackSession.NaturalDuration.TotalSeconds > 0, "native audio");
+            if (SpeedChoice.SelectedIndex!=2 || !SpeedChoice.Items.Cast<string>().SequenceEqual(AudioRates.Labels))
+                throw new Exception("Audio speed choices are missing");
             TogglePlay(); await Task.Delay(300); Pause();
             if (player.PlaybackSession.Position.TotalSeconds <= 0) throw new Exception("Audio playback did not advance");
             checks["native_audio_seconds"] = player.PlaybackSession.NaturalDuration.TotalSeconds;
@@ -372,6 +374,18 @@ public sealed partial class MainWindow
             }
             checks["legacy_encrypted_audio_native_playback"] = true;
             checks["native_play_pause_icons"] = true;
+            string songIfs = Environment.GetEnvironmentVariable("IIDX_SONG_IFS") ??
+                System.IO.Path.Combine(dataRoot, "22_PENDUAL", "data", "sound", "05021.ifs");
+            if (File.Exists(songIfs)) {
+                AssetSearch.Text="no matching asset";
+                await Open(songIfs);
+                await AwaitState(()=>!working && previewKind=="song" && songPreviewPane is { IsBusy:false } &&
+                    songPreviewPane.Player.Source is not null,"song IFS opens as a full track");
+                if (AssetSearch.Text!="" || ContentsList.Items.Count==0 || ContentsList.SelectedItem is not ContentItem { Type:"song" })
+                    throw new Exception("Song IFS contains a stale search or shows raw .1 data");
+                string shot=System.IO.Path.Combine(testRoot,"song-ifs.png"); File.WriteAllBytes(shot,[]); await CapturePreview(shot);
+                checks["song_ifs_preview"]=true;
+            }
             string resident = Environment.GetEnvironmentVariable("IIDX_RESIDENT_TITLE") ??
                 System.IO.Path.Combine(dataRoot, "31_EPOLIS", "contents", "data", "graphic", "0", "title.ifs");
             if (File.Exists(resident)) {

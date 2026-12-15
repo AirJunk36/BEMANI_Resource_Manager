@@ -115,13 +115,22 @@ class Chart:
             self.beat_ticks.append(tick)
             self.measures.append(self.measures[-1] + count * tick)
         bpms = {}
+        self.scroll_stops = set()
+        self.scroll_options = sections['BPM OPTION']
+        self.scroll_controls = [r for name in ('SPCONTROLER', 'LOCKED_SPCONTROLER')
+                                for r in sections[name] if 'ManualSpeed' in r]
         for row in sections['BPM INFO']:
-            point, bpm, *_ = row.split()
+            point, bpm, *flags = row.split()
             value = float(bpm)
             if not math.isfinite(value) or value < 0 or value > 100000:
                 raise ValueError('VOX 谱面格式无效')
             if value > 0:
-                bpms[self.tick(point)] = value
+                tick = self.tick(point)
+                bpms[tick] = value
+                if flags and flags[0].endswith('-'):
+                    self.scroll_stops.add(tick)
+                else:
+                    self.scroll_stops.discard(tick)
         if not bpms:
             raise ValueError('VOX 谱面格式无效')
         bpms.setdefault(0, bpms[min(bpms)])
