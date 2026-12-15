@@ -14,6 +14,9 @@
   Superseded selections are discarded before display.
 - Title playback prefetches external textures with a memory budget. The macOS
   timeline updates independently of the resource lists.
+- If a GPU readback is incomplete, the renderer copies the same target once
+  more. A second failure falls back to CPU compositing for that frame using
+  the existing draw list and masks. Animation and physics advance only once.
 - Chart views locate visible notes and overlapping holds with binary search.
   Changing speed or lane settings reuses the current player and timeline.
 
@@ -53,7 +56,7 @@ these measurements.
 
 ## Validation
 
-The macOS core suite passed 230 tests using local IIDX and SDVX fixtures.
+The macOS core suite passed 232 tests using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
 The IIDX test compared 20 ICARUS charts from versions 16, 22 and 33 with
