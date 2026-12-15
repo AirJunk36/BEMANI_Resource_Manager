@@ -13,7 +13,7 @@ import shiboken6
 from PySide6 import QtGui as G
 from PySide6.QtCore import QSize
 
-from .render import qimage
+from .render import SceneRenderer, qimage
 from .scene import Scene
 
 
@@ -71,6 +71,7 @@ class GpuDevice:
             raise GpuUnavailable("无法创建 GPU 纹理")
         self.pending.append((self.white, image))
         self.upload_count = 0
+        self.readback_failed = False
 
     @staticmethod
     def delete(resource):
@@ -217,12 +218,47 @@ class GpuDevice:
         self.pipelines[mode] = pipeline
         return pipeline
 
+    def _begin_frame(self):
+        pointer = ctypes.c_void_p()
+        if self.begin(shiboken6.getCppPointer(self.rhi)[0], ctypes.byref(pointer), 0) != 0:
+            raise GpuUnavailable("GPU 帧启动失败")
+        return shiboken6.wrapInstance(pointer.value, G.QRhiCommandBuffer)
+
+    @staticmethod
+    def _image(result, size):
+        pixels = memoryview(result.data)
+        if pixels.nbytes != size[0] * size[1] * 4 or result.pixelSize.toTuple() != size:
+            return None
+        return G.QImage(pixels, *size, size[0] * 4, G.QImage.Format.Format_ARGB32_Premultiplied).copy()
+
+    def _retry_readback(self, texture, size):
+        # D3D11 may complete the frame but fail to map its staging texture.
+        # Submit one fresh copy of the finished target, without replaying the scene.
+        if self.rhi.isDeviceLost():
+            return None
+        try:
+            cb = self._begin_frame()
+        except GpuUnavailable:
+            return None
+        result = G.QRhiReadbackResult()
+        try:
+            read = self.rhi.nextResourceUpdateBatch()
+            read.readBackTexture(texture, result)
+            cb.resourceUpdate(read)
+        finally:
+            status = self.rhi.endOffscreenFrame()
+        if status == G.QRhi.FrameOpResult.FrameOpSuccess:
+            return self._image(result, size)
+        return None
+
     def render(self, package, scene, frame, size=None):
         x0,x1,y0,y1 = getattr(scene,'export_rect',getattr(scene,'rect',scene.animation.movie.rect))
         width,height=max(1,x1-x0),max(1,y1-y0)
         size=tuple(size or (width,height))
         if size[0]*size[1]>32*1024*1024: raise ValueError("动画画布过大")
         draws=scene.draws(frame)
+        if self.readback_failed and self.rhi.isDeviceLost():
+            return SceneRenderer(package, scene.animation, scene).render(frame, size, draws=draws)
         vertices=array('f')
         clear=((-1,1), (1,1), (-1,-1), (-1,-1), (1,1), (1,-1))
         for x,y in clear: vertices.extend((x,y,.5,.5,0,0,0,0,0,0,0,0,0))
@@ -276,10 +312,11 @@ class GpuDevice:
         for texture,image in self.pending:
             updates.uploadTexture(texture,image); self.upload_count+=1
         self.pending.clear()
-        pointer=ctypes.c_void_p()
-        if self.begin(shiboken6.getCppPointer(self.rhi)[0],ctypes.byref(pointer),0)!=0:
-            updates.release(); raise GpuUnavailable("GPU 帧启动失败")
-        cb=shiboken6.wrapInstance(pointer.value,G.QRhiCommandBuffer)
+        try:
+            cb = self._begin_frame()
+        except GpuUnavailable:
+            updates.release()
+            raise
         current=0; active=False
         try:
             if chains:
@@ -314,9 +351,10 @@ class GpuDevice:
             cb.endPass(read); active=False
             if self.rhi.endOffscreenFrame()!=G.QRhi.FrameOpResult.FrameOpSuccess:
                 raise GpuUnavailable("GPU 帧提交失败")
-            pixels=memoryview(result.data)
-            if len(pixels)!=size[0]*size[1]*4: raise GpuUnavailable("GPU 帧回读不完整")
-            image=G.QImage(pixels,*size,size[0]*4,G.QImage.Format.Format_ARGB32_Premultiplied).copy()
+            image = self._image(result, size)
+            if image is None:
+                image = self._retry_readback(self.target_textures[current], size)
+            self.readback_failed = image is None
         except BaseException:
             if active: cb.endPass()
             if self.rhi.isRecordingFrame(): self.rhi.endOffscreenFrame()
@@ -332,6 +370,10 @@ class GpuDevice:
                 for binding_key in list(self.bindings):
                     if pointer in binding_key: self.delete(self.bindings.pop(binding_key))
                 self.delete(texture); self.texture_bytes-=nbytes
+        if image is None:
+            # Reuse the evaluated draw list and masks. A second evaluation can
+            # advance physics or script state and misalign this frame with audio.
+            return SceneRenderer(package, scene.animation, scene).render(frame, size, draws=draws)
         return image
 
     def close(self):
@@ -348,9 +390,9 @@ class GpuSceneRenderer:
         self.scene.close()
         self.package = self.animation = None
 
-    def __init__(self, package, animation, device):
+    def __init__(self, package, animation, device, scene=None):
         self.package, self.animation, self.device = package, animation, device
-        self.scene=Scene(package,animation)
+        self.scene = Scene(package, animation) if scene is None else scene
         self.issues=self.scene.issues
 
     def render(self, frame, size=None):

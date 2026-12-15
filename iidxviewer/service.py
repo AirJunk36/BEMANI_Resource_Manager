@@ -291,15 +291,11 @@ class ResourceService:
         return dict(control.info(), package_id=self.package_id, selected=selected, bounds=bounds if selected else None)
 
     def _new_renderer(self, animation, renderer="gpu"):
-        if self.package.format=='live2d':
+        scene = None
+        if self.package.format == 'live2d':
             from .live2d import LiveScene
-            scene=LiveScene(self.package,animation)
-        else:scene=None
-        if renderer == "cpu":
-            drawing=SceneRenderer(self.package, animation)
-            if scene:drawing.scene.close();drawing.scene=scene;drawing.issues=scene.issues
-            return drawing
-        if not self.gpu_attempted:
+            scene = LiveScene(self.package, animation)
+        if renderer == 'gpu' and not self.gpu_attempted:
             self.gpu_attempted = True
             try:
                 from .gpu import GpuDevice
@@ -307,12 +303,10 @@ class ResourceService:
             except Exception as error:
                 self.gpu_error = str(error)
                 print("GPU unavailable: " + self.gpu_error, file=sys.stderr)
-        if self.gpu:
+        if renderer == 'gpu' and self.gpu:
             from .gpu import GpuSceneRenderer
-            drawing=GpuSceneRenderer(self.package, animation, self.gpu)
-        else:drawing=SceneRenderer(self.package, animation)
-        if scene:drawing.scene.close();drawing.scene=scene;drawing.issues=scene.issues
-        return drawing
+            return GpuSceneRenderer(self.package, animation, self.gpu, scene)
+        return SceneRenderer(self.package, animation, scene)
 
     def file(self, suffix):
         self.serial += 1
@@ -389,7 +383,7 @@ class ResourceService:
         self.clear_renderers()
         if self.gpu:
             self.gpu.reset_textures()
-        for old in self.frames.values():
+        for old, _ in self.frames.values():
             try:
                 old.unlink(missing_ok=True)
             except OSError:
@@ -465,9 +459,13 @@ class ResourceService:
                 image = self.raw_frames[key]
             else:
                 image = drawing.render(frame, size)
-                self.raw_frames[key] = image
-                while len(self.raw_frames)>24 or sum(f.sizeInBytes() for f in self.raw_frames.values())>64*1024*1024:
-                    self.raw_frames.popitem(last=False)
+                if hardware and self.gpu.readback_failed:
+                    # Let a later seek retry the GPU for this frame.
+                    renderer_info = {"hardware": False, "api": "CPU", "reason": "GPU 帧回读不完整"}
+                else:
+                    self.raw_frames[key] = image
+                    while len(self.raw_frames)>24 or sum(f.sizeInBytes() for f in self.raw_frames.values())>64*1024*1024:
+                        self.raw_frames.popitem(last=False)
             if self.shared is None:
                 self.shared = SharedFrames(self.cache)
             reply = self.shared.write(image)
@@ -476,21 +474,23 @@ class ResourceService:
                 if not getattr(drawing, "prefetched", False):
                     resolver.prefetch(drawing.animation)
                     drawing.prefetched = True
-                elif hardware:
+                elif renderer_info["hardware"]:
                     self.gpu.stage_texture(resolver)
             reply.update(frame=frame, warnings=sorted(drawing.issues)+self.package.warnings, renderer=renderer_info)
             return reply
         if key in self.frames:
             self.frames.move_to_end(key)
-            path = self.frames[key]
+            path, renderer_info = self.frames[key]
         else:
             im = drawing.render(frame, size)
+            if hardware and self.gpu.readback_failed:
+                renderer_info = {"hardware": False, "api": "CPU", "reason": "GPU 帧回读不完整"}
             path = self.file(".png")
             if not im.save(str(path), "PNG"):
                 raise ValueError("无法保存临时预览")
-            self.frames[key] = path
+            self.frames[key] = path, renderer_info
             while len(self.frames) > 180:
-                _, old = self.frames.popitem(last=False)
+                _, (old, _) = self.frames.popitem(last=False)
                 old.unlink(missing_ok=True)
         return {"kind": "image", "path": str(path), "frame": frame, "warnings": sorted(drawing.issues) + self.package.warnings, "renderer": renderer_info}
 

@@ -284,6 +284,61 @@ class SharedAndGpuTests(unittest.TestCase):
                     self.assertEqual(result['bytes'],expected[0]*expected[1]*4)
                 finally:service.close()
 
+    def test_readback_requires_complete_and_correctly_shaped_bgra(self):
+        from PySide6.QtCore import QSize
+        from iidxviewer.gpu import GpuDevice
+        result = SimpleNamespace(data=b'\0' * 4, pixelSize=QSize(2, 1))
+        self.assertIsNone(GpuDevice._image(result, (2, 1)))
+        result.data = bytes([1, 2, 3, 255]) * 2
+        self.assertIsNone(GpuDevice._image(result, (1, 2)))
+        self.assertEqual(GpuDevice._image(result, (2, 1)).pixelColor(1, 0).getRgb(), (3, 2, 1, 255))
+
+    def test_gpu_readback_retry_and_cpu_recovery_do_not_advance_scene(self):
+        from unittest.mock import patch
+        from iidxviewer.gpu import GpuDevice, GpuUnavailable
+        from iidxviewer.service import ResourceService
+        p, a = fixture(timeline([[place(2, position=(12, 10))]]))
+        p.animations = [a]
+        with tempfile.TemporaryDirectory() as folder:
+            service = ResourceService(folder)
+            service.package = p
+            try:
+                try:
+                    gpu = service.gpu = GpuDevice()
+                except GpuUnavailable as error:
+                    self.skipTest(str(error))
+                service.gpu_attempted = True
+                renderer = service.renderers[0, 'gpu'] = service.new_renderer(a)
+                scene = renderer.scene
+                with patch.object(scene, 'draws', wraps=scene.draws) as evaluate:
+                    image = gpu._image
+                    with patch.object(gpu, '_image', side_effect=[None, None]) as read:
+                        reply = service.render(0, 0, transport='shared')
+                        self.assertEqual(read.call_count, 2)
+                    self.assertFalse(reply['renderer']['hardware'])
+                    self.assertEqual(evaluate.call_count, 1)
+                    self.assertFalse(service.raw_frames)
+                    offset = reply['offset'] + 12 * reply['stride'] + 14 * 4
+                    self.assertEqual(service.shared.memory[offset:offset+4], bytes((20, 40, 255, 255)))
+                    # Repeat on the GPU and force a real second transfer of the same target.
+                    attempts = iter((False, True))
+                    with patch.object(gpu, '_image', side_effect=lambda *args: image(*args) if next(attempts) else None):
+                        reply = service.render(0, 0, transport='shared')
+                    self.assertTrue(reply['renderer']['hardware'])
+                    self.assertEqual(evaluate.call_count, 2)
+                    self.assertEqual(next(iter(service.raw_frames.values())).pixelColor(14, 12).getRgb(), (255, 40, 20, 255))
+                    with patch.object(gpu, '_image', return_value=None):
+                        png = service.render(0, 0)
+                    self.assertFalse(png['renderer']['hardware'])
+                    self.assertEqual(service.render(0, 0)['renderer'], png['renderer'])
+                    self.assertTrue(service.render(0, 0, transport='shared')['renderer']['hardware'])
+                    self.assertEqual(QImage(png['path']).pixelColor(14, 12).getRgb(), (255, 40, 20, 255))
+                    self.assertEqual(evaluate.call_count, 3)
+                service.clear_animation_previews()
+                self.assertFalse(Path(png['path']).exists())
+            finally:
+                service.close()
+
     def test_hardware_shader_pixels_match_cpu(self):
         from iidxviewer.gpu import GpuDevice,GpuSceneRenderer,GpuUnavailable
         from iidxviewer.render import SceneRenderer

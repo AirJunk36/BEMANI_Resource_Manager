@@ -23,10 +23,12 @@ class SceneRenderer:
         self.images.clear(); self.image_bytes = 0
         self.package = self.animation = None
 
-    def __init__(self, package, animation):
+    def __init__(self, package, animation, scene=None):
         self.package, self.animation = package, animation
-        from .scene import Scene
-        self.scene = Scene(package, animation)
+        if scene is None:
+            from .scene import Scene
+            scene = Scene(package, animation)
+        self.scene = scene
         self.images = OrderedDict()
         self.image_bytes = 0
         self.issues = self.scene.issues
@@ -54,7 +56,7 @@ class SceneRenderer:
             _,old=self.images.popitem(last=False);self.image_bytes-=old.sizeInBytes()
         return result
 
-    def render(self, frame, size=None):
+    def render(self, frame, size=None, *, draws=None):
         x0, x1, y0, y1 = self.rect
         width, height = max(1, x1 - x0), max(1, y1 - y0)
         if width * height > 32 * 1024 * 1024:
@@ -69,7 +71,7 @@ class SceneRenderer:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.scale(out.width() / width, out.height() / height)
             painter.translate(-x0, -y0)
-            for draw in self.scene.draws(frame):
+            for draw in self.scene.draws(frame) if draws is None else draws:
                 self.draw_masked(painter, draw)
         finally:
             painter.end()
