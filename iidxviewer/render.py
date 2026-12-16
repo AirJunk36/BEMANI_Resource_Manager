@@ -1,9 +1,37 @@
 """QPainter-based 2D scene renderer shared by preview and export."""
 from collections import OrderedDict
 from dataclasses import replace
+from functools import lru_cache
+import os
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPolygonF, QTransform
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter, QPainterPath, QPolygonF, QTransform
+
+
+@lru_cache(maxsize=1)
+def _windows_fonts():
+    # Qt's offscreen Windows plugin has no system font database. Register a
+    # short fallback list on the first text draw, never scan the whole folder.
+    folder = Path(os.environ.get('SystemRoot', r'C:\Windows'))/'Fonts'
+    families = []
+    for name in ('segoeui.ttf','segoeuib.ttf','msyh.ttc','YuGothM.ttc','meiryo.ttc',
+                 'malgun.ttf','msjh.ttc','seguisym.ttf'):
+        path = folder/name
+        if path.is_file():
+            index = QFontDatabase.addApplicationFont(str(path))
+            if index >= 0:
+                families.extend(QFontDatabase.applicationFontFamilies(index))
+    return tuple(dict.fromkeys(families))
+
+
+def label_font(faces=()):
+    font = QGuiApplication.font()
+    if os.name == 'nt' and QGuiApplication.platformName() == 'offscreen':
+        faces = (*faces, *_windows_fonts())
+    if faces:
+        font.setFamilies(faces)
+    return font
 
 
 def qimage(image):

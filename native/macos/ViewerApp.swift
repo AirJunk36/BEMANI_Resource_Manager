@@ -166,7 +166,9 @@ struct ViewerWindow: View {
         } detail: {
             GeometryReader { detail in
             VStack(spacing: 0) {
-                if model.isSongPreview {
+                if model.isSongDetails {
+                    SongDetailsView(model:model).id(model.packageRevision)
+                } else if model.isSongPreview {
                     SongStudioHost(model:model) { song in
                         if !song.showChart || song.chartData?.sdvx != true { previewHeader(song) }
                         SongExportView(studio:song,previewOnly:true)
@@ -182,7 +184,7 @@ struct ViewerWindow: View {
                         Spacer(minLength: 0)
                     }.padding(10).background(.orange.opacity(0.07))
                 }
-                if !model.isSongPreview { PlaybackControls(model: model, measureLayout: controlLayoutObserver != nil)
+                if !model.isSongPreview && !model.isSongDetails { PlaybackControls(model: model, measureLayout: controlLayoutObserver != nil)
                     .disabled(model.working)
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(2)

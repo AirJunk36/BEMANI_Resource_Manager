@@ -6,6 +6,123 @@ from unicodedata import normalize
 from xml.etree import ElementTree
 
 
+# Display names for the paired icon and name resources. The two sets number
+# their portraits independently. Unrecognised IDs keep their file number.
+_CREW = (
+    '', 'Grace V', 'Rasis V', 'Kureha V', 'Reimu V', 'Right V', 'Grace · Yukata',
+    'Nia & Noa V', 'Nana V', 'Left V', 'Natsuhi 2', 'Cocona 2', 'Kureha · 666',
+    'Konoha V', 'Rasis VI', 'Grace VI', 'Grace · April', 'Tsumabuki VI',
+    'Nia & Noa · Summer', 'Kawoashi · Halloween', 'Tanaka Hime', 'Suzuki Hina',
+    'Hiyuki · Santa', 'Rasis & Mion · XHRONOXAPSULΞ', 'Grace · MixxioN', 'Ortlinde',
+    'Aqua', 'Rasis · Energy', 'Kureha VI', 'Grace · SuddeИDeath', 'Maxima · VM',
+    'Tsumabuki', 'Rem', 'Emilia', 'Haruka', 'Kanade', 'Shirakami Fubuki',
+    'Natsuhi 3', 'Cocona 3', 'Ortlinde · Akasha 1', 'Ortlinde · Akasha 2',
+    'Nekomata Okayu', 'Rasis · Hexathlon', 'Right · Hexathlon', 'Left · Hexathlon',
+    'Grace · Mini', 'Tsunomaki Watame', 'Nia & Noa · BPL 1', 'Nia & Noa · BPL 2',
+    'Megumin', 'Darkness', 'Houshou Marine', 'Cat', 'Meu', 'Usada Pekora',
+    'Right · Mini', 'Left · Mini', 'Kurumi Noah', 'Rasis · Maso',
+    'Ichika A', 'Ichika B', 'Ichika C', 'Kaga Sumire', 'Grace · Yumebuki A',
+    'Grace · Yumebuki B', 'Grace · Yumebuki C', 'Grace · Yumebuki D',
+    'Asumi Sena', 'Rio · GITADORA', 'Grace VII', 'Rasis VII', 'Hatsune Miku',
+    'Grace · BPL S5', 'Rasis · BPL S5', 'Konoha · KISKIL-LILLA A', 'Konoha · KISKIL-LILLA B',
+    'Shiranui Flare', 'Refrig', 'Kanade', 'Tsubaki', 'Gangara', 'Loire', 'Shion',
+    'Harlequin', 'Hiryubi', 'Kisa', 'Noisia', 'Grim Aloe A', 'Grim Aloe B',
+    'Pilica · Saihate A', 'Pilica · Saihate B', 'Pilica · Mini',
+)
+_CREW_O = (
+    '', 'Rasis', 'Rasis · Battle', 'Rasis · Shinka', 'Rasis · Yukata', 'Rasis IV',
+    'Rasis · Change', 'Rasis · Summer', 'Rasis & Grace', 'Rasis & Grace · KAC',
+    'Rasis · Inaba', 'Rasis · Figure', 'Grace', 'Grace · Santa', 'Right', 'Left',
+    'Left · Bag', 'Nia & Noa', 'Nia & Noa · Santa', 'Nia & Noa · KAC', 'Maxima',
+    'Maxima · Stone', 'Kureha', 'Kureha · Yukata', 'Kureha · Miko', 'Konoha',
+    'Konoha · Yukata', 'Hiyuki', 'Hiyuki 37', 'Ortlinde · Yukata', 'Ortlinde · Summer',
+    'Kanade', 'Kanade · Halloween', 'Soul', 'Nana', 'Tama', 'Mitsuru', 'Marisa',
+    'Reimu', 'Marika', 'Sakiko', 'Ibuki', 'Rin', 'Meu', 'Cocona', 'Natsuhi', 'Rasis · Noize',
+)
+
+
+def crew_title(key):
+    other, number = divmod(key, 10000)
+    names = _CREW_O if other else _CREW
+    tag = f'O {number:04}' if other else f'{number:04}'
+    return f'{names[number]}  ·  {tag}' if 0 < number < len(names) else tag
+
+
+# Catalog labels for installations that ship the name on the item card
+# rather than in custom_nemsys.xml. No artwork or player data is bundled.
+_DECK_TITLES = (
+    "NEMSYS VIVID MODEL TYPE EXCEED",
+    "NEMSYS VIVID MODEL TYPE DECAL",
+    "NEMSYS VIVID MODEL TYPE GOLD",
+    "NEMSYS VIVID MODEL TYPE RIGHT",
+    "NEMSYS VIVID MODEL TYPE LEFT",
+    "NEMSYS VIVID MODEL TYPE ORIGINAL",
+    "NEMSYS VIVID MODEL TYPE LIVE A",
+    "NEMSYS VIVID MODEL TYPE LIVE B",
+    "NEMSYS BOOTH MODEL",
+    "NEMSYS INFINITE MODEL",
+    "NEMSYS GRAVITY MODEL",
+    "NEMSYS HEAVENLY MODEL",
+    "NEMSYS HEAVENLY MODEL TYPE DECAL",
+    "NEMSYS HEAVENLY MODEL TYPE HE4VEN～天国へようこそ～",
+    "NEMSYS HEAVENLY MODEL TYPE iLLness LiLin",
+    "NEMSYS VIVID MODEL TYPE HALLOWEEN",
+    "GRAVITY MODEL TYPE GRAVITY WARS 1st season",
+    "GRAVITY MODEL TYPE GRAVITY WARS 2nd season",
+    "VIVID MODEL TYPE HIYUKI CHAN X'mas",
+    "INFINITE MODEL TYPE KONOHA",
+    "INFINITE MODEL TYPE KAC 2013 Emperor&Empress",
+    "NEMSYS BOOTH MODEL TYPE COOL",
+    "NEMSYS BOOTH MODEL TYPE CUTE",
+    "NEMSYS INFINITE MODEL TYPE ORIGINAL",
+    "NEMSYS GRAVITY MODEL TYPE ORIGINAL",
+    "NEMSYS HEAVENLY MODEL TYPE ORIGINAL",
+    "NEMSYS「ここなつ（ミライプリズム）」",
+    "NEMSYS「ここなつ（制服ver）」",
+    "NEMSYS「ここなつ2.0（私服ver）」",
+    "NEMSYS「ここなつ2.0（ハルトキドキメランコリック）」",
+    "NEMSYS「ここなつ2.0（ホンニネガイヲ）」",
+    "NEMSYS VIVID MODEL TYPE ORTLINDE",
+    "NEMSYS VIVID MODEL TYPE ENERGY",
+    "NEMSYS HEAVENLY MODEL TYPE ボルテ軒",
+    "NEMSYS HEAVENLY MODEL TYPE Cafe VOLTE",
+    "NEMSYS APINA VRAMeS",
+    "NEMSYS GiGO",
+    "NEMSYS GAME PANIC",
+    "NEMSYS SILK HAT",
+    "NEMSYS SUPERNOVA Tohoku",
+    "NEMSYS TAITO STATION Tradz",
+    "NEMSYS ROUND1",
+    "NEMSYS レジャーランド",
+    "VIVID MODEL TYPE HARUKA",
+    "NEMSYS BEMANI PRO LEAGUE -SEASON2-",
+    "NEMSYS BEMANI PRO LEAGUE -SEASON 3-",
+    "NEMSYS VIVID MODEL TYPE 博麗霊夢",
+    "NEMSYS VIVID MODEL TYPE NABLA",
+    "NEMSYS BEMANI PRO LEAGUE -SEASON 5-",
+    "NEMSYS VIVID MODEL TYPE TSUMABUKI Bros.",
+    "NEMSYS VIVID MODEL TYPE KANADE",
+    "NEMSYS VIVID MODEL TYPE TSUBAKI",
+    "NEMSYS VIVID MODEL TYPE Ld.GANGARA",
+    "NEMSYS VIVID MODEL TYPE LOIRE",
+    "NEMSYS VIVID MODEL TYPE Prof.SHION",
+    "NEMSYS VIVID MODEL TYPE HAELEQUIN",
+    "NEMSYS VIVID MODEL TYPE REN",
+    "NEMSYS VIVID MODEL TYPE KISA",
+    "NEMSYS VIVID MODEL TYPE NOISY.A",
+    "NEMSYS「THE VOLTENIZER 2026」",
+)
+
+
+def deck_title(name):
+    if name == 'nemsys_aprilfool':
+        return 'NEMSYS · April Fools'
+    number = name.removeprefix('nemsys_')
+    if number != name and len(number)==4 and number.isdecimal() and int(number)<len(_DECK_TITLES):
+        return _DECK_TITLES[int(number)]
+    return name
+
+
 @dataclass(frozen=True)
 class Song:
     title: str

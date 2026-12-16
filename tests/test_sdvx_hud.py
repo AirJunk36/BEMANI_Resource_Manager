@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import wave
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 
-from iidxviewer.sdvx_hud import Ending, Ready, _Atlas, _song, build_hud
-from iidxviewer.sdvx_profile import _cards, _choose, build_profile
+from iidxviewer.sdvx_hud import Ending, Ready, TransitionSequence, _Atlas, _song, build_hud
+from iidxviewer.sdvx_profile import _cards, _choose, _crews, _draw_radar, _kit, build_profile, chart_radar
 from iidxviewer.sdvx_skin import skin_catalog
 
 
@@ -71,6 +72,66 @@ class HudTests(unittest.TestCase):
         self.assertFalse(hud['layout'])
         self.assertEqual(Path(hud['path']).parent, self.tmp)
 
+    def test_missing_or_incomplete_sound_bank_is_optional(self):
+        from iidxviewer.sdvx import transition_sound
+        for version in (5,6,7):
+            self.assertIsNone(transition_sound(self.data,version,'ready',self.tmp,4))
+        path = self.data/'sound/ver7/se_ver7_08_big.s3p'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'S3P0'+bytes(32))
+        self.assertIsNone(transition_sound(self.data,7,'ready',self.tmp,4))
+
+    def test_voice_fallback_and_complete_share_one_clock(self):
+        from iidxviewer.sdvx import _voices, transition_sound
+        import numpy as np
+        folder = self.data/'sound'
+        for voice in (1,4,32):
+            parent = folder/f'voice/vo{voice:03}_test'
+            parent.mkdir(parents=True)
+            (parent/f'vo{voice:03}_09_comp.s3p').write_bytes(bytes(20))
+        def indices(edition,crew,award):
+            return [(bank.name[:5],idx) for bank,_,idx in _voices(folder,edition,crew,award)]
+        self.assertEqual(indices(7,1,'ultimate'),[('vo004',1),('vo032',1),('vo001',1)])
+        self.assertEqual(indices(7,-1,'crash'),[('vo032',6),('vo001',6)])
+        self.assertEqual(indices(6,0,'complete'),[('vo001',0)])
+        self.assertEqual(indices(7,0,'ready'),[])
+        calls=[]
+        def voice(entries,folder,length):
+            calls.append(entries[0][1])
+            return np.full((length,2),.25,np.float32)
+        with patch('iidxviewer.sdvx._audible',side_effect=voice):
+            path=transition_sound(self.data,7,'perfect_s',self.tmp,1,1,followup=1)
+            self.assertEqual(calls,[3,0])
+            with wave.open(str(path)) as wav:
+                rate=wav.getframerate()
+                samples=np.frombuffer(wav.readframes(2*rate),dtype='<i2').reshape(-1,2)
+            self.assertEqual(len(samples),2*rate)
+            self.assertFalse(samples[:rate//2].any())
+            self.assertTrue(samples[3*rate//4].any())
+            self.assertFalse(samples[rate:rate+rate//4].any())
+            self.assertTrue(samples[3*rate//2].any())
+
+    def test_missing_or_silent_navigator_uses_next_candidate(self):
+        from iidxviewer.sdvx import _audible
+        from unittest.mock import Mock
+        import numpy as np
+        entries=[]
+        for i in range(3):
+            path=self.tmp/f'voice{i}.s3p'
+            path.write_bytes(bytes([i])*8)
+            entries.append((path,0,8,0))
+        def samples(data,name):
+            if not data[0]:
+                raise ValueError('bad bank')
+            return [Mock(read=lambda: data)]
+        def decode(data,folder,index):
+            path=folder/f'{index}.f32'
+            self.assertFalse(path.exists())
+            np.full((16,2),data[0]-1,np.float32).tofile(path)
+            return path,16
+        with patch('iidxviewer.sdvx.audio_assets',side_effect=samples),patch('iidxviewer.sdvx.decode_sample',side_effect=decode):
+            self.assertTrue((_audible(entries,self.tmp,12)==1).all())
+
     def test_truncated_optional_archives_are_unavailable(self):
         folder = self.data/'graphics/ver07'
         folder.mkdir(parents=True)
@@ -92,6 +153,22 @@ class HudTests(unittest.TestCase):
         self.assertEqual(atlas.sprites, {'base': [0, 2, 1], 'point': [8, 2, 1]})
         self.assertEqual(output.getvalue(), bytes([0, 0, 128, 128])*4)
 
+    def test_crew_choices_and_chart_radar_do_not_share_data(self):
+        folder = self.data/'graphics/crew_icon'
+        folder.mkdir(parents=True)
+        for name in ('psd_crew_0007.png','psd_crew_o_0007.png','psd_crew_cpu.png','junk.png'):
+            (folder/name).touch()
+        files,items = _crews(folder,1)
+        self.assertEqual([i['id'] for i in items], [7,10007])
+        self.assertNotEqual(files[7],files[10007])
+        self.assertIn('Nia & Noa',items[0]['title'])
+        self.assertIn('Rasis',items[1]['title'])
+        self.db.write_text('<mdb><music id="1"><difficulty><maximum><radar><notes>39</notes>'
+                           '<one-hand>68</one-hand><hand-trip>42</hand-trip></radar></maximum>'
+                           '</difficulty></music></mdb>')
+        self.assertEqual(chart_radar(self.data,self.audio,5),(39,0,0,0,42,68))
+        self.assertEqual(chart_radar(self.data,self.audio,1),())
+
     def test_profile_uses_metadata_id_and_local_card_files(self):
         cards = self.data/'graphics/ap_card'
         cards.mkdir(parents=True)
@@ -111,6 +188,31 @@ class HudTests(unittest.TestCase):
         result = build_profile(self.audio, 0, self.tmp)
         self.assertEqual(result['sprites'], {})
         self.assertEqual(result['avatars'], [])
+
+    @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'), 'optional SDVX archives')
+    def test_gachi_card_leaves_space_between_labels_and_backing(self):
+        from iidxviewer.sdvx_hud import _image, _paint
+        folder = Path(os.environ['SDVX_GAME_ROOT'])/'data/graphics/ver07'
+        art = _kit(folder,7)
+        if 'radar_player_bg' not in art:
+            self.skipTest('no player radar')
+
+        def mask(*keys):
+            image = _image(300,300)
+            with _paint(image) as painter:
+                _draw_radar(painter,{k:art[k] for k in keys},())
+            return {(x,y) for y in range(60,270) for x in range(100,300)
+                    if image.pixelColor(x,y).alpha() > 24}
+
+        backing = mask('radar_player_bg','radar_player_top_line')
+        self.assertTrue(backing)
+        for key in ('radar_player_top','radar_player_top_diff'):
+            if key in art:
+                labels = mask(key)
+                self.assertTrue(labels)
+                # Include the neighbours of antialiased glyphs in the check.
+                self.assertTrue(backing.isdisjoint((x+dx,y+dy) for x,y in labels
+                                for dx in (-1,0,1) for dy in (-1,0,1)),key)
 
     @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'), 'optional SDVX archives')
     def test_local_gauges_progress_and_transition_seek(self):
@@ -144,7 +246,28 @@ class HudTests(unittest.TestCase):
                     self.assertIn('gauge_blastive', sprites)
                 else:
                     self.assertEqual(layout['progress'], [210,262,660,30] if version==7 else [226,290,636,8])
+                    if version == 7:
+                        # Check actual ink inside the progress track, away from its frame.
+                        x,y,w,h = layout['title']
+                        pos,width,height = sprites['title']
+                        with Path(hud['path']).open('rb') as atlas:
+                            atlas.seek(pos)
+                            plate = QImage(atlas.read(width*height*4),width,height,
+                                           QImage.Format.Format_ARGB32_Premultiplied).copy()
+                        def ink(left,right):
+                            return {(i,j) for i in range(left,right) for j in range(264,290)
+                                    if plate.pixelColor(int(i-x),int(j-y)).alpha() > 24}
+                        track,title = ink(225,385),ink(385,832)
+                        self.assertTrue(track and title)
+                        self.assertGreater(min(i for i,j in title)-max(i for i,j in track),2)
+                        for glyphs in (track,title):
+                            ys = [j for i,j in glyphs]
+                            self.assertAlmostEqual((max(ys)+min(ys))/2,277,delta=2)
                     self.assertIn('gauge_maxxive_ars', sprites)
+                    if 'gauge_variative' in sprites:
+                        lamps=[layout[f'rank_{i}'] for i in range(1,6)]
+                        self.assertEqual(len({tuple(box) for box in lamps}),5)
+                    self.assertIn('max_both',sprites)
                     self.assertIn('gauge_excessive_ars', sprites)
                 profile = build_profile(audio,version,self.tmp,1,'TEST',10,16.001,'aaa_plus','on')
                 for key in ('timer','timer_colon','timer_9','profile','challenge','retry'):
@@ -152,6 +275,15 @@ class HudTests(unittest.TestCase):
                 option = profile['layout']['challenge']
                 self.assertEqual(option[1]+option[3],profile['layout']['retry'][1])
                 self.assertIn(10,[rank['id'] for rank in profile['ranks']])
+                if version == 7:
+                    custom = build_profile(audio,version,self.tmp,style='gachi',difficulty=5,
+                                           values=(12.34,128,199,1,55,210))
+                    auto = build_profile(audio,version,self.tmp,style='gachi',difficulty=5)
+                    self.assertEqual(auto['chart_radar'],custom['chart_radar'])
+                    self.assertNotEqual(Path(custom['path']).read_bytes(),Path(auto['path']).read_bytes())
+                    if len(profile['crews']) >= 2:
+                        left, right = [build_profile(audio,version,self.tmp,crew=i['id']) for i in profile['crews'][:2]]
+                        self.assertNotEqual(Path(left['path']).read_bytes(),Path(right['path']).read_bytes())
                 hidden = build_profile(audio,version,self.tmp,-1,'',-1,-1.0)
                 self.assertNotIn('profile',hidden['sprites'])
                 self.assertIn('timer',hidden['sprites'])
@@ -164,6 +296,16 @@ class HudTests(unittest.TestCase):
                         good = self.check_seek(Ending(audio, version), durations['complete'])
                         bad = self.check_seek(Ending(audio, version, 'crash'), durations['crash'])
                         self.assertNotEqual(good, bad)
+                        if 'ultimate' in durations:
+                            with closing(TransitionSequence(audio,version,'ultimate')) as seq:
+                                self.assertEqual(seq.fps,120 if version >= 6 else 60)
+                                self.assertAlmostEqual(seq.duration,durations['ultimate']+durations['complete'])
+                                seq.prepare(self.tmp,0)
+                                opening=seq.render(0)
+                                self.assertIsNotNone(opening)
+                                self.assertIsNotNone(seq.render(seq.split))
+                                self.assertEqual(seq.render(0),opening)
+                                self.assertIsNotNone(seq.render(seq.split))
                         if version==5:
                             with closing(Ending(audio, version, 'perfect_s')) as clip:
                                 self.assertEqual(clip.clip.name, 'perfect')
@@ -171,6 +313,17 @@ class HudTests(unittest.TestCase):
     def check_seek(self, clip, duration):
         with closing(clip):
             self.assertEqual((clip.end-clip.start)/clip.fps, duration)
+            from iidxviewer.sdvx import _transition_cue
+            bank = _transition_cue(clip.data/'sound',clip.version,clip.outcome)[0]
+            if bank.is_file():
+                sound = clip.sound(self.tmp)
+                self.assertEqual(sound.parent, self.tmp)
+                self.assertEqual(sound, clip.sound(self.tmp))
+                with wave.open(str(sound)) as reader:
+                    self.assertEqual(reader.getnchannels(), 2)
+                    self.assertGreater(reader.getnframes(), 0)
+                    self.assertLessEqual(reader.getnframes()/reader.getframerate(), duration+.001)
+                    self.assertTrue(any(reader.readframes(reader.getnframes())))
             zero = clip.render(0, (180,320))
             self.assertIsNone(clip.render(0, (180,320)))
             frame = clip.render(2.1, (180,320))

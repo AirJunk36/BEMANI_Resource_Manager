@@ -59,7 +59,7 @@ struct PackageList: NSViewRepresentable {
                 self.table = table
                 if packagePath != model.package?.path {
                     packagePath = model.package?.path
-                    if model.isSongPreview { collapsed.remove("预览") }
+                    if model.isSongPreview || model.isSongDetails { collapsed.remove("预览") }
                 }
                 self.language = language
                 revision = model.packageRevision
@@ -91,8 +91,11 @@ struct PackageList: NSViewRepresentable {
                                 detail: "\(tr(group)) · \(items.count)"))
                 if !hidden { rows.append(contentsOf: items) }
             }
-            if model.hasSongPreview && matches(tr("完整乐曲预览")) {
-                section("预览", [Row(name: tr("完整乐曲预览"), id: "song", icon: "music.note.list")])
+            if model.hasSongPreview {
+                section("预览", [
+                    Row(name:tr("完整乐曲预览"),id:"song",icon:"music.note.list"),
+                    Row(name:tr("乐曲资料"),id:"songDetails",icon:"music.note.square.stack")
+                ].filter { matches($0.name) })
             }
             section("动画", package.animations.compactMap { a in
                 let name = a.localizedName

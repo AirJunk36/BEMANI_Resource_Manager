@@ -14,11 +14,11 @@ import struct
 from xml.etree import ElementTree
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import (QColor, QFont, QFontDatabase, QGuiApplication, QImage,
-                           QImageReader, QPainter, QPainterPath, QPen)
+from PySide6.QtGui import (QColor, QFontDatabase, QGuiApplication, QImage,
+                           QImageReader, QPainter, QPainterPath, QPen, QTransform)
 
 from .afp import AP2, load_animations, restore
-from .render import SceneRenderer, qimage
+from .render import SceneRenderer, label_font, qimage
 from .resources import Package, load_ifs_files
 from .sdvx_metadata import Catalog
 from .sdvx_skin import _editions
@@ -99,13 +99,11 @@ def _fonts(folder, names):
             and (family := _family(*_stamp(p)))]
 
 
-def _text(painter, content, rect, faces, *, center=False, outline=False):
+def _text(painter, content, rect, faces, *, center=False, outline=False, aspect=1.0):
     if not content or not isinstance(QGuiApplication.instance(), QGuiApplication):
         return
     x, y, width, height = rect
-    font = QFont()
-    if faces:
-        font.setFamilies(faces)
+    font = label_font(faces or ())
     font.setPixelSize(64)
     path = QPainterPath()
     path.addText(0, 0, font, content[:240])
@@ -124,7 +122,7 @@ def _text(painter, content, rect, faces, *, center=False, outline=False):
             sy = min(sy,height/ref.height())
     else:
         sy = min(sy,sx/0.76)
-        sx = min(sx,sy)
+        sx = min(sx,sy*aspect)
     painter.save()
     painter.translate(x + (width-box.width()*sx)/2 if center else x, y + (height-box.height()*sy)/2)
     painter.scale(sx, sy)
@@ -141,7 +139,7 @@ _LABELS = ('NOV', 'ADV', 'EXH', 'INF', 'MXM', 'ULT')
 
 
 @lru_cache(maxsize=96)
-def _song_data(path, size, stamp, ident, tenths=False, *, scores=False):
+def _song_data(path, size, stamp, ident, tenths=False, *, scores=False, radar=0):
     """Read the matching song only, even in a new preview worker."""
     if not 0 < size <= 128 * 1024 * 1024:
         return None
@@ -158,6 +156,12 @@ def _song_data(path, size, stamp, ident, tenths=False, *, scores=False):
         entry = raw[offset:end + 8]
         legacy = re.search(rb'(shift[-_]?jis|cp932|sjis)', raw[:100], re.I)
     node = ElementTree.fromstring(entry.decode('cp932' if legacy else 'utf-8', errors='replace'))
+    if 1 <= radar <= len(_LEVELS):
+        axes = node.find('difficulty/'+_LEVELS[radar-1]+'/radar')
+        if axes is None:
+            return ()
+        return tuple(int(axes.findtext(axis,'0') or 0) for axis in
+                     ('notes','peak','tsumami','tricky','hand-trip','one-hand'))
     if scores:
         return [int(node.findtext('difficulty/'+key+'/max_exscore', '0') or '0') for key in _LEVELS]
     title = ' / '.join(v for key in ('title_name', 'artist_name')
@@ -260,13 +264,18 @@ def _monitor(package, anim, height):
 
 
 class _Atlas:
-    def __init__(self, output, font_dir):
+    def __init__(self, output, font_dir, edition=0):
         self.output = output
-        self.sprites, self.layout = {}, {}
+        self.sprites, self.layout, self.feedback_masks = {}, {}, {}
         # Use the installed display face for Latin titles and the bundled
         # Japanese families for missing glyphs, before system fallbacks.
-        self.text_faces = _fonts(font_dir, ('0001','0000','0003','WKMRGOTH.TTF'))
-        self.number_faces = _fonts(font_dir, ('0005', '0001', 'commaexr.ttf'))
+        self.edition = edition
+        if edition >= 6:
+            self.text_faces = _fonts(font_dir, ('0001','DF-HeiSeiMaruGothic-W4.ttc','WKMRGOTH.TTF','0000','0003'))
+            self.number_faces = _fonts(font_dir, ('0001','0005'))
+        else:
+            self.text_faces = _fonts(font_dir, ('0001','0000','0003','WKMRGOTH.TTF'))
+            self.number_faces = _fonts(font_dir, ('0005','0001','commaexr.ttf'))
 
     def add(self, name, image, frame=None):
         if image is None or image.isNull():
@@ -281,13 +290,15 @@ class _Atlas:
         self.output.write(image.constBits())
 
     def digits(self):
+        self.feedback()
         for digit in '0123456789.':
             symbol = _image(24 if digit=='.' else 48, 72)
             with _paint(symbol) as painter:
                 if digit=='.':
-                    painter.fillRect(6, 56, 12, 12, Qt.GlobalColor.white)
+                    painter.fillRect(6, 48 if self.edition>=7 else 51, 12, 12, Qt.GlobalColor.white)
                 else:
-                    _text(painter, digit, (2, 9, 44, 54), self.number_faces, center=True)
+                    box = (4,13,40,46) if self.edition>=7 else (3,8,42,56) if self.edition==6 else (2,9,44,54)
+                    _text(painter,digit,box,self.number_faces,center=True)
             key = 'speed_'+('dot' if digit=='.' else digit)
             if key in self.sprites:
                 self.add('gauge_num_'+digit,symbol)
@@ -320,9 +331,9 @@ class _Atlas:
                         x,y,w,h = rect
                         # The AFP field includes the font's ascent/descent
                         # space, while _text fits the visible ink.
-                        inset = 3 if edition==7 else 1
+                        inset = 5 if edition==7 else 1
                         with _paint(plate) as painter:
-                            _text(painter,value,(x,y+inset,w,h-2*inset),self.number_faces,center=True)
+                            _text(painter,value,(x,y+inset,w,h-2*inset),self.number_faces,center=True,aspect=1.17)
                         return plate
         # A newer chart may request a category absent from an older skin.
         w,h = {5:(136,38),6:(106,24),7:(200,50)}[edition]
@@ -346,11 +357,16 @@ class _Atlas:
                 self.add(f'alt_{i}', _texture(digits, f'num_chain_b_{i}'))
                 self.add(f'score_{i}', _texture(digits, f'num_score_{i}'))
                 self.add(f'score_small_{i}', _texture(digits, f'num_score_small_{i}'))
+                self.add(f'ex_small_{i}', _texture(digits, f'num_exscore_{i}'))
+                self.add(f'ex_main_{i}', _texture(digits, f'num_mmscore_{i}'))
+                self.add(f'delta_{i}', _texture(digits, f'num_score_small_yellow_{i}'))
+            self.add('delta_-', _texture(digits, 'num_score_minus'))
             for key in ('early','late'):
                 prompt = _image(100,40)
                 with _paint(prompt) as painter:
                     for name in ('font_'+key,'font_'+key+'_font'):
                         _place(painter,_texture(hud,name),(0,0,100,40))
+                self.feedback_masks[key] = _texture(hud,'font_'+key)
                 self.add(key,prompt,art.get('font_'+key,art.get('font_early',(489,1036,100,40))))
         else:
             self.add('chain',_texture(hud,'chain_02'),art.get('chain_02',(492,1075,94,18)))
@@ -358,7 +374,59 @@ class _Atlas:
             for i in range(10):
                 self.add(f'digit_{i}',_texture(hud,f'combo_num{i}'))
             for name, tex in [('early','hud_1early'),('late','hud_1rate')]:
-                self.add(name,_texture(hud,tex),art.get(tex,(482,1040,123,21)))
+                self.feedback_masks[name] = _texture(hud,tex)
+                self.add(name,self.feedback_masks[name],art.get(tex,(482,1040,123,21)))
+
+    def feedback(self):
+        # Bake small reusable glyphs once. These overlays do not allocate
+        # fonts, open an archive or rasterize a new text label per tap.
+        def colored(mask, color):
+            copy = mask.copy()
+            with _paint(copy) as p:
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+                p.fillRect(copy.rect(),color)
+            return copy
+        self.layout['timing_ms'] = [639,1038,119,24]
+        for label in ('early','late'):
+            self.layout.setdefault(label,[489,1036,100,40])
+        for name in ('bpm','lane'):
+            if name in self.layout:
+                x,y,w,h = self.layout[name]
+                self.layout['next_'+name] = [x+w+14,y,108,h]
+        for key,color in (('red',QColor(255,91,134)),('blue',QColor(63,210,255))):
+            for label in ('early','late'):
+                mask = self.feedback_masks.get(label)
+                if mask is None:
+                    mask = _image(200,80)
+                    with _paint(mask) as p:
+                        _text(p,label.upper(),(6,20,188,40),self.text_faces,center=True,aspect=1.4)
+                self.add(label+'_'+key,colored(mask,color))
+            for c in '0123456789.+-ms':
+                mask = _image(48,72)
+                with _paint(mask) as p:
+                    if c=='.':
+                        p.fillRect(16,48,16,12,Qt.GlobalColor.white)
+                    else:
+                        box = (4,32,40,8) if c=='-' else (5,17,38,38) if c=='+' else (
+                              (3,24,42,34) if c in 'ms' else (3,10,42,48))
+                        _text(p,c,box,self.number_faces,center=True)
+                self.add(f'cue_{key}_{c}',colored(mask,color))
+
+    def _rank_lamps(self, gauge, bounds):
+        movie = _movies(gauge,{'gauge_exboss_stagemain'}).get('gauge_exboss_stagemain')
+        lamp = _texture(gauge,'lamp_gauge_exbossrank')
+        if not movie or lamp is None:
+            return
+        with closing(SceneRenderer(gauge,movie)) as renderer:
+            renderer.scene.playback.driven = True
+            draws = list(renderer.scene.draws(min(500,movie.length-1)))
+        base = next((_bounds(d) for d in draws if d.texture in
+                     ('gauge_game_exboss','gauge_exboss_naka') and d.vertices),None)
+        lamps = sorted((_bounds(d) for d in draws if d.texture=='lamp_gauge_exbossrank'
+                        and d.vertices),key=lambda r:-r[1])
+        if base and len(lamps)==5:
+            for i,(a,b,w,h) in enumerate(lamps,1):
+                self.add(f'rank_{i}',lamp,(bounds[0]+a-base[0],bounds[1]+b-base[1],w,h))
 
     def gauges(self, hud, gauge, main):
         # The HUD supplies the vertical labels. The separate stagemain clip
@@ -428,6 +496,8 @@ class _Atlas:
                     _place(painter,_texture(gauge,line),(x-lx,y-ly,w,h))
                 self.add('gauge_'+name+suffix,plate,(lx,ly,plate.width(),plate.height()))
             self.add('gauge_fill_'+name,bar,bounds)
+            if name == 'variative':
+                self._rank_lamps(gauge,bounds)
             if name == 'effective':
                 self.add('gauge_fill_clear',_texture(gauge,color+'_clear'),bounds)
             if modern and name == 'excessive':
@@ -481,6 +551,20 @@ class _Atlas:
                 dx = offsets.get(texture,(0,))[0]
                 self.add(name,art,(x+dx,y,art.width(),art.height()))
         self.layout['score_number'] = ([x+29,y+29,344,48] if modern else [x+48,y+48,376,54])
+        max_shapes, fields = _positions(hud,movies.get('hud_score_max'))
+        meter = max_shapes.get('waku_maxminus_hud')
+        if meter and len(fields)>=2:
+            a,b,w,h = meter
+            panel = _texture(hud,'waku_maxminus_hud')
+            self.add('max_panel',panel,(x+a,y+b,w,h))
+            left,top,dw,dh = min(fields,key=lambda r:r[1])
+            self.layout['max_delta'] = [x+left,y+top,dw,dh]
+            # The combined score board has no room inside its EX slot.
+            # Attach its deficit below MAXIMUM CHAIN without hiding a digit.
+            dx,dy = (x+389 if modern else x+450)-w*.8, y+(140 if modern else 162)
+            self.add('max_both',panel,(dx,dy,w*.8,h*.8))
+            self.layout['both_delta'] = [dx+(left-a)*.8,dy+(top-b)*.8,dw*.8,dh*.8]
+            self.layout['ex_number'] = [x+a-5*(46 if modern else 50)-10,y+b-2,5*(46 if modern else 50),50]
         _, fields = _positions(hud,movies.get('hud_score_ex'))
         if len(fields) < 2:
             fields = ((236,89,90,20),(108,112,90,20)) if modern else ((291,110,70,22),(100,134,70,22))
@@ -546,12 +630,20 @@ class _Atlas:
                 _place(painter,_texture(hud,'gamehud_top'),(0,0,1080,320))
                 _place(painter,_texture(hud,'gamehud_top_logo'),(0,13,1080,200))
             self.add('base',base,(0,0,1080,320))
-            title_rect = (140,254,800,40)
-            plate = _image(800,40)
+            title_rect = shapes.get('gamehud_gauge',(140,254,800,40))
+            x,y,w,h = title_rect
+            plate = _image(round(w),round(h))
             with _paint(plate) as painter:
-                _place(painter,_texture(hud,'gamehud_gauge'),(0,0,800,40))
-                _place(painter,_texture(hud,f'hud_track_{track:02}'),(85,18.4,160,11.2))
-                _text(painter,title,(246,13,446,19),self.text_faces,outline=True)
+                # The progress slot and the song text field share one origin
+                # in hud_track_base. Keep the TRACK glyph at its own anchor.
+                painter.translate(-x,-y)
+                _place(painter,_texture(hud,'gamehud_gauge'),title_rect)
+                label = f'hud_track_{track:02}'
+                anchor = shapes.get(label,shapes.get('hud_track_06',(225,272.4,160,11.2)))
+                _place(painter,_texture(hud,label),anchor)
+                tx,ty,tw,th = next((f for f in fields if 300 < f[2] < 600), (382,262,450,30))
+                left = max(tx,anchor[0]+anchor[2]+1)
+                _text(painter,title,(left,ty+th/2-7,tx+tw-left,14),self.text_faces,outline=True)
             self.add('title',plate,title_rect)
             cover = _image(200,180)
             with _paint(cover) as painter:
@@ -560,7 +652,7 @@ class _Atlas:
             self.add('jacket',cover,(13,255,200,180))
             bar = _texture(hud,'hudtime_bar')
             point = _texture(hud,'hudtime_point')
-            slot = fields[0] if fields and fields[0][2] > 600 else (210,262,660,30)
+            slot = next((f for f in fields if f[2] > 600),(210,262,660,30))
             bed = _image(660,30)
             bed.fill(QColor(0,0,0,153))
             self.add('bed',bed,slot)
@@ -586,7 +678,7 @@ class _Atlas:
             with _paint(plate) as painter:
                 _place(painter,_texture(hud,'hud_info_base'),(x,y,w,h))
                 _place(painter,_texture(hud,f'hud_track_{track:02}'),shapes.get('hud_track_01',(149,21,188,26)))
-                _text(painter,title,(392,42,570,22),self.text_faces)
+                _text(painter,title,(390,46,570,16),self.text_faces)
             self.add('title',plate,(0,y0,1080,94))
             cover = _image(137,170)
             with _paint(cover) as painter:
@@ -599,6 +691,85 @@ class _Atlas:
         if gauge_path:
             with _open(gauge_path) as gauge:
                 self.gauges(hud, gauge, main)
+
+    def heavenly(self, monitor, title, jacket, level, track):
+        """IV assets retained in the shared monitor, plus live readouts.
+
+        A partial installation may ship IV's frame and digits without the
+        single-player HUD movie. Never use V's pink panel in that case.
+        """
+        frame = _texture(monitor, 'top_frame')
+        if frame is None or (frame.width(),frame.height()) != (1080,336):
+            return
+        self.add('base',frame,(0,0,1080,336))
+
+        def strip(w,h):
+            image = _image(w,h)
+            with _paint(image) as painter:
+                painter.fillRect(0,0,w,h,QColor(3,13,19,205))
+                painter.fillRect(0,0,w,2,QColor(202,240,249,232))
+                painter.fillRect(0,h-2,w,2,QColor(60,190,215,214))
+            return image
+
+        # Keep text independent of the animated progress fill.
+        label = _image(846,34)
+        with _paint(label) as painter:
+            _text(painter,('INFINITY TRACK' if track == 6 else f'TRACK {track}')+'    '+title,
+                  (10,7,826,20),self.text_faces,center=True,outline=True)
+        self.add('bed',strip(850,46),(115,332,850,46))
+        self.add('title',label,(117,332,846,34))
+        bar = _image(830,6)
+        bar.fill(QColor(90,226,255))
+        self.add('progress',bar,(125,366,830,6))
+        cover = strip(148,184)
+        with _paint(cover) as painter:
+            _place(painter,jacket,(5,5,138,138))
+            _text(painter,level,(6,152,136,22),self.text_faces,center=True)
+        self.add('jacket',cover,(20,387,148,184))
+        speed = strip(204,83)
+        with _paint(speed) as painter:
+            _text(painter,'BPM',(12,11,70,19),self.text_faces)
+            _text(painter,'HI-SPEED',(12,50,94,19),self.text_faces)
+        self.add('speed',speed,(20,580,204,83))
+        self.layout.update(bpm=[138,586,76,29],lane=[132,625,82,29])
+
+        for board in ('score_ex','score_only_ex'):
+            panel = strip(338,142)
+            with _paint(panel) as painter:
+                _text(painter,'EX SCORE' if board=='score_only_ex' else 'SCORE',
+                      (15,12,121,19),self.text_faces)
+                if board=='score_ex':
+                    _text(painter,'EX',(179,12,36,19),self.text_faces)
+                _text(painter,'MAXIMUM CHAIN',(15,107,179,18),self.text_faces)
+            self.add(board,panel,(722,391,338,142))
+        self.layout.update(score_number=[734,433,312,45],score_extra=[943,399,98,26],
+                           score_chain=[942,490,96,30],count=[540,1101,56,55])
+        for digit in range(10):
+            main = _texture(monitor,f'score_mb{digit:02}')
+            small = _texture(monitor,f'score_m{digit:02}')
+            self.add(f'score_{digit}',main)
+            self.add(f'score_small_{digit}',small)
+            self.add(f'digit_{digit}',main)
+        combo = _image(120,24)
+        with _paint(combo) as painter:
+            _text(painter,'CHAIN',(2,2,116,20),self.text_faces,center=True)
+        self.add('chain',combo,(480,1074,120,24))
+        self.layout.update(gauge_number=[873,565,56,21],gauge_travel=[0,0,0,490])
+        self.add('gauge_back',strip(39,494),(938,574,39,494))
+        self.add('gauge_tag',strip(70,31),(866,560,70,31))
+        for mode,label,color in (('effective','EFFECTIVE RATE','#1fbedc'),
+                                 ('excessive','EXCESSIVE RATE','#ff5755'),
+                                 ('permissive','PERMISSIVE RATE','#f6c369'),
+                                 ('blastive','BLASTIVE RATE','#cb83ef'),
+                                 ('clear','','#ef4294')):
+            fill = _image(35,490)
+            fill.fill(QColor(color))
+            self.add('gauge_fill_'+mode,fill,(940,576,35,490))
+            if label:
+                tag = strip(244,27)
+                with _paint(tag) as painter:
+                    _text(painter,label,(4,6,236,15),self.text_faces,center=True)
+                self.add('gauge_'+mode,tag.transformed(QTransform().rotate(90)),(979,573,27,244))
 
     def vivid(self, hud, monitor, title, jacket, level, track):
         self.vivid_gauges(hud)
@@ -654,11 +825,11 @@ def _clip_timing(package, name):
     for i in range(num):
         n, label = r.values('HH',base + off + 4*i)
         labels[ap.string(label)] = n
-    if name == 'ready':
+    if name in ('ready','x_game_start'):
         # The 7th edition appends a separate movie after the exit fade.
         start, end = labels.get('game_start',0), labels['game_start_end']+1
         next_clip = labels.get('start', count)
-        if end < next_clip <= count:
+        if name == 'ready' and end < next_clip <= count:
             end = min(next_clip, end + round(1.1*fps))
     else:
         # Include one complete pass of the hold loop. No results screen.
@@ -676,10 +847,11 @@ def _timings(path, size, stamp):
         return {}
     times = {}
     with _open(path) as package:
-        for name in (('ready',) if path.stem == 'ready' else _ENDINGS):
+        names = {'ready':('ready',),'matching':('x_game_start',)}.get(path.stem,_ENDINGS)
+        for name in names:
             if 'afp/'+name in package.files:
                 try:
-                    times[name] = _clip_timing(package, name)
+                    times['ready' if name=='x_game_start' else name] = _clip_timing(package, name)
                 except (OSError, KeyError, ValueError, struct.error):
                     continue
     return times
@@ -688,6 +860,8 @@ def _timings(path, size, stamp):
 def _clips(files, archive):
     hud = files.get('game_hud')
     path = _archive(hud.parent,archive) if hud else None
+    if hud and not path and archive=='ready' and hud.parent.name=='ver05':
+        path = _archive(hud.parent,'matching')
     if path:
         try:
             return path, _timings(*_stamp(path))
@@ -706,24 +880,31 @@ def build_hud(audio, chart, version, cache, track=0):
     version, files = _edition(audio,version)
     hud_path = files.get('game_hud')
     top_path = files.get('game_nemsys_top')
+    source = hud_path or files.get('heavenly_monitor')
     seconds = _durations(files, 'ready').get('ready', 0.)
     endings = _durations(files, 'hantei')
     track = track if 1 <= track <= 5 else 6
-    key = blake2s(str((audio, chart, version, track, _stamp(hud_path) if hud_path else None)).encode('utf8'),
+    key = blake2s(str((audio, chart, version, track, _stamp(source) if source else None)).encode('utf8'),
                   digest_size=16).hexdigest()
     path = Path(cache)/('hud-'+key+'.bgra')
     reply = dict(key=key,path=str(path),version=version,ready_seconds=seconds,
                  end_seconds=endings.get('complete', endings.get('finish', 0.)), end_durations=endings,
                  sprites={},layout={},notices=[],warnings=[])
     with path.open('wb') as out:
-        if not hud_path:
+        if not source:
             return reply
-        data = hud_path.parents[2]
+        data = source.parents[2]
         title, jacket, level = _song(audio, chart, data, tenths=version>=7)
-        atlas = _Atlas(out,data/'graphics/font')
+        atlas = _Atlas(out,data/'graphics/font',version)
         reply.update(sprites=atlas.sprites,layout=atlas.layout)
+        if not hud_path:
+            with _open(source) as monitor:
+                atlas.heavenly(monitor,title,_jacket(jacket),level,track)
+            if atlas.sprites:
+                atlas.digits()
+            return reply
         with _open(hud_path) as hud:
-            requested = {'chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud'}
+            requested = {'chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud_score_max','hud'}
             if version == 6:
                 requested.add('top_frame')
             movies = _movies(hud,requested)
@@ -745,12 +926,17 @@ def build_hud(audio, chart, version, cache, track=0):
 
 class _Transition:
     def __init__(self, audio, version, archive, choices):
-        _, files = _edition(Path(audio),version)
+        self.version, files = _edition(Path(audio),version)
         path, timings = _clips(files,archive)
         name = next((key for key in choices if key in timings), None)
         if not path or not name:
             raise ValueError('未找到配套素材')
         self.start,self.end,self.fps = timings[name]
+        self.outcome = name
+        self.data = path.parents[2]
+        self.standby = None
+        if path.stem=='matching':
+            name = 'x_game_start'
         self.package = Package(path)
         self.renderer = self.gpu = None
         self.previous = None
@@ -759,6 +945,13 @@ class _Transition:
             self.clip = _movies(self.package,{name}).get(name)
             if self.clip is None:
                 raise ValueError('未找到背景动画')
+            if name=='ready':
+                labels = {name:i for i,name in self.clip.timeline.labels}
+                # The matching slot is normally filled by the game. Keep the
+                # authored READY reveal and use its resident standby lettering.
+                self.standby = _texture(self.package,'f_n_standby' if self.version>=7 else 'f_standby')
+                self.entry = labels.get('moni_in',0)
+                self.exit = labels.get('bg_out',self.entry)
             try:
                 from .gpu import GpuDevice, GpuSceneRenderer
                 self.gpu = GpuDevice()
@@ -787,8 +980,21 @@ class _Transition:
             self.renderer = SceneRenderer(self.package,self.clip)
             self.renderer.scene.playback.driven = True
             image = self.renderer.render(frame,size)
+        if self.standby is not None and self.entry < frame < self.exit:
+            t = min(1,(frame-self.entry)/(.22*self.fps),(self.exit-frame)/(.2*self.fps))
+            opacity = t*t*(3-2*t)
+            w,h = self.standby.width(),self.standby.height()
+            cy = 637 if self.version>=7 else 796
+            with _paint(image) as painter:
+                painter.scale(image.width()/1080,image.height()/1920)
+                painter.setOpacity(opacity)
+                _place(painter,self.standby,((1080-w)/2,cy-h/2,w,h))
         self.previous = (frame,size)
         return image
+
+    def sound(self,cache):
+        from .sdvx import transition_sound
+        return transition_sound(self.data,self.version,self.outcome,cache,(self.end-self.start)/self.fps)
 
     def close(self):
         for item in (self.renderer,self.gpu,self.package):
@@ -810,3 +1016,54 @@ class Ending(_Transition):
                     'ultimate': ('complete',), 'saved': ('crash',)}
         options = (result, *fallback.get(result, ()), 'finish')
         super().__init__(audio, version, 'hantei', options)
+
+
+class TransitionSequence:
+    """An award is followed by TRACK COMPLETE, all on one audio timeline."""
+    def __init__(self, audio, version, result=None):
+        self.first = Ending(audio,version,result) if result is not None else Ready(audio,version)
+        self.followup = None
+        self.first_frame = self.sound_path = self.sound_key = None
+        if self.first.outcome in ('perfect_s','perfect','ultimate'):
+            try:
+                self.followup = Ending(audio,version,'complete')
+            except (ValueError,OSError,RuntimeError,struct.error):
+                pass
+        self.split = (self.first.end-self.first.start)/self.first.fps
+        tail = self.followup
+        self.duration = self.split + ((tail.end-tail.start)/tail.fps if tail else 0)
+        self.fps = max(self.first.fps,tail.fps) if tail else self.first.fps
+
+    def sound(self, cache, crew):
+        from .sdvx import transition_sound
+        if self.sound_key != (cache,crew):
+            clip = self.first
+            self.sound_path = transition_sound(clip.data,clip.version,clip.outcome,cache,
+                                               self.split,crew,followup=self.duration-self.split)
+            self.sound_key = cache,crew
+        return self.sound_path
+
+    def prepare(self, cache, crew):
+        if self.first_frame is None:
+            self.first_frame = self.first.render(0)
+            if self.followup:
+                self.followup.render(0)
+                self.followup.previous = None
+        self.sound(cache,crew)
+
+    def render(self, seconds):
+        if seconds == 0:
+            self.first.previous = None
+            if self.followup:
+                self.followup.previous = None
+            if self.first_frame is not None:
+                return self.first_frame
+        if self.followup and seconds >= self.split:
+            return self.followup.render(seconds-self.split)
+        return self.first.render(seconds)
+
+    def close(self):
+        self.first.close()
+        if self.followup:
+            self.followup.close()
+        self.first_frame = None

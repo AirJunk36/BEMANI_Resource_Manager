@@ -44,6 +44,7 @@ class ResourceService:
         self.previews = OrderedDict()
         self.pending_delete = set()
         self.song_previews = OrderedDict()
+        self.song_details = None
         self.skin_atlases = OrderedDict()
         self.hud_atlases = OrderedDict()
         self.profile_atlases = OrderedDict()
@@ -51,6 +52,9 @@ class ResourceService:
         self.song_visual = None
 
     def clear_song_previews(self):
+        if self.song_details is not None:
+            self.song_details.close()
+            self.song_details = None
         for reply in self.song_previews.values():
             self.pending_delete.add(Path(reply['path']))
         self.song_previews.clear()
@@ -78,7 +82,8 @@ class ResourceService:
                 if sdvx:
                     source, chart = sdvx
                     audio = self.editor.path(source.audio) if Path(context) != source.audio else self.package.path
-                    reply = render(audio,chart,target,self.cache,request.get('sdvx_fx',True),sample_bank(source.audio))
+                    reply = render(audio,chart,target,self.cache,request.get('sdvx_fx',True),
+                                   sample_bank(source.audio),request.get('sdvx_run'))
                 else:
                     reply = export_song(self.package,context,target,self.cache,request.get('bank'),int(request['chart']),chart_path)
                 preview_cache.put(shared,reply)
@@ -195,7 +200,7 @@ class ResourceService:
             files.extend([chart,self.editor.path(game.audio)])
             if fx and (bank := sample_bank(game.audio)):
                 files.append(bank)
-            return key(kind,files,['sdvx',str(context),fx,options,stamps])
+            return key(kind,files,['sdvx-judged',str(context),fx,request.get('sdvx_run') if fx else None,options,stamps])
         chart = int(request['chart'])
         _, chosen, data = source(self.package, context, request.get('bank'), request.get('chart_path'), chart=chart)
         if 'path' in chosen:
@@ -646,10 +651,12 @@ class ResourceService:
             from .sdvx_profile import build_profile
             args = (int(request.get("avatar",1)),str(request.get("player_id","PLAYER"))[:24],
                     int(request.get("rank",0)),float(request.get("vf",0.0)),
-                    str(request.get("challenge","none")),request.get("retry","none"))
+                    str(request.get("challenge","none")),request.get("retry","none"),
+                    int(request.get("crew",-1)),str(request.get("style","enjoy")),int(request.get("difficulty",0)),
+                    tuple(float(n) for n in (request.get("radar") or [])[:6]))
             audio, version = Path(request["audio"]), int(request.get("version",0))
             key = (audio, version, *args)
-            if key not in self.profile_atlases or -2 in (args[0],args[2]):
+            if key not in self.profile_atlases or -2 in (args[0],args[2],args[6]):
                 self.profile_atlases[key] = build_profile(audio,version,self.cache,*args)
             self.profile_atlases.move_to_end(key)
             while len(self.profile_atlases) > 4:
@@ -681,7 +688,7 @@ class ResourceService:
             self.hud_atlases.move_to_end(key)
             return self.hud_atlases[key]
         if method in ("sdvx_ready_frame", "sdvx_end_frame"):
-            from .sdvx_hud import Ready, Ending
+            from .sdvx_hud import TransitionSequence
             key = (Path(request['audio']), int(request.get('version', 0)))
             ending = method == "sdvx_end_frame"
             if ending:
@@ -690,14 +697,25 @@ class ResourceService:
                 if self.ready is not None:
                     self.ready.close()
                     self.ready = None
-                self.ready = (Ending if ending else Ready)(*key)
+                self.ready = TransitionSequence(*key)
                 self.ready_key = key
-            image = self.ready.render(float(request['seconds']))
+            crew = int(request.get('crew',0)) if ending else 0
+            if request.get('prepare'):
+                self.ready.prepare(self.cache,crew)
+                return {'kind':'prepared'}
+            seconds = float(request['seconds'])
+            image = self.ready.render(seconds)
             if image is None:
                 return {'kind':'unchanged'}
             if self.shared is None:
                 self.shared = SharedFrames(self.cache)
-            return self.shared.write(image)
+            reply = self.shared.write(image)
+            if seconds == 0:
+                reply.update(clip_seconds=self.ready.duration,clip_fps=self.ready.fps)
+                sound = self.ready.sound(self.cache,crew)
+                if sound:
+                    reply['audio_path'] = str(sound)
+            return reply
         if method == "sdvx_stage_open":
             from .sdvx_stage import Stage
             self.close_song_visual()
@@ -711,6 +729,8 @@ class ResourceService:
                 self.song_visual.visuals = bool(request["visuals"])
             if "actor_scale" in request:
                 self.song_visual.actor_scale = max(.7, min(1.4, float(request["actor_scale"])))
+            if "actor_offset" in request:
+                self.song_visual.actor_offset = max(-.2,min(.2,float(request["actor_offset"])))
             return self.song_visual_frame(request)
         if method == "scan":
             self.root = Path(request["root"]).resolve()
@@ -801,6 +821,14 @@ class ResourceService:
             return self.asset(int(request["asset"]), request.get("transport"))
         if method == 'inspect_animation':
             return self.inspect_animation(int(request['animation']), bool(request.get('probe_dll', True)))
+        if method in ('song_details','song_sheet','export_song_sheet'):
+            from .song_details import SongDetails
+            if self.song_details is None:
+                self.song_details = SongDetails(self.package,self.original_path,self.cache)
+            if method == 'song_details':
+                return self.song_details.info()
+            target = self.destination(request['target']) if method=='export_song_sheet' else None
+            return self.song_details.page(int(request['chart']),int(request.get('page',0)),target)
         if method == 'song_info':
             from .sdvx import song_info as sdvx_song_info
             from .sdvx_chart import song_source

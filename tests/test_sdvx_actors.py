@@ -101,7 +101,7 @@ class BackgroundTests(unittest.TestCase):
         bg.roots = {'fx':SimpleNamespace(movie=SimpleNamespace(fps=120), length=7200,
                                          timeline=SimpleNamespace(frames=range(1560)))}
         bg.marks = {'fx':{'non':0,'in3':480,'loop3':540}}
-        bg.clips = {'fx':SimpleNamespace(render=lambda frame,size:frame)}
+        bg.clips = {'fx':SimpleNamespace(render=lambda frame,size,extra:frame)}
         frames = []
         painter = SimpleNamespace(drawImage=lambda rect,frame:frames.append(frame))
         rect = SimpleNamespace(width=lambda:216,height=lambda:384)

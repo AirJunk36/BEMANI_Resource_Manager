@@ -251,18 +251,20 @@ internal sealed class SongStudioPane : Grid, IDisposable
         }
     }
     private void Play() {
-        if (disposed || player.Source is null || chartPanel?.Transitioning==true) return;
+        if (disposed || player.Source is null) return;
+        if (chartPanel is { Transitioning:true }) { chartPanel.PauseTransition(false); return; }
         playbackGeneration++;
         if (chartPanel is not null && pendingPosition is null) _=chartPanel.PlayFromStart();
         else player.Play();
     }
     internal void Pause() {
+        if (chartPanel is { Transitioning:true }) { chartPanel.PauseTransition(true); return; }
         playbackGeneration++;
         chartPanel?.CancelTransition();
         player.Pause();
     }
     internal void TogglePlayback() {
-        if (chartPanel?.Transitioning==true || player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) Pause();
+        if (chartPanel is { Transitioning:true, TransitionPaused:false } || player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) Pause();
         else Play();
     }
     internal void SeekBy(double seconds) {
@@ -278,7 +280,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     }
     private Task RefreshPreview(bool restart=false) {
         if (!previewOnly || updating || IsBusy || disposed) return Task.CompletedTask;
-        bool autoplay = player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
+        bool autoplay = chartPanel is { Transitioning:true, TransitionPaused:false } || player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing;
         VideoMode = bga.IsChecked == true || layer.IsChecked == true;
         return Preview(VideoMode,autoplay,!restart);
     }
@@ -298,6 +300,8 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (chartPanel is null) return;
         playbackGeneration++;
         chartPanel.LoopModeChanged-=ApplyLoopMode;
+        chartPanel.JudgmentChanged-=UpdateChartAudio;
+        mixRevision++;
         chartPanel.Dispose(); stage.Children.Remove(chartPanel); chartPanel=null; loadedChart=null;
         ApplyLoopMode();
         stage.ColumnDefinitions[1].Width=new(0); video.Visibility=Visibility.Visible;
@@ -307,6 +311,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (chartPanel is null) {
             chartPanel=new(player,preferences:chartPreferences,home:home,audioFX:chartEffects,closePreview:()=>chartPreview.IsChecked=false);
             chartPanel.LoopModeChanged+=ApplyLoopMode;
+            chartPanel.JudgmentChanged+=UpdateChartAudio;
             stage.Children.Add(chartPanel);
         }
         var panel = chartPanel;
@@ -324,6 +329,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
             if (data.Sdvx && string.IsNullOrWhiteSpace(data.Vox) && chartPath?.EndsWith(".vox",StringComparison.OrdinalIgnoreCase)==true)
                 data=data with { Vox=chartPath };
             panel.SetData(data,skinCore:worker.Backend); loadedChart=key;
+            if (data.Sdvx) UpdateChartAudio();
         } catch (Exception ex) when (!token.IsCancellationRequested && !disposed) {
             panel.SetData(null,ex.Message);
         }
@@ -348,12 +354,27 @@ internal sealed class SongStudioPane : Grid, IDisposable
         catch (Exception ex) { if (current == revision && !disposed) status.Text = Tr(ex.Message); if (core?.Backend.IsRunning == false) Stop(); }
         finally { if (current == revision && !disposed) SetBusy(false); if (cancellation == job) cancellation = null; job.Dispose(); }
     }
+    private SdvxRunKey? audioRun;
+    private int mixRevision;
+    private async void UpdateChartAudio() {
+        if (chartPanel is not {} panel || panel.AudioRun==audioRun) return;
+        audioRun=panel.AudioRun;
+        int mix=++mixRevision;
+        if (chartEffects.IsChecked!=true) return;
+        await Task.Delay(190);
+        while (mix==mixRevision && !disposed && IsBusy) await Task.Delay(50);
+        if (!disposed && mix==mixRevision && chartPanel==panel && chartEffects.IsChecked==true)
+            await RefreshPreview();
+    }
     private Dictionary<string,object> Arguments() {
         var args = new Dictionary<string,object>();
         if (banks.SelectedItem is SongBank bank) args["bank"] = bank.Id;
         if (charts.SelectedItem is SongChart chart) args["chart"] = chart.Id;
         if (chartPath is not null) args["chart_path"] = chartPath;
-        if (info?.Sdvx == true) args["sdvx_fx"] = chartEffects.IsChecked == true;
+        if (info?.Sdvx == true) {
+            args["sdvx_fx"] = chartEffects.IsChecked == true;
+            if (chartEffects.IsChecked==true && audioRun is {} selected) args["sdvx_run"]=selected.Arguments();
+        }
         return args;
     }
     private Dictionary<string,object> Options() {
@@ -373,7 +394,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         context = context with { Path = workingPath ?? path, Context_path = path, Modified=workingPath is not null && workingPath!=path }; songPath = path; chartPath = null; info = null;
         updating = true; banks.ItemsSource = null; charts.ItemsSource = null; updating = false;
     }
-    public Task Initialize(bool audio) => Run("正在读取音频…",async token => {
+    public Task Initialize(bool audio, SongStudioPane? preview = null) => Run("正在读取音频…",async token => {
         if (originalAsset is not null && audioBackend is not null) {
             originalInfo = await audioBackend.Request<AudioExportInfo>("audio_export_info",new() { ["asset"] = originalAsset.Id });
             originalLabel.Text = originalAsset.Name + "\n" + Tr("原格式：" + System.IO.Path.GetExtension(originalInfo.Name).TrimStart('.').ToUpperInvariant());
@@ -389,10 +410,19 @@ internal sealed class SongStudioPane : Grid, IDisposable
             if (related.Songs.FirstOrDefault() is not RelatedSong first) throw new InvalidOperationException("未找到对应乐曲，请选择音频包");
             await OpenSong(worker,first.Path,first.Working_path);
         }
-        await LoadInfo(worker,true);
+        int? selected = null;
+        if (preview?.info?.Sdvx == true && preview.songPath == songPath) {
+            selected = (preview.charts.SelectedItem as SongChart)?.Id;
+            chartPath = preview.chartPath;
+            audioRun = preview.audioRun;
+            updating = true;
+            chartEffects.IsChecked = preview.chartEffects.IsChecked;
+            updating = false;
+        }
+        await LoadInfo(worker,true,selected);
     });
-    private async Task LoadInfo(BackgroundCore worker, bool visuals) {
-        int? selected = (charts.SelectedItem as SongChart)?.Id;
+    private async Task LoadInfo(BackgroundCore worker, bool visuals, int? selected = null) {
+        selected ??= (charts.SelectedItem as SongChart)?.Id;
         info = await worker.Request<SongInfo>("song_info",Arguments());
         selected ??= info.Default_chart ?? 1;
         updating = true;
@@ -456,6 +486,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
             if (preview.Path is null) throw new IOException("预览未生成");
             player.Source = MediaSource.CreateFromUri(new Uri(preview.Path)); player.Play(); status.Text = Tr("播放中"); return;
         }
+        chartPanel?.CancelTransition();
         Pause(); var worker = await Connect(token); var args = Arguments(); if (movie) { var options=await VideoOptions(worker);options["preview"]=true;args["options"]=options; }
         var result = await worker.Request<PreviewReply>(movie ? "prepare_song_movie" : "prepare_song",args);
         token.ThrowIfCancellationRequested();
@@ -505,7 +536,7 @@ public sealed partial class MainWindow
             try {
                 var shown = dialog.ShowAsync();
                 bool audio = package.Sdvx_song || IsSongBank(package.Path) || package.Assets.Any(a => a.Kind == "音频包" && IsSongBank(a.Name));
-                await pane.Initialize(audio); await shown;
+                await pane.Initialize(audio, songPreviewPane); await shown;
             } finally { Root.XamlRoot.Changed-=ResizePane;mediaDialogOpen = false; }
         } catch (Exception ex) { ShowError(ex); }
     }

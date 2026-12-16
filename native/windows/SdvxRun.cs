@@ -31,11 +31,16 @@ internal readonly record struct SdvxWeights(double SCritical,double Critical,dou
 // Display-only changes such as the scoreboard layout never change the run.
 internal readonly record struct SdvxRunKey(string Chart,string Mode,SdvxWeights Weights,string Gauge,bool Ars,int Seed)
 {
+    internal bool CanMiss => Mode is "clear" or "crash" || (Mode=="custom" && Weights.Error>0);
+    internal Dictionary<string,object> Arguments() => new() {
+        ["mode"]=Mode,["weights"]=Weights.Values,["seed"]=Seed,["gauge"]=Gauge,["ars"]=Ars
+    };
     private static readonly string[] modes=["near","critical","scritical","uc","puc","spuc","clear","crash","custom"];
     internal static SdvxRunKey For(string chart,SdvxDisplay settings,int seed,string[] rates) {
         string mode=modes[settings.Judgment==3 ? 3+settings.RandomMode : settings.Judgment];
         string gauge=rates.Length==0 ? settings.Gauge : SdvxRate.Resolve(settings.Gauge,rates);
         if (gauge=="") gauge="effective";
+        if (gauge=="variative") gauge+="_"+settings.Rank.ToString(CultureInfo.InvariantCulture);
         return new(chart,mode,mode=="custom" ? settings.Weights : SdvxWeights.Default,gauge,
                    settings.Ars && SdvxRate.SupportsArs(gauge),seed);
     }
@@ -43,8 +48,10 @@ internal readonly record struct SdvxRunKey(string Chart,string Mode,SdvxWeights 
 
 // A run is a seekable, immutable timeline. The frame at a note's start controls
 // its entire hit animation, even after other lanes have received new judgements.
-internal sealed record SdvxRun(double[][] Frames,string Result,int Max_ex)
+internal sealed record SdvxRun(double[][] Frames,string Result,int Max_ex,double[][]? Misses=null,double[][]? Timing=null)
 {
+    internal bool Missed(int lane,double time) => Misses is {} edges && (uint)lane<edges.Length &&
+        (ChartTrack.LowerBound(edges[lane],time+1e-7)&1)!=0;
     private int After(double time) {
         int low=0,high=Frames.Length;
         while (low<high) {
@@ -57,7 +64,17 @@ internal sealed record SdvxRun(double[][] Frames,string Result,int Max_ex)
         int i=After(time);
         return i==0 ? null : Frames[i-1];
     }
+    internal double[]? Feedback(double time) {
+        if (Timing is not {} timing) return null;
+        int low=0,high=timing.Length;
+        while (low<high) {
+            int mid=(low+high)/2;
+            if (timing[mid][0]<=time) low=mid+1; else high=mid;
+        }
+        return low>0 && timing[low-1][2]!=0 && time-timing[low-1][0]<.24 ? timing[low-1] : null;
+    }
     internal int Grade(double at,int lane) {
+        if (Missed(lane,at)) return 3;
         for (int i=After(at+.00001)-1;i>=0 && Frames[i][0]>=at-.00001;i--)
             if ((int)Frames[i][8]==lane) return (int)Frames[i][1];
         return -1;
@@ -71,6 +88,7 @@ internal sealed partial class SdvxStage
     private CancellationTokenSource? runSource;
     private Task loadRun=Task.CompletedTask;
     private SdvxRun? run;
+    internal SdvxRun? Run => run;
 
     private void ClearRun() {
         runSource?.Cancel();
@@ -94,10 +112,9 @@ internal sealed partial class SdvxStage
             await Task.Delay(65,token);
             await runGate.WaitAsync(token);
             try {
-                var next=await core.Request<SdvxRun>("sdvx_run",new() {
-                    ["chart"]=key.Chart, ["mode"]=key.Mode, ["weights"]=key.Weights.Values,
-                    ["gauge"]=key.Gauge, ["ars"]=key.Ars, ["seed"]=key.Seed
-                });
+                var args=key.Arguments();
+                args["chart"]=key.Chart;
+                var next=await core.Request<SdvxRun>("sdvx_run",args);
                 token.ThrowIfCancellationRequested();
                 if (next.Frames.Length>0 && next.Frames[0].Length>=9) run=next;
             } finally { runGate.Release(); }

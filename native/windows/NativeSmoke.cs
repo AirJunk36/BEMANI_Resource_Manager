@@ -404,6 +404,16 @@ public sealed partial class MainWindow
                     throw new Exception("Search restarted audio or lost the selected rate");
                 songPane.Player.Pause();
                 checks["song_ifs_preview"]=true;
+                await CheckSongDetails(testRoot, "IIDX");
+                checks["song_ifs_details"]=true;
+            }
+            string? sdvxTest = Environment.GetEnvironmentVariable("BEMANI_SDVX_TEST");
+            if (File.Exists(sdvxTest)) {
+                await Open(sdvxTest);
+                await AwaitState(() => !working && previewContent != null && package?.Path == sdvxTest,
+                    "SDVX track loaded");
+                await CheckSongDetails(testRoot, "SDVX");
+                checks["sdvx_details"]=true;
             }
             string resident = Environment.GetEnvironmentVariable("IIDX_RESIDENT_TITLE") ??
                 System.IO.Path.Combine(dataRoot, "31_EPOLIS", "contents", "data", "graphic", "0", "title.ifs");

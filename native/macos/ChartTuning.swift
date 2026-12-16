@@ -12,7 +12,8 @@ enum ChartLaserColor: Int, CaseIterable {
         }
     }
     var tint: NSColor { Self.palette[rawValue] }
-    private static let palette = [0x05ceff,0xff239f,0x58e737,0xffcd21].map { rgb in
+    static let rgb = [0x05ceff,0xff239f,0x58e737,0xffcd21]
+    private static let palette = rgb.map { rgb in
         NSColor(srgbRed:Double(rgb >> 16)/255,green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255,alpha:1)
     }
     static let standard: [Self] = [.blue,.red]
@@ -28,9 +29,44 @@ struct ChartTuning: Equatable {
         var track = 0
         var gauge = SDVXGauge()
         var random = SDVXRandom()
-        var score = "score"
+        var score = "score_ex"
         var profile = SDVXProfile()
-        private var showEnding: Bool?
+        // Optional storage keeps the earlier saved display settings readable.
+        private var showEnding, hudEnabled, judgeEnabled, immersiveHUD: Bool?
+        var immersive: Bool {
+            get { immersiveHUD ?? false }
+            set { immersiveHUD = newValue }
+        }
+        private var judgeSlot, timingRange, offsetRange: Int?
+        private var reverseTiming, bpmPreview: Bool?
+        var timing: Int {
+            get { timingRange ?? 1 }
+            set { timingRange = newValue }
+        }
+        var milliseconds: Int {
+            get { offsetRange ?? 1 }
+            set { offsetRange = newValue }
+        }
+        var invertTiming: Bool {
+            get { reverseTiming ?? false }
+            set { reverseTiming = newValue }
+        }
+        var showNextBPM: Bool {
+            get { bpmPreview ?? true }
+            set { bpmPreview = newValue }
+        }
+        var hud: Bool {
+            get { hudEnabled ?? true }
+            set { hudEnabled = newValue }
+        }
+        var showJudgement: Bool {
+            get { judgeEnabled ?? true }
+            set { judgeEnabled = newValue }
+        }
+        var judgementPosition: Int {
+            get { min(5,max(1,judgeSlot ?? 3)) }
+            set { judgeSlot = newValue }
+        }
         var ending: Bool {
             get { showEnding ?? false }
             set { showEnding = newValue }
@@ -59,7 +95,7 @@ struct ChartTuning: Equatable {
     var manual = 3.0
     var laneSpeed = 6.0
     var trackLength = 42.0, trackPosition = 75.0
-    var actorSize = 100.0, deckSize = 100.0
+    var actorSize = 100.0, actorOffset = 0.0, deckSize = 100.0
     private let allowsCovers: Bool
     private(set) var top = 0, bottom = 0, lift = 0
     var stage = StageSelection()
@@ -127,9 +163,13 @@ final class ChartPreferences {
                     if let value = defaults.object(forKey:"sdvxTrackLength") as? Double, (35...67).contains(value) { tuning.trackLength = value }
                     tuning.noticeMS = defaults.integer(forKey:"sdvxNoticeMS")
                     if let value = defaults.data(forKey:"sdvxDisplay"),
-                       let state = try? JSONDecoder().decode(ChartTuning.Display.self,from:value) { tuning.display = state }
+                       let state = try? JSONDecoder().decode(ChartTuning.Display.self,from:value) {
+                        tuning.display = state
+                        if state.score == "score" { tuning.display.score = "score_ex" }
+                    }
                     if let v = defaults.object(forKey:"sdvxTrackPosition") as? Double, (68...83).contains(v) { tuning.trackPosition = v }
                     if let v = defaults.object(forKey:"sdvxActorSize") as? Double, (70...140).contains(v) { tuning.actorSize = v }
+                    if let v = defaults.object(forKey:"sdvxActorOffset") as? Double, (-20...20).contains(v) { tuning.actorOffset = v }
                     if let v = defaults.object(forKey:"sdvxDeckSize") as? Double, (80...125).contains(v) { tuning.deckSize = v }
                     tuning.stage.background = defaults.object(forKey:"sdvxSceneBackground") as? Bool ?? true
                     tuning.stage.live2D = defaults.object(forKey:"sdvxSceneLive2D") as? Bool ?? true
@@ -165,6 +205,7 @@ final class ChartPreferences {
                 if newValue.noticeMS != old.noticeMS { defaults.set(newValue.noticeMS,forKey:"sdvxNoticeMS") }
                 if newValue.trackPosition != old.trackPosition { defaults.set(newValue.trackPosition,forKey:"sdvxTrackPosition") }
                 if newValue.actorSize != old.actorSize { defaults.set(newValue.actorSize,forKey:"sdvxActorSize") }
+                if newValue.actorOffset != old.actorOffset { defaults.set(newValue.actorOffset,forKey:"sdvxActorOffset") }
                 if newValue.deckSize != old.deckSize { defaults.set(newValue.deckSize,forKey:"sdvxDeckSize") }
                 if newValue.stage.background != old.stage.background { defaults.set(newValue.stage.background,forKey:"sdvxSceneBackground") }
                 if newValue.stage.live2D != old.stage.live2D { defaults.set(newValue.stage.live2D,forKey:"sdvxSceneLive2D") }
@@ -214,7 +255,7 @@ final class ChartNumberInput: NSTextField, NSTextFieldDelegate {
     var value: Binding<Double> = .constant(0)
     var updates: AnyCancellable?
     private var edited = false
-    private var whole = true
+    private var places = 0
     private var previous: Double?
 
     init(green: Bool = false) {
@@ -229,9 +270,9 @@ final class ChartNumberInput: NSTextField, NSTextFieldDelegate {
         setContentHuggingPriority(.defaultLow,for:.horizontal)
     }
     required init?(coder: NSCoder) { fatalError() }
-    func configure(_ value: Binding<Double>, whole: Bool) {
+    func configure(_ value: Binding<Double>, places: Int) {
         self.value = value
-        if self.whole != whole { self.whole = whole; previous = nil }
+        if self.places != places { self.places = places; previous = nil }
         refresh()
     }
     private func refresh() {
@@ -239,7 +280,7 @@ final class ChartNumberInput: NSTextField, NSTextFieldDelegate {
         let n = value.wrappedValue
         guard n != previous else { return }
         previous = n
-        stringValue = String(format:whole ? "%.0f" : "%.2f",n)
+        stringValue = String(format:"%.*f",places,n)
     }
     func controlTextDidBeginEditing(_ obj: Notification) { edited = false }
     func controlTextDidChange(_ obj: Notification) { edited = true }
@@ -265,11 +306,11 @@ private struct GreenNumber: NSViewRepresentable {
         input.setAccessibilityLabel(tr("绿字"))
         input.updates = live.changes.sink { [weak input] _ in
             guard let input else { return }
-            input.configure(input.value,whole:true)
+            input.configure(input.value,places:0)
         }
         return input
     }
-    func updateNSView(_ input: ChartNumberInput,context: Context) { input.configure(value,whole:true) }
+    func updateNSView(_ input: ChartNumberInput,context: Context) { input.configure(value,places:0) }
 }
 
 // Track continuously with one native slider. Tick marks for every hundredth
@@ -340,7 +381,7 @@ struct TuningNumber: NSViewRepresentable {
         let n = value.wrappedValue
         if abs(slider.doubleValue-n) > step*0.5 { slider.doubleValue = n }
         if stepper.doubleValue != n { stepper.doubleValue = n }
-        row.number.configure(value,whole:step == 1)
+        row.number.configure(value,places:step == 1 ? 0 : 2)
     }
 }
 
@@ -518,6 +559,11 @@ private struct LaneControls: View, Equatable {
                             }
                     }
                     }
+                    if selection.chartVisuals && data.hasImmersiveScene {
+                        Toggle(tr("沉浸式Live2D"),isOn:settings.display.immersive)
+                            .help(tr("按谱面指令暂时隐藏游戏信息"))
+                            .accessibilityIdentifier("sdvx.immersive")
+                    }
                     if selection.chartVisuals && data.laserStarts.contains(where:{ !$0.isEmpty }) {
                         Picker(tr("旋钮提示"),selection:settings.noticeMS) {
                             Text(tr("自动")).tag(0)
@@ -536,12 +582,14 @@ private struct LaneControls: View, Equatable {
                     Divider()
                     SDVXDisplayOptions(selection:settings.display)
                     Divider()
-                    StageControls(catalog:catalog,selection:settings.stage)
+                    StageControls(catalog:catalog,selection:settings.stage,hud:settings.display.hud)
                     if selection.stage.live2D || selection.stage.nemsys {
-                        DisclosureGroup(tr("素材大小")+" (%)") {
+                        DisclosureGroup(tr("大小与位置")+" (%)") {
                             if selection.stage.live2D {
                                 Text("Live2D").font(.caption)
                                 TuningNumber(live:live,name:"Live2D",range:70...140,step:1,value:settings.actorSize)
+                                Text(tr("Live2D 纵向偏移")).font(.caption)
+                                TuningNumber(live:live,name:tr("Live2D 纵向偏移"),range:-20...20,step:1,value:settings.actorOffset)
                             }
                             if selection.stage.nemsys {
                                 Text("NEMSYS").font(.caption)
@@ -578,20 +626,22 @@ private struct LaneControls: View, Equatable {
 private struct StageControls: View {
     let catalog: SDVXStageCatalog
     let selection: Binding<StageSelection>
+    let hud: Binding<Bool>
 
     private func row(_ label: String, _ enabled: Binding<Bool>, _ choice: Binding<String>,
                      _ names: [String], _ automatic: String, version: Bool = false) -> some View {
         let selected = choice.wrappedValue
         let hint = automatic.isEmpty ? tr("未匹配，可手选") : version ? tr("版本默认") : tr("自动匹配")
         func title(_ path: String) -> String {
-            String(path.split(separator:"/").last ?? "").replacingOccurrences(of:".model3.json",with:"")
+            if version, let name = catalog.deck_titles?[path] { return name }
+            return String(path.split(separator:"/").last ?? "").replacingOccurrences(of:".model3.json",with:"")
         }
         return VStack(alignment:.leading,spacing:3) {
             Toggle(label,isOn:enabled).toggleStyle(.switch).disabled(names.isEmpty && automatic.isEmpty)
             if enabled.wrappedValue && !names.isEmpty {
                 Menu {
                     Picker(label,selection:choice) {
-                        Text(verbatim:automatic.isEmpty ? tr("无自动匹配") : hint + " · " + automatic).tag("")
+                        Text(verbatim:automatic.isEmpty ? tr("无自动匹配") : hint + " · " + title(automatic)).tag("")
                         Divider()
                         ForEach(names,id:\.self) { name in
                             Text(verbatim:title(name)).tag(name)
@@ -599,7 +649,7 @@ private struct StageControls: View {
                     }.pickerStyle(.inline).labelsHidden()
                 } label: {
                     Text(verbatim:selected.isEmpty ? hint : title(selected)).lineLimit(1).truncationMode(.middle)
-                }.help(selected.isEmpty ? automatic : selected)
+                }.help(selected.isEmpty ? automatic : title(selected) + " · " + selected)
                     .frame(maxWidth:.infinity)
             }
         }
@@ -607,7 +657,8 @@ private struct StageControls: View {
 
     var body: some View {
         if let newest = catalog.themes.first {
-            Picker(tr("游戏界面"),selection:selection.version) {
+            Toggle(tr("游戏界面"),isOn:hud).toggleStyle(.switch)
+            Picker(tr("界面版本"),selection:selection.version) {
                 ForEach(catalog.themes,id:\.id) { theme in
                     let latest = theme.id == newest.id
                     let detail = [latest ? tr("最新") : "",theme.lane_only ? tr("仅轨道") : ""]

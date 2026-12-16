@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage.Streams;
@@ -10,6 +11,94 @@ namespace IIDXResourceViewer;
 
 public sealed partial class MainWindow
 {
+    private static FrameworkElement? FindTestControl(DependencyObject node, string name) {
+        if (node is FrameworkElement element && (element.Name == name || AutomationProperties.GetAutomationId(element) == name)) return element;
+        for (int i=0; i<VisualTreeHelper.GetChildrenCount(node); ++i)
+            if (FindTestControl(VisualTreeHelper.GetChild(node, i), name) is {} match) return match;
+        return null;
+    }
+
+    private async Task CheckProfileDraft(ChartTimeline timeline)
+    {
+        var catalog = new SdvxCatalog("", "", "", "", [], [], [], [], "", [], [new(7,"ver07",true,false)], "");
+        var tuning = new ChartTuning("sdvx");
+        var options = new ChartOptions(timeline with { Stage = catalog }, tuning, 180, _ => {});
+        var panel = new ScrollViewer { Content=options };
+        SongPreviewHost.Children.Add(panel);
+        try {
+            var profile = options.Children.OfType<StackPanel>().Single(x => x.Name=="PlayerSettings");
+            profile.Visibility = Visibility.Visible;
+            await AwaitState(() => profile.ActualHeight > 0, "SDVX player settings");
+            var style = (ComboBox)FindTestControl(profile, "chart.profile.style")!;
+            style.SelectedIndex = 1;
+            var vf = (TextBox)FindTestControl(profile, "chart.vf")!;
+            var axis = (TextBox)FindTestControl(profile, "chart.radar.2")!;
+            await AwaitState(() => axis.ActualHeight > 0 && vf.ActualHeight > 0, "editable radar and VF");
+            async Task Edit(TextBox field, string draft, string end) {
+                if (!field.Focus(FocusState.Programmatic)) throw new Exception("Cannot focus player card field");
+                field.Text = draft;
+                field.SelectionStart = draft.Length;
+                foreach (int bpm in new[] { 135, 280, 666 }) {
+                    options.SetTempo(bpm);
+                    options.SetProfile(new SdvxSkin.Atlas("test","",new(),[],Version:7,Chart_radar:[42,35,bpm,70,20,58]));
+                    await Task.Delay(40);
+                    if (field.Text!=draft || field.SelectionStart!=draft.Length || field.FocusState==FocusState.Unfocused)
+                        throw new Exception("Profile update interrupted " + draft);
+                }
+                field.Text=draft+end;
+            }
+            await Edit(vf,"17.","021");
+            await Edit(axis,"148.","57");
+            if (!style.Focus(FocusState.Programmatic)) throw new Exception("Cannot leave radar field");
+            options.SetProfile(null);
+            await AwaitState(() => axis.FocusState==FocusState.Unfocused, "player card changes commit on blur", 4);
+            await Task.Delay(120);
+            if (tuning.Profile.VF!=17.021 || tuning.Profile.RadarAt(2)!=148.57)
+                throw new Exception($"Commit failed: VF {vf.Text}/{tuning.Profile.VF}, radar {axis.Text}/{tuning.Profile.RadarAt(2)}");
+        } finally { SongPreviewHost.Children.Remove(panel); }
+    }
+
+    private async Task CheckSongDetails(string testRoot, string game)
+    {
+        if (contents.Count < 2 || contents[0].Type != "song" || contents[1].Type != "songDetails")
+            throw new Exception(game + " song details not below full song preview");
+        ContentsList.SelectedItem = contents[1];
+        await AwaitState(() => previewKind == "songDetails" &&
+            FindTestControl(SongPreviewHost, "ChartSheet") is Image { ActualHeight: > 0, Source: BitmapImage { PixelWidth: 1344 } },
+            game + " chart sheet");
+        if (MainPlaybackControls.Visibility != Visibility.Collapsed || songPreviewPane != null)
+            throw new Exception("Player active over chart sheet");
+        var data = await Request<SongDetails>("song_details");
+        var sheet = (Image)FindTestControl(SongPreviewHost, "ChartSheet")!;
+        var choice = (ComboBox)FindTestControl(SongPreviewHost, "SongDifficulty")!;
+        var pages = (ComboBox)FindTestControl(SongPreviewHost, "SheetPage")!;
+        if (data.Game != game || choice.Items.Count != data.Charts.Length || data.Charts.Length == 0)
+            throw new Exception(game + " missing difficulties");
+        string shot = Path.Combine(testRoot, game + "-details.png");
+        File.WriteAllBytes(shot, []);
+        await CapturePreview(shot);
+        async Task Change(ComboBox list, int index) {
+            var previous = sheet.Source;
+            list.SelectedIndex = index;
+            await AwaitState(() => sheet.Source is BitmapImage { PixelWidth: 1344 } &&
+                !ReferenceEquals(previous, sheet.Source), game + " updated " + list.Name);
+        }
+        if (pages.Items.Count > 1) await Change(pages, pages.Items.Count - 1);
+        if (choice.Items.Count > 1) await Change(choice, (choice.SelectedIndex + 1) % choice.Items.Count);
+        var chart = data.Charts[choice.SelectedIndex];
+        if (pages.SelectedIndex != 0 || pages.Items.Count != chart.Pages)
+            throw new Exception("Chart page did not reset");
+        var file = await Request<ExportReply>("export_song_sheet", new() {
+            ["chart"] = chart.Id, ["target"] = Path.Combine(testRoot, game + "-sheet.png") });
+        using var image = File.OpenRead(file.Path);
+        var header = new byte[24];
+        image.ReadExactly(header);
+        int height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[20..]);
+        if (!header[..8].SequenceEqual(new byte[] {137,80,78,71,13,10,26,10}) ||
+            height < ((BitmapImage)sheet.Source).PixelHeight)
+            throw new Exception(game + " incomplete chart export");
+    }
+
     private static void CheckSpeedModel() {
         var data=new ChartTimeline("dp",[],[],[],[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],120,
             Enumerable.Repeat(300,19).Append(260).ToArray());
@@ -17,7 +106,7 @@ public sealed partial class MainWindow
         for (int i=0;i<3;i++) sdvx.SetCover(i,100);
         if (sdvx.Covers.Sum()!=0) throw new Exception("SDVX lane covers must be disabled");
         var display=new SdvxDisplay();
-        if (display.Track!=0 || display.Judgment!=1 || display.Ready || display.Ending || !display.Combo)
+        if (display.Track!=0 || display.Score!=3 || display.Judgment!=1 || display.Ready || display.Ending || !display.Combo)
             throw new Exception("SDVX defaults changed");
         if (display.Gauge!="effective" || display.Ars || !display.AutoGauge ||
             SdvxRate.Automatic("effective",0,100)!=0 || SdvxRate.Automatic("effective",49,100)!=70 ||
@@ -69,9 +158,9 @@ public sealed partial class MainWindow
             throw new Exception("Chord chain did not count all simultaneous hits");
         var cue=new SdvxSkin.Notice(0,1,2,4,["intro","loop","end"]);
         double[] starts=[1];
-        if (cue.At(starts,.55,-1,out _)!=null || cue.At(starts,.55,0,out double fade)!="intro" ||
+        if (cue.At(starts,.55,-1,out _)!=null || cue.At(starts,.05,0,out double fade)!="intro" ||
             fade<=0 || fade>=1 || cue.At(starts,.8,0,out _)!="loop" || cue.At(starts,1,0,out _)!="end" ||
-            cue.At(starts,1.25,0,out _)!=null)
+            cue.At(starts,1.25,0,out _)!="end" || cue.At(starts,1.5,0,out _)!=null)
             throw new Exception("Laser notice timing");
         var rail=new SdvxSkin.Sprite(138,2,Enumerable.Repeat(0x80604020u,138).Concat(new uint[138]).ToArray());
         rail.PreparePerspective();
@@ -211,6 +300,7 @@ public sealed partial class MainWindow
                 string laserColors=Path.Combine(testRoot,"chart-colors.png"); File.WriteAllBytes(laserColors,[]);
                 await CapturePreview(laserColors,pane);
                 LaserPalette.Save([0,1]);
+                await CheckProfileDraft(timeline);
             } finally { SongPreviewHost.Children.Remove(pane); }
         } finally {
             SongPreviewHost.Visibility = Visibility.Collapsed;

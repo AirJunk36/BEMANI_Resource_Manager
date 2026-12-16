@@ -2,7 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Globalization.NumberFormatting;
+using System.Globalization;
+using Windows.System;
 using static IIDXResourceViewer.I18n;
 
 namespace IIDXResourceViewer;
@@ -13,8 +14,10 @@ internal sealed record ProfileChoice(int Id,string Title) {
 
 internal sealed record SdvxProfile(bool Visible=true,bool Timer=true,int Seconds=600,
     bool ShowChallenge=true,string Challenge="none",bool ShowRetry=true,string Retry="none",string VividRetry="on",
-    int Avatar=1,int Rank=0,bool ShowId=true,string Id="PLAYER",bool ShowVF=true,double VF=0)
+    int Avatar=1,int Rank=0,bool ShowId=true,string Id="PLAYER",bool ShowVF=true,double VF=0,
+    int Crew=0,string CardStyle="enjoy",double[]? Radar=null)
 {
+    internal double RadarAt(int index) => Radar is { Length:6 } ? Radar[index] : 0;
     internal string RetryFor(int edition) => edition==5 ? VividRetry : Retry;
     internal string ChallengeFor(int edition) => edition==5 && Challenge=="best" ? "none" : Challenge;
 }
@@ -115,16 +118,80 @@ internal sealed partial class ChartOptions
         Option(false); Option(true);
 
         var profile=Section("玩家资料");
+        profile.Name="PlayerSettings";
         var master=Gate(Tr("玩家资料"),()=>Value.Profile.Visible,on=>Set(Value.Profile with { Visible=on }));
         var rows=new StackPanel { Spacing=4 };
         profile.Children.Add(master); profile.Children.Add(rows);
         updates.Add(()=>rows.Visibility=master.IsOn ? Visibility.Visible : Visibility.Collapsed);
-        void Picker(bool avatar) {
-            string label=Tr(avatar ? "头像" : "段位");
-            int Current() => avatar ? Value.Profile.Avatar : Value.Profile.Rank;
-            ProfileChoice[] Choices() => (avatar ? profileChoices?.Avatars : profileChoices?.Ranks) ?? [];
-            void Pick(int id) => Set(avatar ? Value.Profile with { Avatar=id } : Value.Profile with { Rank=id });
-            var flag=Gate(label,()=>Current()!=-1,on=>Pick(on ? Choices().FirstOrDefault()?.Id ?? (avatar ? 1 : 0) : -1));
+        TextBox Numeric(string label,string id,int precision,double maximum,Func<double> get,Action<double> set) {
+            var input=new TextBox { Width=precision==3 ? 216 : 102, Tag="data",TextAlignment=TextAlignment.Right };
+            AutomationProperties.SetName(input,label);
+            AutomationProperties.SetAutomationId(input,id);
+            // LostFocus is queued. A profile refresh can arrive after FocusState
+            // changes but before the pending text has been committed.
+            string shown = "";
+            void Display() {
+                shown=get().ToString($"F{precision}",CultureInfo.InvariantCulture);
+                if (input.Text!=shown) input.Text=shown;
+            }
+            void Commit(int steps=0) {
+                if (double.TryParse(input.Text.Trim().Replace(',','.'),NumberStyles.AllowDecimalPoint|NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture,out double value) && double.IsFinite(value)) {
+                    value=Math.Round(Math.Clamp(value+steps*Math.Pow(.1,precision),0,maximum),precision,MidpointRounding.AwayFromZero);
+                    if (value!=get()) set(value);
+                }
+                Display();
+            }
+            input.LostFocus+=(_,_)=>Commit();
+            input.KeyDown+=(_,e)=>{
+                switch (e.Key) {
+                    case VirtualKey.Enter: Commit(); break;
+                    case VirtualKey.Escape: Display(); break;
+                    case VirtualKey.Up: Commit(1); break;
+                    case VirtualKey.Down: Commit(-1); break;
+                    default: return;
+                }
+                input.SelectAll();
+                e.Handled=true;
+            };
+            updates.Add(()=>{ if (input.FocusState==FocusState.Unfocused && input.Text==shown) Display(); });
+            return input;
+        }
+
+        var style=new ComboBox { ItemsSource=new[] {"ENJOY","GACHI"},Width=216 };
+        AutomationProperties.SetName(style,Tr("资料卡"));
+        AutomationProperties.SetAutomationId(style,"chart.profile.style");
+        style.SelectionChanged+=(_,_)=>{
+            if (!refreshing && style.SelectedItem is string value) Set(Value.Profile with { CardStyle=value.ToLowerInvariant() });
+        };
+        rows.Children.Add(style);
+        var radar=new StackPanel { Spacing=3 };
+        var copyRadar=Command(Tr("读取谱面雷达"),()=>{
+            if (profileChoices?.Chart_radar is { Length:6 } values) Set(Value.Profile with { Radar=[..values] });
+        });
+        radar.Children.Add(Row(new TextBlock { Text=Tr("玩家雷达") },copyRadar));
+        string[] axes=["NOTES","PEAK","TSUMAMI","TRICKY","HAND TRIP","ONE HAND"];
+        for (int i=0;i<axes.Length;i++) {
+            int axis=i;
+            var input=Numeric(axes[i],$"chart.radar.{i}",2,999.99,()=>Value.Profile.RadarAt(axis),value=>{
+                var values=Enumerable.Range(0,6).Select(Value.Profile.RadarAt).ToArray();
+                values[axis]=value;
+                Set(Value.Profile with { Radar=values });
+            });
+            radar.Children.Add(Row(new TextBlock { Text=axes[i],FontSize=12,Width=90 },input));
+        }
+        rows.Children.Add(radar);
+        bool Gachi() => Edition()>=7 && Value.Profile.CardStyle=="gachi";
+        updates.Add(()=>{
+            style.Visibility=Edition()>=7 ? Visibility.Visible : Visibility.Collapsed;
+            style.SelectedIndex=Gachi() ? 1 : 0;
+            radar.Visibility=Gachi() ? Visibility.Visible : Visibility.Collapsed;
+            copyRadar.IsEnabled=profileChoices?.Chart_radar is { Length:6 };
+        });
+        void Picker(string label, Func<int> current, Func<SdvxSkin.Atlas,ProfileChoice[]?> entries,
+                    Func<SdvxSkin.Atlas,int> chosen, Action<int> pick, bool isCrew=false) {
+            ProfileChoice[] Choices() => profileChoices is {} atlas ? entries(atlas) ?? [] : [];
+            var flag=Gate(label,()=>current()!=-1,on=>pick(on ? Choices().FirstOrDefault()?.Id ?? 0 : -1));
             var search=new AutoSuggestBox { TextMemberPath="Label", DisplayMemberPath="Label", Tag="data", Width=216,
                 PlaceholderText=label, FontSize=12 };
             AutomationProperties.SetName(search,label);
@@ -138,27 +205,31 @@ internal sealed partial class ChartOptions
                 var text=args.QueryText.Trim();
                 var entry=args.ChosenSuggestion as ProfileChoice ??
                     (int.TryParse(text,out int id) ? Choices().FirstOrDefault(x=>x.Id==id) : Filter(text).FirstOrDefault());
-                if (entry is not null) Pick(entry.Id);
+                if (entry is not null) pick(entry.Id);
                 Refresh();
             };
             var reroll=Command(Tr("重抽"),()=>{
                 var values=Choices();
-                if (values.Length==0) { Pick(-2); return; }
+                if (values.Length==0) { pick(-2); return; }
                 int next=Random.Shared.Next(values.Length);
-                if (values[next].Id==Current()) next=(next+1)%values.Length;
-                Pick(values[next].Id);
+                if (values[next].Id==current()) next=(next+1)%values.Length;
+                pick(values[next].Id);
             });
+            var line=Row(flag,reroll);
             updates.Add(()=>{
-                search.Visibility=flag.IsOn ? Visibility.Visible : Visibility.Collapsed;
+                bool visible=!isCrew || (Edition()>=6 && Choices().Length>0);
+                line.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
+                search.Visibility=visible && flag.IsOn ? Visibility.Visible : Visibility.Collapsed;
                 reroll.IsEnabled=flag.IsOn;
-                int id=Current()==-2 ? (avatar ? profileChoices?.Avatar : profileChoices?.Rank) ?? 0 : Current();
-                if (search.FocusState==FocusState.Unfocused || id!=Current())
+                int id=current()==-2 && profileChoices is {} atlas ? chosen(atlas) : current();
+                if (search.FocusState==FocusState.Unfocused || id!=current())
                     search.Text=Choices().FirstOrDefault(x=>x.Id==id)?.Label ?? (id<0 ? "" : id.ToString());
             });
-            rows.Children.Add(Row(flag,reroll));
+            rows.Children.Add(line);
             rows.Children.Add(search);
         }
-        Picker(true);
+        Picker(Tr("领航员"),()=>Value.Profile.Crew,a=>[new(0,Tr("系统默认")),..(a.Crews ?? [])],a=>a.Crew,id=>Set(Value.Profile with { Crew=id }),true);
+        Picker(Tr("头像"),()=>Value.Profile.Avatar,a=>a.Avatars,a=>a.Avatar,id=>Set(Value.Profile with { Avatar=id }));
         var idFlag=Gate(Tr("玩家 ID"),()=>Value.Profile.ShowId,on=>Set(Value.Profile with { ShowId=on }));
         var player=new TextBox { Width=216,MaxLength=24,Tag="data" };
         AutomationProperties.SetName(player,Tr("玩家 ID"));
@@ -167,20 +238,15 @@ internal sealed partial class ChartOptions
         player.KeyDown+=(_,e)=>{ if (e.Key==Windows.System.VirtualKey.Enter) { CommitId(); e.Handled=true; } };
         var newId=Command(Tr("重抽"),()=>Set(Value.Profile with { Id=$"P{Random.Shared.Next(10000000):D7}" }));
         rows.Children.Add(Row(idFlag,newId)); rows.Children.Add(player);
-        Picker(false);
+        Picker(Tr("段位"),()=>Value.Profile.Rank,a=>a.Ranks,a=>a.Rank,id=>Set(Value.Profile with { Rank=id }));
         var vfFlag=Gate("VF",()=>Value.Profile.ShowVF,on=>Set(Value.Profile with { ShowVF=on }));
-        var vf=new NumberBox { Width=216,Minimum=0,Maximum=99.999,SmallChange=.001,
-            NumberFormatter=new DecimalFormatter { IntegerDigits=1,FractionDigits=3,IsGrouped=false },
-            SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Compact };
-        AutomationProperties.SetName(vf,"VF");
-        vf.ValueChanged+=(_,e)=>{ if (double.IsFinite(e.NewValue)) Set(Value.Profile with { VF=Math.Round(e.NewValue,3) }); };
+        var vf=Numeric("VF","chart.vf",3,99.999,()=>Value.Profile.VF,value=>Set(Value.Profile with { VF=value }));
         rows.Children.Add(vfFlag); rows.Children.Add(vf);
         updates.Add(()=>{
             newId.IsEnabled=Value.Profile.ShowId;
             player.Visibility=Value.Profile.ShowId ? Visibility.Visible : Visibility.Collapsed;
             if (player.FocusState==FocusState.Unfocused) player.Text=Value.Profile.Id;
             vf.Visibility=Value.Profile.ShowVF ? Visibility.Visible : Visibility.Collapsed;
-            vf.Value=Value.Profile.VF;
         });
         refreshProfile=Refresh;
         paletteUpdates.Add(Refresh);
@@ -190,7 +256,8 @@ internal sealed partial class ChartOptions
 
 internal sealed partial class SdvxStage
 {
-    private sealed record ProfileKey(string Audio,int Version,int Avatar,int Rank,string PlayerId,double VF,string Challenge,string Retry);
+    private sealed record ProfileKey(string Audio,int Version,int Avatar,int Rank,string PlayerId,double VF,string Challenge,string Retry,
+                                     int Crew,string Style,int Difficulty,double[]? Radar);
     private readonly Canvas profileLayer=new() { IsHitTestVisible=false };
     private readonly Dictionary<string,Image> profileArt=[];
     private readonly Dictionary<char,WriteableBitmap> timerArt=[];
@@ -210,7 +277,8 @@ internal sealed partial class SdvxStage
     internal async void ConfigureProfile(SdvxCatalog data,SdvxTheme? next,SdvxProfile value,Backend? core) {
         if (next is null || core is null) { ClearProfile(); return; }
         var key=new ProfileKey(data.Audio,next.Id,value.Avatar,value.Rank,value.ShowId ? value.Id : "",
-            value.ShowVF ? value.VF : -1,value.ChallengeFor(next.Id),value.RetryFor(next.Id));
+            value.ShowVF ? value.VF : -1,value.ChallengeFor(next.Id),value.RetryFor(next.Id),
+            value.Crew,value.CardStyle,data.Difficulty,value.Radar);
         if (key==profileKey) return;
         if (profileKey?.Version!=key.Version) ClearProfile();
         profileKey=key;
@@ -225,7 +293,8 @@ internal sealed partial class SdvxStage
                 if (revision!=profileRevision) return;
                 atlas=await core.Request<SdvxSkin.Atlas>("sdvx_profile",new() {
                     ["audio"]=data.Audio,["version"]=next.Id,["avatar"]=key.Avatar,["rank"]=key.Rank,
-                    ["player_id"]=key.PlayerId,["vf"]=key.VF,["challenge"]=key.Challenge,["retry"]=key.Retry
+                    ["player_id"]=key.PlayerId,["vf"]=key.VF,["challenge"]=key.Challenge,["retry"]=key.Retry,
+                    ["crew"]=key.Crew,["style"]=key.Style,["difficulty"]=key.Difficulty,["radar"]=key.Radar ?? []
                 });
                 if (revision!=profileRevision || atlas.Layout is null) return;
                 raw=await Task.Run(()=>new SdvxSkin(atlas));

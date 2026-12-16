@@ -97,7 +97,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         this.player = player; this.preferences=preferences ?? new();
         this.audioFX=audioFX;
         this.closePreview=closePreview;
-        stage=new(home,StageChanged);
+        stage=new(home,StageChanged,()=>Draw(false));
         ColumnDefinitions.Add(new());
         ColumnDefinitions.Add(new() { Width=GridLength.Auto });
         SetColumn(sidebar,1); SetRowSpan(sidebar,3); Children.Add(sidebar);
@@ -171,13 +171,16 @@ internal sealed class ChartPanel : Grid, IDisposable
         SetColumn(mute,3); transport.Children.Add(mute);
         if (playButton) { SetRow(transport,3); Children.Add(transport); }
         play.Click += (_,_) => {
-            if (player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) player.Pause();
+            if (Transitioning) PauseTransition(!TransitionPaused);
+            else if (player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) player.Pause();
             else if (player.Source is not null) player.Play();
         };
         mute.Click += (_,_) => { player.IsMuted=!player.IsMuted; Draw(true); };
         seek.ValueChanged += (_,args) => {
-            if (!syncing && !disposed && player.Source is not null)
+            if (!syncing && !disposed && player.Source is not null) {
+                CancelTransition();
                 player.PlaybackSession.Position=TimeSpan.FromSeconds(args.NewValue);
+            }
         };
         field.SizeChanged += (_,_) => {
             plots.Clip = new RectangleGeometry { Rect=new(0,0,field.ActualWidth,field.ActualHeight) };
@@ -273,7 +276,10 @@ internal sealed class ChartPanel : Grid, IDisposable
         if (Options is not null) Tuning=Options.Value;
         preferences[data.Layout]=Tuning;
         SyncLoopMode();
-        if (data.Sdvx) ConfigureStage(data);
+        if (data.Sdvx) {
+            ConfigureStage(data);
+            JudgmentChanged?.Invoke();
+        }
         if (lanes) BuildLanes(data);
         Draw(true);
     }
@@ -334,6 +340,13 @@ internal sealed class ChartPanel : Grid, IDisposable
     // outro. Keep it for normal playback and take over only for SDVX clips.
     internal bool ManualLoop { get; private set; }
     internal event Action? LoopModeChanged;
+    internal event Action? JudgmentChanged;
+    internal SdvxRunKey? AudioRun {
+        get {
+            var key=SdvxRunKey.For("",Tuning.Display,Tuning.RunSeed,stage.Rates);
+            return key.CanMiss ? key : null;
+        }
+    }
     private void SyncLoopMode() {
         bool manual=Timeline?.Sdvx==true && (Tuning.Display.Ready || Tuning.Display.Ending);
         if (manual==ManualLoop) return;
@@ -341,10 +354,12 @@ internal sealed class ChartPanel : Grid, IDisposable
         LoopModeChanged?.Invoke();
     }
     internal bool Transitioning => stage.Transitioning;
+    internal bool TransitionPaused => stage.TransitionPaused;
+    internal void PauseTransition(bool value) => stage.PauseTransition(value);
     internal void CancelTransition() => stage.CancelTransition();
     internal Task<bool> ShowEnding() {
         if (disposed || Timeline is not { Sdvx:true } chart || !Tuning.Display.Ending) return Task.FromResult(true);
-        return stage.ShowTransition(chart,Tuning,player.PlaybackSession.NaturalDuration.TotalSeconds);
+        return stage.ShowTransition(player,chart,Tuning,player.PlaybackSession.NaturalDuration.TotalSeconds);
     }
     internal async Task PlayFromStart(bool restart=false) {
         var source=player.Source;
@@ -355,7 +370,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         bool rewind=restart || (ManualLoop && session.NaturalDuration>TimeSpan.Zero && session.Position>=session.NaturalDuration);
         if (rewind) session.Position=TimeSpan.Zero;
         if (start?.Sdvx==true && Tuning.Display.Ready && (rewind || session.Position.TotalSeconds<.05)) {
-            if (!await stage.ShowTransition()) return;
+            if (!await stage.ShowTransition(player)) return;
         }
         if (!disposed && Timeline==start && player.Source==source) player.Play();
     }
@@ -378,12 +393,14 @@ internal sealed class ChartPanel : Grid, IDisposable
             if (active) { CompositionTarget.Rendering+=OnRendering; rendering=true; }
         }
         if (!active && !idle.IsEnabled) idle.Start();
-        if (playing!=active || muted!=player.IsMuted) {
-            playing=active; muted=player.IsMuted; RefreshLanguage();
+        bool showPause=Transitioning ? !TransitionPaused : active;
+        if (playing!=showPause || muted!=player.IsMuted) {
+            playing=showPause; muted=player.IsMuted; RefreshLanguage();
         }
         double duration=session.NaturalDuration.TotalSeconds;
         bool changed = seek.IsEnabled != (duration>0) || (duration>0 && seek.Maximum!=duration);
-        if (!force && !changed && time == Position) return;
+        double intro=stage.IntroRemaining;
+        if (!force && !changed && time == Position && intro<=0) return;
         syncing=true;
         try {
             if (changed) {
@@ -418,26 +435,34 @@ internal sealed class ChartPanel : Grid, IDisposable
             image.Source=surface.Bitmap;
             image.Width=width; image.Height=height;
         }
+        double mediaTime=time;
+        if (sdvx && intro>0) time=-intro;
         var visual=data.Effects(time,Tuning.ChartVisuals);
-        if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
-        var view=data.View(time,Tuning.TrackMotion);
         if (sdvx) {
-            stage.Update(time,duration,Tuning);
-            stage.DrawHud(data,time,duration,Tuning,current,scroll,visual);
+            double brightness=Tuning.Display.Immersive ? 1 : 1-.4*Math.Clamp(-visual.Hud,0,1);
+            if (stage.Picture.Opacity!=brightness) stage.Picture.Opacity=brightness;
+        }
+        if (!Tuning.Display.Immersive) visual=visual with { Hud=0 };
+        double laneAlpha=sdvx && Tuning.ChartVisuals ? data.LaneOpacity(time) : 1;
+        if (image.Opacity!=laneAlpha) image.Opacity=laneAlpha;
+        if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
+        var view=data.View(time,Tuning.TrackMotion,stage.Run);
+        if (sdvx) {
+            stage.Update(mediaTime,duration,Tuning);
+            stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
             // Zoom about the judgement line, then rotate the complete field.
             // Fitting the axis-aligned bounding box made spins shrink the lane.
-            double shift=visual.Lane*height;
             double offset=(height-(stage.HasDeck ? 0 : 24))*(1-view.Scale)*.5;
             double radians=view.Angle*Math.PI/180;
-            double x=-offset*Math.Sin(radians),y=shift+offset*Math.Cos(radians);
-            stage.Transform(view.Angle,1,shift);
-            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Scale,height*view.Scale,view.Far*.64,visual);
+            double x=-offset*Math.Sin(radians),y=offset*Math.Cos(radians);
+            stage.Transform(view.Angle,1,0);
+            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Scale,height*view.Scale,view.Far*.64,visual,laneAlpha);
             if (camera.TranslateX!=x) camera.TranslateX=x;
             if (camera.TranslateY!=y) camera.TranslateY=y;
             if (camera.Rotation!=view.Angle) camera.Rotation=view.Angle;
             if (camera.ScaleX!=view.Scale) camera.ScaleX=camera.ScaleY=view.Scale;
         } else if (force) { camera.Rotation=camera.TranslateX=camera.TranslateY=0; camera.ScaleX=camera.ScaleY=1; }
-        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far*.64 : 1,visual,stage.HasArt && StageReady,stage.Skin);
+        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far*.64 : 1,visual,stage.HasArt && StageReady,stage.Skin,stage.Run);
         int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
             if ((changedKeys&(1<<i))==0) continue;

@@ -99,12 +99,12 @@ def database_layout(data):
     return data, version, indices, start, expected
 
 
-def entry(path, mid):
+def entry(path, mid, *, details=False):
     path = Path(path); stat = path.stat()
-    return table_entry(str(path),mid,*database(str(path),stat.st_size,stat.st_mtime_ns))
+    return table_entry(str(path),mid,*database(str(path),stat.st_size,stat.st_mtime_ns),details=details)
 
 
-def table_entry(path,mid,data,version,count,start,stride):
+def table_entry(path,mid,data,version,count,start,stride,*,details=False):
     wide = stride == 2040
     if not 0 <= mid < count:
         return None
@@ -127,7 +127,15 @@ def table_entry(path,mid,data,version,count,start,stride):
     ascii_at = at + (256 if wide else 64)
     artist = data[at+448:at+576].decode('utf-16le','replace').split('\0')[0] if wide else '' if legacy else string(at+192,64)
     afp_at=movie_at+(100 if legacy else 36)
-    return dict(song_id=mid, id_text=f'{mid:04}' if legacy else f'{mid:05}', legacy=legacy,
+    extra = {}
+    if details:
+        # Order follows the bank identifiers in the same version of music_data.
+        level_at = at + (1004 if wide else 264 if stride==728 else 232 if legacy else 288)
+        levels = {key:n for key,n in zip(names,data[level_at:level_at+len(names)]) if 1<=n<=12}
+        genre = (data[at+320:at+448].decode('utf-16le','replace').partition('\0')[0]
+                 if wide else '' if legacy else string(at+128,64))
+        extra = dict(levels=levels,genre=genre)
+    return dict(**extra,song_id=mid, id_text=f'{mid:04}' if legacy else f'{mid:05}', legacy=legacy,
                 title=title, title_ascii='' if legacy else string(ascii_at,64),artist=artist, version=version, database=str(path),
                 idents=dict(zip(names, (chr(v) for v in data[ident_at:delay_at]))),
                 bga=string(movie_at), bga_offset=struct.unpack_from('<h', data, delay_at)[0] / 60,
@@ -155,7 +163,7 @@ def metadata(original):
             path = folder/name
             if path.is_file():
                 try:
-                    item = entry(path, mid)
+                    item = entry(path, mid, details=True)
                     if item: found.append(item)
                 except (ValueError, struct.error):
                     pass

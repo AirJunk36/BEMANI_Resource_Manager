@@ -14,9 +14,20 @@ internal sealed record ChartCue(double Time,string Name,string Value);
 
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
     double[][] Clock, double Reference, int[] Normal, double[][]? Camera=null,double[][]? Visuals=null,
-    double[]? Effect_bars=null,ChartCue[]? Cues=null,SdvxCatalog? Stage=null,double[][]? Laser_starts=null,double[]? Chain=null,string? Vox=null)
+    double[]? Effect_bars=null,ChartCue[]? Cues=null,SdvxCatalog? Stage=null,double[][]? Laser_starts=null,double[]? Chain=null,string? Vox=null,double[][][]? Laser_ends=null,
+    double[][]? Spins=null,double[][]? Blackouts=null)
 {
     public bool Sdvx => Layout=="sdvx";
+    private readonly double[][] tempoChanges=Clock.Zip(Clock.Skip(1))
+        .Where(p=>Math.Abs(p.First[2]-p.Second[2])>.0001).Select(p=>p.Second).ToArray();
+    internal double[]? UpcomingBpm(double time) {
+        int low=0,high=tempoChanges.Length;
+        while (low<high) {
+            int mid=(low+high)/2;
+            if (tempoChanges[mid][0]<=time) low=mid+1; else high=mid;
+        }
+        return low<tempoChanges.Length && tempoChanges[low][0]-time<=2 ? tempoChanges[low] : null;
+    }
     public double[] Segment(double value, int field=0) {
         int low=0, high=Clock.Length;
         while (low<high) {
@@ -26,10 +37,35 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         }
         return Clock[Math.Max(0,low-1)];
     }
-    public (double Angle,double Far,double Scale) View(double time,bool motion) {
+    internal double Turn(double time,SdvxRun? run) {
+        if (Spins is not { Length:>0 }) return 0;
+        int low=0,high=Spins.Length;
+        while (low<high) {
+            int mid=(low+high)/2;
+            if (Spins[mid][0]<=time) low=mid+1;
+            else high=mid;
+        }
+        if (low==0) return 0;
+        var e=Spins[low-1];
+        double t=(time-e[0])/e[1],turns=e[3];
+        if (t>=1 || run?.Missed((int)e[2],e[0])==true) return 0;
+        if (Math.Abs(turns)<1) return turns*96*Math.Sin(t*2.5*Math.PI)*(1-t)*(1-t);
+        double pivot=Math.Abs(turns)==3 ? .75 : 3d/7;
+        if (t<pivot) return 360*turns*t/pivot;
+        double u=(t-pivot)/(1-pivot);
+        return Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u);
+    }
+    internal double LaneOpacity(double time) {
+        if (Blackouts!=null) foreach (var w in Blackouts) {
+            if (time>=w[0] && time<w[3])
+                return Math.Max(0,Math.Max((w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2])));
+        }
+        return 1;
+    }
+    public (double Angle,double Far,double Scale) View(double time,bool motion,SdvxRun? run=null) {
         if (!motion || Camera is not { Length:>0 }) return (0,.32,1);
         var (x,y,z,_)=Sample(Camera,time);
-        return (x,y,z);
+        return (x+Turn(time,run),y,z);
     }
     public ChartVisuals Effects(double time,bool enabled) {
         if (!enabled || Visuals is not { Length:>0 }) return ChartVisuals.Default;
@@ -62,7 +98,9 @@ internal enum SpeedMode { NHS, FHS, Classic, Lane, Direct }
 
 internal sealed record SdvxDisplay(int Judgment=1,int Track=0,bool Combo=true,bool Ready=false,
     bool ShowInfo=true,bool ShowSpeed=true,bool ShowJacket=true,bool Late=false,
-    string Gauge="effective",bool Ars=false,bool AutoGauge=true,bool Ending=false,int Score=1,int RandomMode=0)
+    string Gauge="effective",bool Ars=false,bool AutoGauge=true,bool Ending=false,int Score=3,int RandomMode=0,
+    bool ShowHud=true,bool ShowJudgment=true,int JudgmentPosition=3,bool Immersive=false,
+    int Timing=1,int Milliseconds=1,bool InvertTiming=false,bool NextBpm=true,int Rank=1)
 {
     internal SdvxWeights Weights { get; init; }=SdvxWeights.Default;
 }
@@ -125,7 +163,13 @@ internal static class LaserPalette
                         Ending=pair.Length>20 && pair[20]=="1" };
                 if (pair.Length>=24 && int.TryParse(pair[21],out int score) && (uint)score<4 &&
                     int.TryParse(pair[22],out int random) && (uint)random<6)
-                    Display=Display with { Score=score,RandomMode=random,Weights=SdvxWeights.Parse(pair[23]) };
+                    Display=Display with { Score=score==1 ? 3 : score,RandomMode=random,Weights=SdvxWeights.Parse(pair[23]) };
+                if (pair.Length>=27 && int.TryParse(pair[26],out int position) && position is >=1 and <=5)
+                    Display=Display with { ShowHud=pair[24]!="0",ShowJudgment=pair[25]!="0",JudgmentPosition=position,Immersive=pair.Length>27 && pair[27]=="1" };
+                if (pair.Length>=33 && int.TryParse(pair[28],out int timing) && timing is >=0 and <=2 &&
+                    int.TryParse(pair[29],out int offset) && offset is >=0 and <=2 &&
+                    int.TryParse(pair[32],out int rank) && rank is >=1 and <=5)
+                    Display=Display with {Timing=timing,Milliseconds=offset,InvertTiming=pair[30]=="1",NextBpm=pair[31]!="0",Rank=rank};
                 if (pair.Length>=2 && int.TryParse(pair[0],out int left) && int.TryParse(pair[1],out int right)
                     && (uint)left<Colors.Length && (uint)right<Colors.Length) return [left,right];
             } catch (IOException) { }
@@ -151,7 +195,9 @@ internal static class LaserPalette
                 display.Judgment,display.Track,display.Combo ? 1 : 0,display.Ready ? 1 : 0,display.ShowInfo ? 1 : 0,
                 display.ShowSpeed ? 1 : 0,display.ShowJacket ? 1 : 0,display.Late ? 1 : 0,
                 display.Gauge,display.Ars ? 1 : 0,display.AutoGauge ? 1 : 0,display.Ending ? 1 : 0,
-                display.Score,display.RandomMode,display.Weights.Save()));
+                display.Score,display.RandomMode,display.Weights.Save(),
+                display.ShowHud ? 1 : 0,display.ShowJudgment ? 1 : 0,display.JudgmentPosition,display.Immersive ? 1 : 0,
+                display.Timing,display.Milliseconds,display.InvertTiming ? 1 : 0,display.NextBpm ? 1 : 0,display.Rank));
         } catch (IOException) { }
           catch (UnauthorizedAccessException) { }
     }
@@ -175,7 +221,7 @@ internal sealed class ChartTuning(string layout)
         Display=Display with { Gauge="effective" };
         return true;
     }
-    public double TrackPosition=75,TrackLength=42,DeckSize=100,ActorSize=100;
+    public double TrackPosition=75,TrackLength=42,DeckSize=100,ActorSize=100,ActorOffset;
     public string? StageSong;
     public void MatchStage(SdvxCatalog? data) {
         if (StageSong!=data?.Audio) Stage=Stage with { Scene="",Actor="" };
@@ -350,6 +396,16 @@ internal sealed partial class ChartOptions : StackPanel
         var group=new StackPanel { Visibility=Visibility.Collapsed,Spacing=4 };
         group.Children.Add(Label(Tr("血条")));
         group.Children.Add(choices);
+        var rank=new ComboBox { Width=216,MinHeight=28,FontSize=12,Tag="data",
+            ItemsSource=new[]{"RANK I","RANK II","RANK III","RANK IV","RANK V"} };
+        AutomationProperties.SetName(rank,"VARIATIVE RATE RANK");
+        rank.SelectionChanged+=(_,_)=>{
+            if (syncing || rank.SelectedIndex<0 || rank.SelectedIndex+1==Value.Display.Rank) return;
+            Value.Display=Value.Display with { Rank=rank.SelectedIndex+1 };
+            LaserPalette.Save(Value);
+            redraw(false);
+        };
+        group.Children.Add(rank);
         group.Children.Add(ars);
         group.Children.Add(automatic);
         group.Children.Add(amount);
@@ -361,6 +417,8 @@ internal sealed partial class ChartOptions : StackPanel
             syncing=true;
             string name=SdvxRate.Resolve(Value.Display.Gauge,available);
             choices.SelectedItem=items.GetValueOrDefault(name);
+            rank.SelectedIndex=Value.Display.Rank-1;
+            rank.Visibility=name=="variative" ? Visibility.Visible : Visibility.Collapsed;
             ars.Visibility=SdvxRate.SupportsArs(name) ? Visibility.Visible : Visibility.Collapsed;
             automatic.Visibility=name!="" ? Visibility.Visible : Visibility.Collapsed;
             amount.Visibility=name!="" && !Value.Display.AutoGauge ? Visibility.Visible : Visibility.Collapsed;
@@ -462,6 +520,14 @@ internal sealed partial class ChartOptions : StackPanel
             effects.Children.Add(info);
         }
         Children.Add(effects);
+        if (data.Visuals?.Any(row=>row[2]!=0)==true) {
+            var immersive=Flag("沉浸式Live2D","按谱面指令暂时隐藏游戏信息",()=>Value.Display.Immersive,
+                v=>Value.Display=Value.Display with { Immersive=v });
+            void SyncScene() => immersive.Visibility=Value.ChartVisuals ? Visibility.Visible : Visibility.Collapsed;
+            SyncScene(); paletteUpdates.Add(SyncScene);
+            visual.Toggled+=(_,_)=>SyncScene();
+            Children.Add(immersive);
+        }
         if (data.Laser_starts?.Any(x=>x.Length!=0)==true) {
             var leads=LaserPalette.NoticeOptions;
             var hint=new ComboBox { MinWidth=108,MinHeight=28,FontSize=12,Tag="data",
@@ -510,6 +576,22 @@ internal sealed partial class ChartOptions : StackPanel
             return box;
         }
         if (data.Stage?.Themes.Length>0 || !string.IsNullOrWhiteSpace(data.Vox)) {
+            var judge=Flag("显示判定","显示判定",()=>Value.Display.ShowJudgment,v=>Value.Display=Value.Display with { ShowJudgment=v });
+            Children.Add(judge);
+            var slot=Choice("判定位置",["OFF","LOWER","NORMAL","UPPER","UPPER+"],()=>Value.Display.JudgmentPosition-1,
+                i=>Value.Display=Value.Display with { JudgmentPosition=i+1 });
+            string[] ranges=[Tr("关闭显示"),Tr("CRITICAL 及以下"),Tr("NEAR 及以下")];
+            var words=Choice("EARLY / LATE",ranges,()=>Value.Display.Timing,
+                i=>Value.Display=Value.Display with { Timing=i });
+            var offset=Choice("±ms",ranges,()=>Value.Display.Milliseconds,
+                i=>Value.Display=Value.Display with { Milliseconds=i });
+            var reverse=Flag("互换早晚颜色","互换早晚颜色",()=>Value.Display.InvertTiming,
+                on=>Value.Display=Value.Display with { InvertTiming=on });
+            Children.Add(reverse);
+            void SyncSlot() => slot.Visibility=words.Visibility=offset.Visibility=reverse.Visibility=
+                Value.Display.ShowJudgment ? Visibility.Visible : Visibility.Collapsed;
+            judge.Toggled+=(_,_)=>SyncSlot();
+            SyncSlot(); paletteUpdates.Add(SyncSlot);
             var kind=Choice("判定",["NEAR","CRITICAL","S-CRITICAL",Tr("随机判定")],()=>Value.Display.Judgment,
                 i=>Value.Display=Value.Display with { Judgment=i });
             var timing=Choice("NEAR",["EARLY","LATE"],()=>Value.Display.Late ? 1 : 0,
@@ -531,8 +613,9 @@ internal sealed partial class ChartOptions : StackPanel
             ((ComboBox)kind.Children[1]).SelectionChanged+=(_,_)=>ShowJudgmentOptions();
             ((ComboBox)random.Children[1]).SelectionChanged+=(_,_)=>ShowJudgmentOptions();
             ShowJudgmentOptions(); paletteUpdates.Add(ShowJudgmentOptions);
-            Choice("分数",[Tr("关闭分数"),Tr("普通分数"),Tr("EX分数"),Tr("普通 + EX")],()=>Value.Display.Score,
-                i=>Value.Display=Value.Display with { Score=i });
+            Choice("分数",[Tr("关闭分数"),Tr("EX分数"),Tr("普通 + EX")],
+                ()=>Value.Display.Score switch { 0=>0,2=>1,_=>2 },
+                i=>Value.Display=Value.Display with { Score=i==0 ? 0 : i+1 });
             Children.Add(Flag("COMBO","COMBO",()=>Value.Display.Combo,
                 v=>Value.Display=Value.Display with { Combo=v }));
             Children.Add(Flag("准备动画","准备动画",()=>Value.Display.Ready,
@@ -546,7 +629,7 @@ internal sealed partial class ChartOptions : StackPanel
                 $"SDVX {theme.Id}" + (index==0 ? " · "+Tr("最新") : "") + (theme.Lane_only ? " · "+Tr("仅轨道") : "");
             var versions=new ComboBox { Width=216,Tag="data",FontSize=12,MinHeight=28,
                 ItemsSource=catalog.Themes.Select(Describe).ToArray() };
-            AutomationProperties.SetName(versions,Tr("游戏界面"));
+            AutomationProperties.SetName(versions,Tr("界面版本"));
             void SelectVersion() => versions.SelectedIndex=Math.Max(0,Array.FindIndex(catalog.Themes,e=>e.Id==Value.Stage.Version));
             SelectVersion(); paletteUpdates.Add(SelectVersion);
             versions.SelectionChanged+=(_,_)=>{
@@ -556,7 +639,8 @@ internal sealed partial class ChartOptions : StackPanel
                 refreshProfile?.Invoke();
                 redraw(false);
             };
-            Children.Add(Label(Tr("游戏界面"))); Children.Add(versions);
+            Children.Add(Flag("游戏界面","游戏界面",()=>Value.Display.ShowHud,v=>Value.Display=Value.Display with { ShowHud=v }));
+            Children.Add(Label(Tr("界面版本"))); Children.Add(versions);
             RateSettings();
             Choice("曲目模式",["INFINITY TRACK","1st TRACK","2nd TRACK","3rd TRACK","FINAL TRACK","EX TRACK"],()=>Value.Display.Track,
                 i=>{ Value.Display=Value.Display with { Track=i }; refreshProfile?.Invoke(); });
@@ -566,6 +650,8 @@ internal sealed partial class ChartOptions : StackPanel
                 v=>Value.Display=Value.Display with { ShowJacket=v }));
             Children.Add(Flag("速度面板","BPM / LANE-SPEED",()=>Value.Display.ShowSpeed,
                 v=>Value.Display=Value.Display with { ShowSpeed=v }));
+            Children.Add(Flag("BPM 变更预告","BPM 变更预告",()=>Value.Display.NextBpm,
+                v=>Value.Display=Value.Display with { NextBpm=v }));
             PlayerSettings(catalog);
         }
         void Asset(string title,string[] names,string match,Func<bool> enabled,Action<bool> set,
@@ -575,13 +661,16 @@ internal sealed partial class ChartOptions : StackPanel
             Children.Add(flag);
             if (names.Length==0) return;
             string automatic=match=="" ? Tr("未匹配，可手选") : Tr(version ? "版本默认" : "自动匹配");
+            string LabelFor(string n) => version && catalog.Deck_titles?.TryGetValue(n,out var label)==true
+                ? label : Path.GetFileName(n).Replace(".model3.json","");
+            string Hint(string n) => n=="" ? match : version ? LabelFor(n)+" · "+n : n;
             var combo=new ComboBox { Width=216,Tag="data",FontSize=12,MinHeight=28,
-                ItemsSource=new[] { automatic }.Concat(names.Select(n=>Path.GetFileName(n).Replace(".model3.json",""))).ToArray() };
+                ItemsSource=new[] { automatic }.Concat(names.Select(LabelFor)).ToArray() };
             AutomationProperties.SetName(combo,Tr(title));
             void Refresh() {
                 combo.Visibility=enabled() ? Visibility.Visible : Visibility.Collapsed;
                 combo.SelectedIndex=1+Array.IndexOf(names,get());
-                ToolTipService.SetToolTip(combo,get()=="" ? match : get());
+                ToolTipService.SetToolTip(combo,Hint(get()));
             }
             Refresh(); paletteUpdates.Add(Refresh);
             flag.Toggled+=(_,_)=>Refresh();
@@ -591,7 +680,7 @@ internal sealed partial class ChartOptions : StackPanel
                 var value=i==0 ? "" : names[i-1];
                 if (get()==value) return;
                 choose(value);
-                ToolTipService.SetToolTip(combo,value=="" ? match : value);
+                ToolTipService.SetToolTip(combo,Hint(value));
                 LaserPalette.Save(Value);
                 redraw(false);
             };
@@ -606,9 +695,11 @@ internal sealed partial class ChartOptions : StackPanel
         var sizing=new StackPanel { Spacing=4,Visibility=Visibility.Collapsed };
         sizing.Children.Add(Label("Live2D (%)"));
         sizing.Children.Add(Number("Live2D",70,140,1,()=>Value.ActorSize,v=>Value.ActorSize=v));
+        sizing.Children.Add(Label(Tr("Live2D 纵向偏移")+" (%)"));
+        sizing.Children.Add(Number(Tr("Live2D 纵向偏移"),-20,20,1,()=>Value.ActorOffset,v=>Value.ActorOffset=v));
         sizing.Children.Add(Label("NEMSYS (%)"));
         sizing.Children.Add(Number("NEMSYS",80,125,1,()=>Value.DeckSize,v=>Value.DeckSize=v));
-        Children.Add(Command(Tr("素材大小")+" (%)",()=>sizing.Visibility=sizing.Visibility==Visibility.Visible ?
+        Children.Add(Command(Tr("大小与位置")+" (%)",()=>sizing.Visibility=sizing.Visibility==Visibility.Visible ?
             Visibility.Collapsed : Visibility.Visible));
         Children.Add(sizing);
     }

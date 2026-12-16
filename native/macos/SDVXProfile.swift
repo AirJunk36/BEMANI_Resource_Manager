@@ -6,7 +6,21 @@ struct SDVXProfile: Codable, Equatable {
     var showRetry = true, retry = "none", vividRetry = "on"
     var avatar = 1, rank = 0, showID = true, id = "PLAYER"
     var showVF = true, vf = 0.0
-    struct Choice: Decodable, Identifiable {
+    static let axes = ["NOTES","PEAK","TSUMAMI","TRICKY","HAND TRIP","ONE HAND"]
+    private var style: String?, crewId: Int?, radar: [Double]?
+    var cardStyle: String {
+        get { style == "gachi" ? "gachi" : "enjoy" }
+        set { style = newValue }
+    }
+    var crew: Int {
+        get { crewId ?? 0 }
+        set { crewId = newValue }
+    }
+    var radarValues: [Double] {
+        get { if let radar, radar.count == 6 { return radar }; return Array(repeating:0,count:6) }
+        set { radar = newValue }
+    }
+    struct Choice: Decodable, Identifiable, Equatable {
         let id: Int
         let title: String
         var label: String { title }
@@ -44,11 +58,57 @@ private struct ProfileChoiceMenu: View {
     }
 }
 
+struct ProfileNumberInput: NSViewRepresentable {
+    @Binding var value: Double
+    var axis: Int? = nil
+    func makeNSView(context: Context) -> ChartNumberInput {
+        let field = ChartNumberInput()
+        field.identifier = .init(axis.map { "chart.radar.\($0)" } ?? "chart.vf")
+        field.setAccessibilityLabel(axis.map { SDVXProfile.axes[$0] } ?? "VF")
+        return field
+    }
+    func updateNSView(_ field: ChartNumberInput,context: Context) {
+        let factor = axis == nil ? 1000.0 : 100.0
+        field.configure(Binding(get:{ value },set:{ input in
+            let n = (min(axis == nil ? 99.999 : 999.99,max(0,input))*factor).rounded()/factor
+            if n != value { value = n }
+        }),places:axis == nil ? 3 : 2)
+    }
+}
+
 struct SDVXProfileOptions: View {
     @ObservedObject var live: ChartLive
     @ObservedObject var panel: SDVXProfilePanel
     @State private var expanded = false
     private var config: Binding<SDVXProfile> { live.binding.display.profile }
+
+    @ViewBuilder private func profileCard(_ p:SDVXProfile) -> some View {
+        if panel.version >= 7 {
+            Picker(tr("资料卡"),selection:config.cardStyle) {
+                Text("ENJOY").tag("enjoy")
+                Text("GACHI").tag("gachi")
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .accessibilityIdentifier("chart.profile.style")
+        }
+        if panel.version >= 7 && p.cardStyle == "gachi" {
+            HStack {
+                Text(tr("玩家雷达")).font(.caption)
+                Spacer()
+                if panel.chartRadar.count == 6 {
+                    Button(tr("读取谱面雷达")) { config.radarValues.wrappedValue = panel.chartRadar }
+                        .controlSize(.mini)
+                }
+            }
+            ForEach(SDVXProfile.axes.indices,id:\.self) { i in
+                HStack {
+                    Text(SDVXProfile.axes[i]).font(.caption)
+                    Spacer()
+                    ProfileNumberInput(value:config.radarValues[i],axis:i).frame(width:82)
+                }
+            }
+        }
+    }
 
     @ViewBuilder private func rating(_ label:String, _ selection:Binding<String>) -> some View {
         Picker(label,selection:selection) {
@@ -67,6 +127,10 @@ struct SDVXProfileOptions: View {
             VStack(alignment:.leading,spacing:9) {
                 Toggle(tr("玩家资料"),isOn:config.visible)
                 if p.visible {
+                    profileCard(p)
+                    if panel.version >= 6, !panel.crews.isEmpty {
+                        ProfileChoiceMenu(title:tr("领航员"),items:[.init(id:0,title:tr("系统默认"))]+panel.crews,value:config.crew)
+                    }
                     ProfileChoiceMenu(title:tr("头像"),items:panel.avatars,value:config.avatar)
                     HStack {
                         Toggle(tr("玩家 ID"),isOn:config.showID)
@@ -80,8 +144,7 @@ struct SDVXProfileOptions: View {
                     HStack {
                         Toggle("VF",isOn:config.showVF)
                         if p.showVF {
-                            TextField("VF",value:Binding(get:{ p.vf },set:{ config.vf.wrappedValue = min(99.999,max(0,$0)) }),
-                                      format:.number.precision(.fractionLength(3))).frame(width:74)
+                            ProfileNumberInput(value:config.vf).frame(width:82)
                         }
                     }
                 }
@@ -116,36 +179,49 @@ struct SDVXProfileOptions: View {
 @MainActor final class SDVXProfilePanel: ObservableObject {
     @Published private(set) var avatars: [SDVXProfile.Choice] = []
     @Published private(set) var ranks: [SDVXProfile.Choice] = []
-    private(set) var version = 0
+    @Published private(set) var crews: [SDVXProfile.Choice] = []
+    @Published private(set) var chartRadar: [Double] = []
+    @Published private(set) var version = 0
     private(set) var images: SDVXSkin?
+    private(set) var activeCrew = 0
     private var job: Task<Void,Never>?
     private struct Key: Equatable {
         let path: String, version, avatar, rank: Int
         let id: String, vf: Double, challenge, retry: String
+        let crew, difficulty: Int, style: String, radar: [Double]
     }
     private var last: Key?
-    func load(_ p:SDVXProfile, audio:String, version:Int, core:Backend, view:ChartCanvas) {
+    func load(_ p:SDVXProfile, audio:String, version:Int, difficulty:Int, core:Backend, view:ChartCanvas) {
         let key = Key(path:audio,version:version,avatar:p.avatar,rank:p.rank,id:p.showID ? p.id : "",
                       vf:p.showVF ? p.vf : -1,challenge:version == 5 && p.challenge == "best" ? "none" : p.challenge,
-                      retry:version == 5 ? p.vividRetry : p.retry)
+                      retry:version == 5 ? p.vividRetry : p.retry,crew:p.crew,difficulty:difficulty,
+                      style:p.cardStyle,radar:p.radarValues)
         if key == last { return }
         job?.cancel()
         if last?.version != version { images = nil }
+        activeCrew = version >= 6 ? max(0,p.crew) : 0
         last = key
-        guard version >= 5 else { return }
+        guard version >= 5 else {
+            if self.version != version { Task { @MainActor [weak self] in self?.version = version } }
+            return
+        }
         job = Task { [weak self, weak view] in
             do {
                 try await Task.sleep(for:.milliseconds(120))
                 let atlas = try await core.decoded(SDVXSkin.Atlas.self,"sdvx_profile",[
                     "audio":audio,"version":version,"avatar":p.avatar,"rank":p.rank,
-                    "player_id":key.id,"vf":key.vf,"challenge":key.challenge,"retry":key.retry])
+                    "player_id":key.id,"vf":key.vf,"challenge":key.challenge,"retry":key.retry,
+                    "style":key.style,"crew":key.crew,"difficulty":key.difficulty,"radar":key.radar])
                 try Task.checkCancellation()
                 let sprites = try await Task.detached(priority:.userInitiated) { try SDVXSkin(atlas) }.value
                 guard !Task.isCancelled, let self, last == key else { return }
                 images = sprites
-                self.version = version
-                avatars = atlas.avatars ?? []
-                ranks = atlas.ranks ?? []
+                activeCrew = max(0,atlas.crew ?? 0)
+                if self.version != version { self.version = version }
+                if crews != atlas.crews { crews = atlas.crews ?? [] }
+                if chartRadar != atlas.chart_radar { chartRadar = atlas.chart_radar ?? [] }
+                if avatars != atlas.avatars { avatars = atlas.avatars ?? [] }
+                if ranks != atlas.ranks { ranks = atlas.ranks ?? [] }
                 view?.needsDisplay = true
             } catch {
                 if !Task.isCancelled { view?.stage?.reportHUD(error) }

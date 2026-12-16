@@ -21,7 +21,7 @@ internal sealed record StageInfo(bool Still,bool Background,int Models,string[] 
 
 // The UI assets, controller and animated scene have separate lifetimes.
 // A skin selection must never rebuild the audio player or background.
-internal sealed partial class SdvxStage(string? home, Action changed) : IDisposable
+internal sealed partial class SdvxStage(string? home, Action changed, Action redrawIntro) : IDisposable
 {
     private static Image Layer() => new() { Stretch=Stretch.Fill, IsHitTestVisible=false };
     internal readonly Image Picture=Layer();
@@ -44,7 +44,7 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
     private string? deckName;
     private string scene="", actor="";
     private int revision,skinToken;
-    private double wanted,actorScale=1,deckAspect=1350d/648,barWidth;
+    private double wanted,actorScale=1,actorOffset,barWidth;
     private int lastTick=-1;
     private bool visuals, busy, still, loadingSkin;
 
@@ -96,6 +96,8 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
         bool automatic=selection.Deck=="";
         string? command=automatic && visuals ? catalog.Deck_events.LastOrDefault(e=>e.Time<=wanted)?.Name : null;
         string name=command ?? (automatic ? catalog.Default_deck : selection.Deck);
+        if (automatic && command is null && theme is {Id:4,Has_controller:false} && catalog.Decks.Contains("nemsys_0011"))
+            name="nemsys_0011";
         if (!selection.Nemsys) name="";
         else if (automatic && command is null && theme?.Has_controller==true && (name=="" || name=="nemsys_0000")
             && (loadingSkin || Skin?["controller"] is not null)) name="@version";
@@ -105,18 +107,9 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
         if (name=="@version") {
             console.Source=null;
             var deck=Skin?["controller"];
-            if (deck is not null) {
-                deckAspect=(double)deck.Width/deck.Height;
-                console.Source=deck.Image();
-            }
+            if (deck is not null) console.Source=deck.Image();
         } else if (name!="" && catalog.Decks.Contains(name)) {
             var file=new BitmapImage { DecodePixelWidth=1350,DecodePixelType=DecodePixelType.Physical };
-            file.ImageOpened+=(_,_)=>{
-                if (console.Source==file && file.PixelHeight>0) {
-                    deckAspect=(double)file.PixelWidth/file.PixelHeight;
-                    changed();
-                }
-            };
             file.ImageFailed+=(_,_)=>{
                 if (console.Source==file) { HasDeck=false; console.Source=null; changed(); }
             };
@@ -130,9 +123,9 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
         bool same=catalog?.Chart==data.Chart;
         catalog=data; selection=tuning.Stage;
         track.Text=title.Source is null ? "" : data.Title;
-        if (visuals!=tuning.ChartVisuals || actorScale!=tuning.ActorSize/100) lastTick=-1;
+        if (visuals!=tuning.ChartVisuals || actorScale!=tuning.ActorSize/100 || actorOffset!=tuning.ActorOffset/100) lastTick=-1;
         visuals=tuning.ChartVisuals;
-        actorScale=tuning.ActorSize/100;
+        actorScale=tuning.ActorSize/100; actorOffset=tuning.ActorOffset/100;
         var next=data.Theme(selection.Version);
         LoadSkin(next,skinCore);
         ConfigureHud(data,next,tuning.Display,skinCore);
@@ -172,8 +165,8 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
         wanted=seconds;
         if (barWidth>0 && progress.Source is not null)
             progressClip.Rect=new(0,0,duration>0 ? barWidth*Math.Clamp(seconds/duration,0,1) : 0,progress.Height);
-        if (tuning.ChartVisuals!=visuals || tuning.ActorSize/100!=actorScale) {
-            visuals=tuning.ChartVisuals; actorScale=tuning.ActorSize/100; lastTick=-1;
+        if (tuning.ChartVisuals!=visuals || tuning.ActorSize/100!=actorScale || tuning.ActorOffset/100!=actorOffset) {
+            visuals=tuning.ChartVisuals; actorScale=tuning.ActorSize/100; actorOffset=tuning.ActorOffset/100; lastTick=-1;
         }
         if (catalog?.Deck_events.Length>0) {
             var previous=deckName;
@@ -192,12 +185,12 @@ internal sealed partial class SdvxStage(string? home, Action changed) : IDisposa
         busy=true;
         bool initial=Picture.Source is null;
         do {
-            double at=wanted, scale=actorScale;
+            double at=wanted, scale=actorScale, offset=actorOffset;
             bool effects=visuals;
             lastTick=(int)(at*60);
-            var reply=await backend.Request<PreviewReply>("sdvx_stage_frame",new() { ["seconds"]=at, ["visuals"]=effects, ["actor_scale"]=scale });
+            var reply=await backend.Request<PreviewReply>("sdvx_stage_frame",new() { ["seconds"]=at, ["visuals"]=effects, ["actor_scale"]=scale, ["actor_offset"]=offset });
             if (version!=revision) return;
-            if (!still && (effects!=visuals || scale!=actorScale || Math.Abs(at-wanted)>.25)) continue;
+            if (!still && (effects!=visuals || scale!=actorScale || offset!=actorOffset || Math.Abs(at-wanted)>.25)) continue;
             if (reply.Kind=="raw") {
                 var image=frames.Read(reply);
                 if (Picture.Source!=image) Picture.Source=image;

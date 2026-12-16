@@ -13,6 +13,56 @@ struct MacChartPreviewSmoke {
         fatalError("Timed out waiting for \(name)")
     }
 
+    static func checkTransitions(_ studio: SongStudio, _ stage: SDVXStagePlayer, _ live: ChartLive,
+                                 capture: (String) async throws -> Void) async throws {
+        let hud = stage.hud, clip = hud.transport, player = studio.player
+        guard let atlas = hud.atlas, atlas.readySeconds > 0, atlas.endSeconds > 0 else { return }
+        let original = live.tuning, originalPosition = player.currentTime()
+        var value = original
+        value.display.ready = true
+        value.display.ending = true
+        live.tuning = value
+        await player.seek(to:.zero,toleranceBefore:.zero,toleranceAfter:.zero)
+        player.play()
+        try await wait("ready frame") { clip.active && clip.elapsed > 1.25 && hud.readyImage != nil }
+        precondition(studio.clipTransport === clip && player.rate == 0)
+        for ending in [false,true] {
+            if ending {
+                player.pause()
+                await player.seek(to:originalPosition,toleranceBefore:.zero,toleranceAfter:.zero)
+                hud.end(player,display:value.display) {}
+                try await wait("ending frame") { clip.active && clip.elapsed > 0.35 && hud.readyImage != nil }
+            }
+            let control = studio.model.mediaControls
+            control.perform(.pause)
+            let frame = hud.readyImage, elapsed = clip.elapsed
+            let sound = clip.sound
+            precondition(clip.paused && ending == clip.ending && sound?.isPlaying != true)
+            try await capture(ending ? "ending-pause" : "ready-pause")
+            precondition(hud.readyImage === frame && clip.elapsed == elapsed && player.rate == 0)
+            control.perform(.toggle)
+            try await wait("transition resume") { !clip.paused && clip.elapsed > elapsed+0.12 && frame !== hud.readyImage }
+            if let sound, sound.duration > clip.elapsed+0.05 {
+                precondition(abs(sound.currentTime-clip.elapsed) < 0.25)
+            }
+            if ending, let result = hud.performance.run?.result, value.display.gauge.automatic,
+               ["ultimate","perfect","perfect_s"].contains(result),
+               let split = atlas.endDurations[result], let complete = atlas.endDurations["complete"] {
+                precondition(abs(clip.duration - (split + complete)) < 0.01)
+                let award = hud.readyImage
+                try await wait("TRACK COMPLETE after award") {
+                    clip.active && clip.elapsed > split + 0.3 && hud.readyImage !== award
+                }
+                print("PASS \(result) followed by TRACK COMPLETE, \(clip.duration)s")
+            }
+            hud.skipClip()
+            precondition(!clip.active && clip.sound == nil)
+            if !ending { try await wait("resume song") { player.rate > 0 && player.currentTime().seconds > 0.1 } }
+        }
+        live.tuning = original
+        print("SDVX ready, ending and media controls passed")
+    }
+
     static func surface(_ view: NSView) -> ChartCanvas? {
         if let canvas = view as? ChartCanvas { return canvas }
         for child in view.subviews { if let found = surface(child) { return found } }
@@ -31,6 +81,53 @@ struct MacChartPreviewSmoke {
             if let match = find(child,type,id:id) { return match }
         }
         return nil
+    }
+
+    static func checkVF(_ host:NSView, _ live:ChartLive) async throws {
+        let box = NSHostingView(rootView:ProfileNumberInput(value:live.binding.display.profile.vf))
+        box.frame = NSRect(x:10,y:10,width:94,height:25)
+        host.addSubview(box)
+        let original = live.tuning, bpm = live.bpm
+        defer { box.removeFromSuperview(); live.bpm = bpm; live.tuning = original }
+        try await wait("VF field") { find(box,ChartNumberInput.self,id:"chart.vf") != nil }
+        guard let window = host.window, let field = find(box,ChartNumberInput.self,id:"chart.vf"),
+              window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
+            fatalError("Cannot edit VF")
+        }
+        editor.selectAll(nil)
+        editor.insertText("17.",replacementRange:editor.selectedRange())
+        live.bpm += 17
+        // Reconfigure the same field as SwiftUI does when the HUD updates.
+        box.rootView = ProfileNumberInput(value:live.binding.display.profile.vf)
+        try await Task.sleep(for:.milliseconds(90))
+        precondition(editor.string == "17." && field.currentEditor() === editor && live.tuning == original)
+        editor.insertText("021",replacementRange:editor.selectedRange())
+        editor.insertNewline(nil)
+        try await wait("VF commit on return") { live.tuning.display.profile.vf == 17.021 }
+        func radar() -> ProfileNumberInput { ProfileNumberInput(value:live.binding.display.profile.radarValues[2],axis:2) }
+        // The field identity normally changes when the GACHI panel appears.
+        let group = NSHostingView(rootView:radar())
+        group.frame = box.frame
+        host.addSubview(group)
+        defer { group.removeFromSuperview() }
+        try await wait("radar field") { find(group,ChartNumberInput.self,id:"chart.radar.2") != nil }
+        guard let input = find(group,ChartNumberInput.self,id:"chart.radar.2"),
+              window.makeFirstResponder(input), let draft = input.currentEditor() as? NSTextView else {
+            fatalError("Cannot edit radar")
+        }
+        draft.selectAll(nil)
+        draft.insertText("148.",replacementRange:draft.selectedRange())
+        for _ in 0..<4 {
+            live.bpm += 1
+            group.rootView = radar()
+            try await Task.sleep(for:.milliseconds(30))
+            precondition(input.currentEditor() === draft && draft.string == "148.")
+        }
+        draft.insertText("57",replacementRange:draft.selectedRange())
+        window.makeFirstResponder(nil)
+        try await wait("radar commit on blur") { live.tuning.display.profile.radarValues[2] == 148.57 }
+        precondition(live.tuning.display.profile.vf == 17.021)
+        print("PASS VF and radar editing")
     }
 
     static func checkInput(_ host: NSView, _ live: ChartLive, _ chart: ChartTimeline) async throws {
@@ -127,18 +224,20 @@ struct MacChartPreviewSmoke {
         precondition(gauge.value(count:49,total:100) == 70)
         precondition(gauge.value(count:75,total:100) == 100)
         let notice = SDVXSkin.Notice(side:1,loop:20,out:70,fps:120,frames:(0..<80).map { String($0) })
-        precondition(notice.sprite(remaining:0.6,leadMS:0) == nil)
-        precondition(notice.sprite(remaining:70.0/120,leadMS:0) == "0")
+        precondition(notice.sprite(remaining:1.2,leadMS:0) == nil)
+        precondition(notice.sprite(remaining:140.0/120,leadMS:0) == "0")
         precondition(notice.sprite(remaining:0.001,leadMS:0) == "69")
         precondition(notice.sprite(remaining:0,leadMS:0) == "70")
-        precondition(notice.sprite(remaining:-0.1,leadMS:0) == nil)
+        precondition(notice.sprite(remaining:-0.1,leadMS:0) == "76")
+        precondition(notice.sprite(remaining:-0.2,leadMS:0) == nil)
         precondition(notice.sprite(remaining:0.4,leadMS:250) == nil)
         precondition(notice.sprite(remaining:0.2,leadMS:-1) == nil)
-        precondition(notice.sprite(remaining:0.25,leadMS:1000) == "40")
+        precondition(notice.sprite(remaining:0.25,leadMS:1000) == "35")
         NSApplication.shared.setActivationPolicy(.accessory)
         let old = AppLanguage.shared.code
         let model = ViewerModel()
         defer { AppLanguage.shared.code = old; model.mediaControls.stop(); model.backend?.stop() }
+        model.mediaControls.attach(model)
         await model.startup()
         let env = ProcessInfo.processInfo.environment
         let host = NSHostingView(rootView:AnyView(EmptyView()))
@@ -153,6 +252,36 @@ struct MacChartPreviewSmoke {
             let image = host.bitmapImageRepForCachingDisplay(in:host.bounds)!
             host.cacheDisplay(in:host.bounds,to:image)
             try image.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:folder+"/chart-\(name).png"))
+        }
+
+        let samples = [
+            ("IIDX",env["IIDX_GAME_ROOT"]! + "/22_PENDUAL/data/sound/05021.ifs"),
+            ("SDVX",env["SDVX_GAME_ROOT"]! + "/data/music/2330_kiskillilia_laur/2330_kiskillilia_laur.s3v")
+        ]
+        for (game,path) in samples where FileManager.default.fileExists(atPath:path) {
+            await model.open(path)
+            precondition(model.hasSongPreview)
+            model.selectedItem = "songDetails"
+            await model.selectItem()
+            precondition(model.isSongDetails && model.animation == nil && model.asset == nil)
+            let info = try await model.decodedRequest(SongDetails.self,"song_details")
+            precondition(info.game == game && !info.title.isEmpty && !info.artist.isEmpty)
+            let chart = info.charts.first { $0.id == info.default_chart }!
+            precondition(chart.pages > 1 && chart.bars > chart.per_page && chart.max_ex > 0)
+            for n in [0,chart.pages-1] {
+                let reply = try await model.request("song_sheet",["chart":chart.id,"page":n])
+                let url = URL(fileURLWithPath:reply["path"] as! String)
+                let image = try NSBitmapImageRep(data:Data(contentsOf:url))
+                precondition(image?.pixelsWide == 1344 && (image?.pixelsHigh ?? 0) > 1000)
+            }
+            host.rootView = AnyView(SongDetailsView(model:model).id(model.packageRevision).background(Color(nsColor:.windowBackgroundColor)))
+            window.setContentSize(NSSize(width:630,height:855))
+            try await Task.sleep(for:.milliseconds(480))
+            try await capture("details-"+game.lowercased())
+            window.setContentSize(NSSize(width:386,height:565))
+            try await capture("narrow-"+game.lowercased())
+            host.rootView = AnyView(EmptyView())
+            print("PASS \(game) details, first and last chart pages")
         }
 
         for isVox in [false,true] {
@@ -197,6 +326,7 @@ struct MacChartPreviewSmoke {
                 try await wait("SDVX version default") { stage.hasDeck && stage.deck != nil && (assets.background.isEmpty || stage.picture != nil) }
                 precondition(canvas.bounds.width >= 160 && canvas.bounds.height > canvas.bounds.width && canvas.portraitRect.height == canvas.bounds.height)
                 if !assets.background.isEmpty { precondition(stage.hasArt) }
+                try await checkVF(host,live)
                 try await capture("stage")
                 if let newest = assets.themes.first {
                     precondition(stage.displayedVersion == newest.id)
@@ -214,6 +344,25 @@ struct MacChartPreviewSmoke {
                     }
                     if assets.themes.count <= 4 { precondition(stage.skin === original) }
                 }
+                if stage.displayedVersion == 7 {
+                    let profile = stage.hud.profile
+                    try await wait("version 7 player") { profile.images != nil && stage.hud.atlas != nil }
+                    let original = profile.images
+                    value.display.profile.visible = true
+                    value.display.profile.cardStyle = "gachi"
+                    value.display.profile.radarValues = [100,110,96,88,127,53]
+                    value.display.track = 0
+                    live.tuning = value
+                    try await wait("GACHI card") { profile.images != nil && profile.images !== original }
+                    try await capture("profile-gachi")
+                    let infinity = stage.hud.atlas
+                    value.display.track = 1
+                    live.tuning = value
+                    try await wait("1ST TRACK") { stage.hud.atlas != nil && stage.hud.atlas !== infinity }
+                    try await capture("first-track")
+                    precondition(studio.player.currentItem === before && abs(canvas.position-position)<0.02)
+                }
+                try await checkTransitions(studio,stage,live,capture:capture)
                 value.stage.background = false
                 value.stage.nemsys = false
                 value.stage.live2D = false

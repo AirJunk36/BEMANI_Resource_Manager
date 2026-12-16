@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -19,17 +21,21 @@ internal sealed partial class SdvxStage
     private readonly Dictionary<string,WriteableBitmap> hudImages=[];
     private readonly Dictionary<string,Image> hudParts=[];
     private readonly RectangleGeometry timeClip=new();
-    private readonly TranslateTransform pointShift=new(),gaugeShift=new();
+    private readonly TranslateTransform pointShift=new(),gaugeShift=new(),timingShift=new();
     private readonly RectangleGeometry gaugeClip=new();
     private readonly Image[] gaugeDigits=Digits();
-    private readonly Image[] scoreDigits=Digits(),tailDigits=Digits(),bestDigits=Digits(),extraDigits=Digits();
+    private readonly Image[] scoreDigits=Digits(),tailDigits=Digits(),bestDigits=Digits(),extraDigits=Digits(),deltaDigits=Digits();
     private double[]? lastScore;
     private int lastScoreMode=-1;
-    private bool lastNear;
+    private bool lastBroken;
     internal string[] Rates { get; private set; }=[];
     private string lastRate="",lastFill="",lastFrame="";
     private bool lastArs;
-    private int lastGauge=-1;
+    private int lastGauge=-1,lastRank;
+    private readonly Image[] msDigits=Digits(),nextTempo=Digits(),nextSpeed=Digits();
+    private readonly Image earlyLate=Layer();
+    private (double[]? Hit,int Mode,int Timing,int Offset,bool Swap,bool Late) lastTiming;
+    private (double[]? Change,double Speed) preview;
     private readonly Image[] bpmDigits=Digits(),laneDigits=Digits(),chainDigits=Digits();
     private static Image[] Digits() => Enumerable.Range(0,8).Select(_=>Layer()).ToArray();
     private SdvxSkin.Atlas? layout;
@@ -42,11 +48,15 @@ internal sealed partial class SdvxStage
     internal readonly Image Transition=Layer();
     private CancellationTokenSource? transitionSource;
     private bool skipTransition;
+    private TransitionClock? transitionClock;
     internal bool Transitioning => transitionSource is not null;
     internal bool Ending { get; private set; }
 
     private void ConfigureHud(SdvxCatalog data,SdvxTheme? next,SdvxDisplay display,Backend? core) {
-        if (Transitioning && !(Ending ? display.Ending : display.Ready)) skipTransition=true;
+        if (Transitioning && !(Ending ? display.Ending : display.Ready)) {
+            if (TransitionPaused) CancelTransition();
+            else skipTransition=true;
+        }
         if (next is null || core is null) { ClearHud(); return; }
         var tag=(data.Chart,next.Key,display.Track);
         if (hudRequest==tag && hudCore==core) return;
@@ -74,13 +84,13 @@ internal sealed partial class SdvxStage
             string[] fields=["base","bed","progress","point","title","speed","jacket","gauge_back",
                 ..hudImages.Keys.Where(key=>key.StartsWith("gauge_fill_",StringComparison.Ordinal)),
                 ..Rates.SelectMany(id=>new[]{"gauge_"+id,"gauge_"+id+"_ars"}),
-                "gauge_tag","score","score_ex","score_only_ex","chain","early","late"];
+                "gauge_tag","score_ex","score_only_ex","max_panel","max_both","chain","rank_1","rank_2","rank_3","rank_4","rank_5"];
             foreach (string name in fields) {
                 if (atlas.Layout.GetValueOrDefault(name) is not [double x,double y,double w,double h] ||
                     !hudImages.TryGetValue(name,out var bitmap)) continue;
                 var piece=Layer();
                 piece.Source=bitmap;
-                if (name.StartsWith("gauge_",StringComparison.Ordinal) || name.StartsWith("score",StringComparison.Ordinal))
+                if (name.StartsWith("rank_",StringComparison.Ordinal) || name is "max_panel" or "max_both" || name.StartsWith("gauge_",StringComparison.Ordinal) || name.StartsWith("score",StringComparison.Ordinal))
                     piece.Visibility=Visibility.Collapsed;
                 if (name=="gauge_tag") piece.RenderTransform=gaugeShift;
                 if (name=="progress") piece.Clip=timeClip;
@@ -89,7 +99,10 @@ internal sealed partial class SdvxStage
                 hudParts[name]=piece;
                 hud.Children.Add(piece);
             }
-            foreach (var group in new[]{bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits})
+            earlyLate.RenderTransform=timingShift;
+            foreach (var digit in msDigits) digit.RenderTransform=timingShift;
+            hud.Children.Add(earlyLate);
+            foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
                 foreach (var digit in group) hud.Children.Add(digit);
             foreach (var digit in gaugeDigits) {
                 digit.RenderTransform=gaugeShift;
@@ -112,6 +125,7 @@ internal sealed partial class SdvxStage
 
     private void ClearHud() {
         CancelTransition();
+        prepared=null;
         hudToken++; hudCore=null; hudRequest=null; lastStyle=null;
         loadHud=Task.CompletedTask;
         layout=null; Overlay.Visibility=Visibility.Visible;
@@ -119,7 +133,9 @@ internal sealed partial class SdvxStage
         Rates=[];
         lastRate=lastFill=lastFrame=""; lastGauge=-1;
         lastScore=null; lastScoreMode=-1;
-        foreach (var group in new[]{bpmDigits,laneDigits,chainDigits,gaugeDigits,scoreDigits,tailDigits,bestDigits,extraDigits})
+        lastTiming=default; preview=default; earlyLate.Source=null;
+        lastBpm=lastLane=-1;
+        foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,chainDigits,gaugeDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
             foreach (var digit in group) digit.Source=null;
         lastChain=-1; lastBpm=lastLane=-1;
     }
@@ -133,7 +149,8 @@ internal sealed partial class SdvxStage
 
     private void Number(Image[] digits,string field,string text,string prefix,bool centered=false,int cells=0) {
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
-        double cell=centered ? w : cells>0 ? w/cells : (layout.Version==5 && field!="gauge_number" ? .875 : .64)*h;
+        double cell=centered ? w : cells>0 ? w/cells : (layout.Version==5 && field!="gauge_number" ? .875 :
+            layout.Version>=6 && field!="gauge_number" ? .70 : .64)*h;
         double total=text.Length*cell-(text.Contains('.') ? cell-.30*h : 0);
         double left=centered ? x-total/2 : x+w-total;
         for (int i=0;i<digits.Length;i++) {
@@ -144,6 +161,7 @@ internal sealed partial class SdvxStage
             var glyph=hudImages.GetValueOrDefault(point ? "speed_dot" : prefix+text[i]);
             if (glyph is null && prefix=="alt_") glyph=hudImages.GetValueOrDefault("digit_"+text[i]);
             if (glyph is null && (prefix=="gauge_num_" || cells>0)) glyph=hudImages.GetValueOrDefault("speed_"+text[i]);
+            if (centered) view.Opacity=i<text.Length-1 && text.AsSpan(0,i+1).IndexOfAnyExcept('0')<0 ? .29 : 1;
             view.Source=glyph;
             Place(view,left,y,width,h);
             left+=width;
@@ -153,9 +171,11 @@ internal sealed partial class SdvxStage
     private void DrawScore(int mode,double[]? frame) {
         if (lastScoreMode==mode && lastScore==frame) return;
         lastScoreMode=mode; lastScore=frame;
-        string board=mode switch { 1=>"score",2=>"score_only_ex",3=>"score_ex",_=>"" };
-        if (board!="" && !hudParts.ContainsKey(board)) board="score";
-        ShowPart("score",board=="score");
+        string board=mode switch { 0=>"",2=>"score_only_ex",_=>"score_ex" };
+        bool withMax=mode==2 && hudParts.ContainsKey("max_panel");
+        bool combined=mode==3 && hudParts.ContainsKey("max_both");
+        ShowPart("max_panel",withMax);
+        ShowPart("max_both",combined);
         ShowPart("score_only_ex",board=="score_only_ex");
         ShowPart("score_ex",board=="score_ex");
         bool shown=board!="" && hudParts.ContainsKey(board);
@@ -163,11 +183,14 @@ internal sealed partial class SdvxStage
         string digits=!shown ? "" : mode==2 ? ex.ToString("D5",CultureInfo.InvariantCulture) :
             score.ToString("D8",CultureInfo.InvariantCulture);
         bool split=mode!=2 && layout?.Layout is {} boxes && boxes.ContainsKey("score_head") && boxes.ContainsKey("score_tail");
-        Number(scoreDigits,split ? "score_head" : "score_number",split && shown ? digits[..4] : digits,
-            "score_",cells:split ? 4 : 8);
+        Number(scoreDigits,split ? "score_head" : withMax ? "ex_number" : "score_number",
+            split && shown ? digits[..4] : digits,withMax ? "ex_main_" : "score_",cells:split ? 4 : withMax ? 5 : 8);
+        int lost=frame is {Length:>9} ? (int)frame[9] : 0;
+        Number(deltaDigits,combined ? "both_delta" : "max_delta",withMax || combined ? "-"+lost.ToString(CultureInfo.InvariantCulture) : "","delta_",cells:6);
         Number(tailDigits,"score_tail",split && shown ? digits[4..] : "","score_tail_",cells:4);
-        Number(bestDigits,"score_chain",shown ? maximum.ToString(CultureInfo.InvariantCulture) : "","score_small_",cells:4);
-        Number(extraDigits,"score_extra",board=="score_ex" ? ex.ToString(CultureInfo.InvariantCulture) : "","score_small_",cells:5);
+        Number(bestDigits,"score_chain",shown ? maximum.ToString(layout?.Version>=5 ? "D4" : "D",CultureInfo.InvariantCulture) : "","score_small_",cells:4);
+        Number(extraDigits,"score_extra",board=="score_ex" ? ex.ToString(CultureInfo.InvariantCulture) : "",
+            hudImages.ContainsKey("ex_small_0") ? "ex_small_" : "score_small_",cells:5);
     }
 
     private void DrawRate(ChartTuning tuning,int hits,int total,double[]? frame) {
@@ -178,7 +201,10 @@ internal sealed partial class SdvxStage
         bool ars=style.Ars && SdvxRate.SupportsArs(name);
         int value=name=="" ? 0 : !style.AutoGauge ? tuning.GaugeValue :
             frame is null ? SdvxRate.Automatic(name,hits,total) : Math.Clamp((int)frame[5],0,100);
-        if (value==lastGauge && lastRate==name && lastArs==ars) return;
+        int rank=name=="variative" ? style.Rank : 0;
+        if (value==lastGauge && lastRate==name && lastArs==ars && rank==lastRank) return;
+        for (int i=1;i<=5;i++) ShowPart("rank_"+i,i<=rank);
+        lastRank=rank;
         lastGauge=value; lastArs=ars; lastRate=name;
         ShowPart("gauge_back",name!="");
         ShowPart("gauge_tag",name!="");
@@ -205,10 +231,61 @@ internal sealed partial class SdvxStage
         ShowPart(lastFrame,true);
     }
 
+    private void CueDigits(Image[] digits,string field,string text,string color) {
+        if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
+        double right=x+w;
+        for (int i=0;i<digits.Length;i++) {
+            var view=digits[i];
+            if (i>=text.Length) { view.Source=null; continue; }
+            char c=text[^(i+1)];
+            double width=h*(c=='.' ? .29 : c=='m' ? .86 : .67);
+            right-=width;
+            view.Source=hudImages.GetValueOrDefault("cue_"+color+"_"+c);
+            Place(view,right,y,width,h);
+        }
+    }
+
+    private void ShowTiming(SdvxDisplay style,double time) {
+        double shift=(3-style.JudgmentPosition)*32;
+        if (timingShift.Y!=shift) timingShift.Y=shift;
+        var hit=style.ShowJudgment && style.JudgmentPosition>1 ? run?.Feedback(time) : null;
+        var state=(hit,style.Judgment,style.Timing,style.Milliseconds,style.InvertTiming,style.Late);
+        if (state!=lastTiming) {
+            lastTiming=state;
+            earlyLate.Source=null;
+            int grade=(int)(hit?[1] ?? -1);
+            bool early=style.Judgment==0 ? !style.Late : hit?[2]<0;
+            string label=early ? "early" : "late",color=early!=style.InvertTiming ? "red" : "blue";
+            if (style.Timing>0 && grade>=style.Timing &&
+                layout?.Layout?.GetValueOrDefault(label) is [double x,double y,double w,double h]) {
+                earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
+                Place(earlyLate,x,y,w,h);
+            }
+            string ms=style.Milliseconds>0 && grade>=style.Milliseconds ?
+                (early ? "-" : "+")+(Math.Abs(hit![2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms" : "";
+            CueDigits(msDigits,"timing_ms",ms,color);
+        }
+        if (hit is null) return;
+        double alpha=Math.Clamp((hit[0]+.24-time)*10,0,1);
+        if (earlyLate.Opacity!=alpha) {
+            earlyLate.Opacity=alpha;
+            foreach (var digit in msDigits) digit.Opacity=alpha;
+        }
+    }
+
     internal void DrawHud(ChartTimeline data,double time,double duration,ChartTuning tuning,
                           double bpm,double scroll,ChartVisuals visual) {
         var style=tuning.Display;
-        if (layout?.Layout is null) return;
+        if (!Transitioning && layout is not null && theme?.Id>=5) {
+            if (style.Ending && time>0.5 && duration>0 && duration-time<8)
+                PrepareTransition(EndingResult(data,tuning,duration));
+            else if (style.Ready && time==0) PrepareTransition(null);
+        }
+        var visibility=style.ShowHud ? Visibility.Visible : Visibility.Collapsed;
+        if (hud.Visibility!=visibility) hud.Visibility=profileLayer.Visibility=visibility;
+        var fallback=style.ShowHud && !hudParts.ContainsKey("base") ? Visibility.Visible : Visibility.Collapsed;
+        if (Overlay.Visibility!=fallback) Overlay.Visibility=fallback;
+        if (layout?.Layout is null || !style.ShowHud) return;
         double shift=visual.Hud*1920*unit;
         if (hudScale.TranslateY!=shift) hudScale.TranslateY=shift;
         DrawProfile(tuning,time);
@@ -237,44 +314,156 @@ internal sealed partial class SdvxStage
                 Number(laneDigits,"lane",lane.ToString("0.00",CultureInfo.InvariantCulture),"speed_");
             }
         }
+        var upcoming=style.ShowSpeed && style.NextBpm ? data.UpcomingBpm(time) : null;
+        double predicted=upcoming is null ? 0 : tuning.Readout(data,upcoming[3]*60);
+        if (preview!=(upcoming,predicted)) {
+            preview=(upcoming,predicted);
+            string color=upcoming?[2]>bpm ? "red" : "blue";
+            CueDigits(nextTempo,"next_bpm",upcoming is null ? "" : upcoming[2].ToString("0",CultureInfo.InvariantCulture),color);
+            CueDigits(nextSpeed,"next_lane",upcoming is null ? "" : predicted.ToString("0.00",CultureInfo.InvariantCulture),color);
+        }
         var times=data.Chain;
         var frame=run?.At(time);
         int hits=frame is null && times is { Length:>0 } ? ChartTrack.LowerBound(times,Math.BitIncrement(time)) : 0;
         DrawScore(style.Score,frame);
         DrawRate(tuning,hits,times?.Length ?? 0,frame);
         int count=style.Combo ? (int)(frame?[2] ?? hits) : 0;
-        bool isNear=frame is null ? style.Judgment==0 : frame[1]==2;
-        if (lastChain!=count || lastNear!=isNear) {
-            lastChain=count; lastNear=isNear;
-            ShowPart("chain",count>0);
-            Number(chainDigits,"count",count>0 ? count.ToString(CultureInfo.InvariantCulture) : "",
-                isNear ? "alt_" : "digit_",true);
+        bool broken=frame is { Length:>10 } && frame[10]!=0;
+        if (lastChain!=count || lastBroken!=broken) {
+            lastChain=count; lastBroken=broken;
+            bool modern=layout.Version>=6;
+            bool padded=layout.Version>=5;
+            bool visible=style.Combo && (padded || count>0);
+            ShowPart("chain",visible);
+            if (hudParts.TryGetValue("chain",out var title)) title.Opacity=modern ? .7 : 1;
+            Number(chainDigits,"count",visible ? count.ToString(padded ? "D4" : "D",CultureInfo.InvariantCulture) : "",
+                broken ? "alt_" : "digit_",true);
         }
         double elapsed=count>0 ? time-(frame?[0] ?? times![hits-1]) : double.PositiveInfinity;
         double scale=1+.06*Math.Max(0,1-elapsed/.085);
         if (pulse.ScaleX!=scale) pulse.ScaleX=pulse.ScaleY=scale;
-        bool near=isNear && elapsed<.24;
-        ShowPart("early",near && !style.Late);
-        ShowPart("late",near && style.Late);
-        if (near && hudParts.TryGetValue(style.Late ? "late" : "early",out var timing))
-            timing.Opacity=Math.Min(1,(.24-elapsed)*10);
+        ShowTiming(style,time);
     }
 
+    private (string? Result,int Crew)? prepared;
+    private int ActiveCrew => Math.Max(0,ProfileAtlas?.Crew ?? 0);
+    private double clipDuration;
+    internal double IntroRemaining => !Ending && transitionClock is {} clock ? Math.Max(0,clipDuration-clock.Seconds) : 0;
+
+    private string EndingResult(ChartTimeline chart,ChartTuning tuning,double finalTime) {
+        var style=tuning.Display;
+        string name=SdvxRate.Resolve(style.Gauge,Rates);
+        if (name=="") { name="effective"; style=style with { AutoGauge=true }; }
+        var chain=chart.Chain ?? [];
+        int hits=ChartTrack.LowerBound(chain,Math.BitIncrement(finalTime));
+        int value=style.AutoGauge ? SdvxRate.Automatic(name,hits,chain.Length) : tuning.GaugeValue;
+        string result=SdvxRate.Result(style,name,value,layout?.End_durations);
+        if (run is not null && (style.AutoGauge || (result!="crash" && run.Result!="crash"))) result=run.Result;
+        return result;
+    }
+
+    private async void PrepareTransition(string? result) {
+        if (hudCore is not {} core || catalog is not {} data || theme is not {} edition) return;
+        int crew=result is null ? 0 : ActiveCrew;
+        if (prepared is {} key && key==(result,crew)) return;
+        prepared=(result,crew);
+        var args=new Dictionary<string,object> {
+            ["audio"]=data.Audio,["version"]=edition.Id,["prepare"]=true,["crew"]=crew
+        };
+        if (result is not null) args["result"]=result;
+        try { await core.Request<PreviewReply>(result is null ? "sdvx_ready_frame" : "sdvx_end_frame",args); }
+        catch (Exception) { /* Optional warm-up. Playback reports persistent errors. */ }
+    }
+
+    private sealed class TransitionClock : IDisposable {
+        private readonly Stopwatch clock=new();
+        private MediaPlayer? cue;
+        private MediaSource? sound;
+        private TaskCompletionSource? resume;
+        private bool started;
+        internal double Seconds {
+            get {
+                double wall=clock.Elapsed.TotalSeconds;
+                if (cue is not null && started && cue.PlaybackSession.PlaybackState==Windows.Media.Playback.MediaPlaybackState.Playing) {
+                    double value=cue.PlaybackSession.Position.TotalSeconds;
+                    if (Math.Abs(value-wall)<.25) return Math.Max(0,value);
+                }
+                return wall;
+            }
+        }
+        internal bool Paused => resume is not null;
+
+        internal async Task Start(string? path,MediaPlayer player,CancellationToken token) {
+            if (!string.IsNullOrEmpty(path)) {
+                try {
+                    var opened=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    cue=new() { AutoPlay=false, IsMuted=player.IsMuted, Volume=player.Volume, CommandManager={ IsEnabled=false } };
+                    cue.MediaOpened+=(_,_)=>opened.TrySetResult(true);
+                    cue.MediaFailed+=(_,_)=>opened.TrySetResult(false);
+                    sound=MediaSource.CreateFromUri(new Uri(path));
+                    cue.Source=sound;
+                    if (!await opened.Task.WaitAsync(TimeSpan.FromSeconds(2),token)) CloseSound();
+                } catch (OperationCanceledException) { throw; }
+                  catch (Exception) { CloseSound(); } // A missing sound device must not block the picture.
+            }
+            token.ThrowIfCancellationRequested();
+            started=true;
+            if (!Paused) Run();
+        }
+
+        private void Run() {
+            clock.Start();
+            if (cue is not null && Seconds<cue.PlaybackSession.NaturalDuration.TotalSeconds) {
+                if (Seconds>0.02) cue.PlaybackSession.Position=clock.Elapsed;
+                cue.Play();
+            }
+        }
+
+        internal void Pause(bool pause) {
+            if (pause==Paused) return;
+            if (pause) {
+                resume=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                clock.Stop();
+                if (started) cue?.Pause();
+            } else {
+                if (started) Run();
+                resume?.TrySetResult();
+                resume=null;
+            }
+        }
+
+        internal Task Wait(CancellationToken token) => resume?.Task.WaitAsync(token) ?? Task.CompletedTask;
+
+        private void CloseSound() {
+            cue?.Dispose(); cue=null;
+            sound?.Dispose(); sound=null;
+        }
+        public void Dispose() { clock.Stop(); CloseSound(); }
+    }
+
+    internal bool TransitionPaused => transitionClock?.Paused==true;
+    internal void PauseTransition(bool pause) => transitionClock?.Pause(pause);
+
     internal void CancelTransition() {
+        transitionClock?.Dispose();
+        transitionClock=null;
         transitionSource?.Cancel();
         transitionSource=null;
         Ending=false;
         Transition.Source=null;
     }
 
-    // Play both bookends against a wall clock. The player stays at the first
+    // Both bookends have a pausable clock. The player stays at the first
     // or final audio sample until the clip finishes. Seeking invalidates it.
-    internal async Task<bool> ShowTransition(ChartTimeline? chart=null,ChartTuning? tuning=null,double finalTime=0) {
+    internal async Task<bool> ShowTransition(MediaPlayer player,ChartTimeline? chart=null,ChartTuning? tuning=null,double finalTime=0) {
         if (hudCore is not {} core || catalog is not {} data || theme is not {} edition) return true;
         CancelTransition();
         using var active=new CancellationTokenSource();
+        using var clock=new TransitionClock();
+        transitionClock=clock;
         transitionSource=active;
         skipTransition=false;
+        clipDuration=0;
         Ending=chart is not null;
         try {
             var token=active.Token;
@@ -287,18 +476,8 @@ internal sealed partial class SdvxStage
             if (chart is not null && tuning is not null) {
                 await loadRun.WaitAsync(token);
                 token.ThrowIfCancellationRequested();
-                var style=tuning.Display;
-                string name=SdvxRate.Resolve(style.Gauge,Rates);
-                if (name=="") {
-                    name="effective";
-                    style=style with { AutoGauge=true };
-                }
-                var chain=chart.Chain ?? [];
-                int hits=ChartTrack.LowerBound(chain,Math.BitIncrement(finalTime));
-                int value=style.AutoGauge ? SdvxRate.Automatic(name,hits,chain.Length) : tuning.GaugeValue;
-                string result=style.AutoGauge && run is not null ? run.Result : SdvxRate.Result(style,name,value,layout.End_durations);
-                if (result=="perfect_s" && layout.End_durations?.ContainsKey(result)!=true) result="perfect";
-                if (result!="crash" && layout.End_durations?.ContainsKey(result)!=true) result="complete";
+                string result=EndingResult(chart,tuning,finalTime);
+                args["crew"]=ActiveCrew;
                 duration=layout.End_durations?.GetValueOrDefault(result,layout.End_seconds) ?? layout.End_seconds;
                 method="sdvx_end_frame";
                 args["result"]=result;
@@ -306,24 +485,36 @@ internal sealed partial class SdvxStage
             }
             if (duration<=0 || duration>30) return true;
             using var reader=new RawFrameReader();
-            var clock=new Stopwatch();
-            while (!skipTransition && clock.Elapsed.TotalSeconds<duration) {
-                double time=clock.Elapsed.TotalSeconds;
+            bool first=true;
+            double fps=60,latency=0;
+            while (!skipTransition && clock.Seconds<duration) {
+                if (!first) await clock.Wait(token);
+                token.ThrowIfCancellationRequested();
+                double time=first ? 0 : Math.Max(.000001,clock.Seconds+latency);
+                long started=Stopwatch.GetTimestamp();
                 args["seconds"]=time;
                 var frame=await core.Request<PreviewReply>(method,args);
                 token.ThrowIfCancellationRequested();
+                if (!first && clock.Paused) continue;
                 if (frame.Kind=="raw") {
                     var image=reader.Read(frame);
                     if (Transition.Source!=image) Transition.Source=image;
                 } else if (frame.Kind!="unchanged") break;
-                if (!clock.IsRunning) clock.Start();
-                double wait=(Math.Floor(time*60)+1)/60-clock.Elapsed.TotalSeconds;
+                if (first) {
+                    if (frame.Clip_seconds is >0 and <=30) duration=frame.Clip_seconds.Value;
+                    clipDuration=duration;
+                    fps=Math.Clamp(frame.Clip_fps ?? 60,1,240);
+                    await clock.Start(frame.Audio_path,player,token);
+                    first=false;
+                } else latency=latency*.75+Math.Min(.025,Stopwatch.GetElapsedTime(started).TotalSeconds)*.25;
+                if (!Ending && frame.Kind=="raw") redrawIntro();
+                double wait=(Math.Floor(time*fps)+1)/fps-latency-clock.Seconds;
                 if (wait>0) await Task.Delay(TimeSpan.FromSeconds(wait),token);
             }
         } catch (OperationCanceledException) { return false; }
           catch (Exception error) { if (!active.IsCancellationRequested) Report(Tr(error.Message)); }
         finally {
-            if (active==transitionSource) { transitionSource=null; Transition.Source=null; Ending=false; }
+            if (active==transitionSource) { transitionClock=null; transitionSource=null; Transition.Source=null; Ending=false; }
         }
         return !active.IsCancellationRequested;
     }

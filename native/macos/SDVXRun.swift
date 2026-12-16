@@ -7,6 +7,27 @@ struct SDVXRandom: Codable, Equatable {
     static let types = ["S-CRITICAL","CRITICAL","NEAR","ERROR"]
 }
 
+/// Only patterns that can miss affect the music mix. Display changes never
+/// schedule a new render or reset the song clock.
+struct SDVXAudioRun: Equatable {
+    let random: SDVXRandom
+    let gauge: String
+    let ars: Bool
+    init?(_ display: ChartTuning.Display) {
+        guard display.judgement == "random" else { return nil }
+        let r = display.random
+        guard r.mode == "clear" || r.mode == "crash" ||
+              (r.mode == "custom" && (r.weights.last ?? 0) > 0) else { return nil }
+        random = r
+        gauge = display.gauge.simulation
+        ars = display.gauge.ars
+    }
+    var key: String { "\(random.mode)/\(random.seed)/\(random.weights)/\(gauge)/\(ars)" }
+    var request: [String:Any] {
+        ["mode":random.mode,"weights":random.weights,"seed":random.seed,"gauge":gauge,"ars":ars]
+    }
+}
+
 struct SDVXRunOptions: View {
     @Binding var display: ChartTuning.Display
     private var custom: Binding<SDVXRandom> { $display.random }
@@ -50,7 +71,6 @@ struct SDVXRunOptions: View {
         }
         Picker(tr("分数"),selection:$display.score) {
             Text(tr("关闭分数")).tag("")
-            Text(tr("普通分数")).tag("score")
             Text(tr("EX分数")).tag("score_only_ex")
             Text(tr("普通 + EX")).tag("score_ex")
         }
@@ -58,16 +78,32 @@ struct SDVXRunOptions: View {
 }
 
 struct SDVXRun: Decodable {
-    // Time, judgment, chain, score, EX, life, ARS, max chain, lane.
+    // Time, judgment, chain, score, EX, life, ARS, max chain, lane, EX lost.
     let frames: [[Double]]
     let result: String
     let max_ex: Int
+    let misses: [[Double]]?
+    let timing: [[Double]]?
+
+    func feedback(_ seconds: Double) -> [Double]? {
+        guard let timing else { return nil }
+        let i = lowerBound(timing.count) { timing[$0][0] > seconds } - 1
+        guard i >= 0, timing[i][2] != 0, seconds-timing[i][0] < 0.24 else { return nil }
+        return timing[i]
+    }
+
+    func missed(_ lane:Int, at time:Double) -> Bool {
+        guard let misses, misses.indices.contains(lane) else { return false }
+        let changes = misses[lane]
+        return lowerBound(changes.count) { changes[$0] > time+1e-7 } % 2 == 1
+    }
 
     func current(_ seconds: Double) -> [Double]? {
         let index = lowerBound(frames.count) { frames[$0][0] > seconds }
         return index > 0 ? frames[index-1] : nil
     }
     func outcome(_ seconds:Double, lane:Int, fallback:String) -> String {
+        if missed(lane,at:seconds) { return "error" }
         let start = lowerBound(frames.count) { frames[$0][0] >= seconds-0.0001 }
         for i in start..<frames.count {
             if frames[i][0] > seconds+0.0001 { break }
@@ -92,7 +128,7 @@ struct SDVXRun: Decodable {
     func load(_ data: ChartTimeline, display:ChartTuning.Display, view:ChartCanvas) {
         guard let worker = data.skinCore, let path = data.stage?.chart ?? data.vox else { return }
         let mix = display.judgement == "random" ? display.random : nil
-        let next = Key(path:path,mode:mix?.mode ?? display.judgement,gauge:display.gauge.mode,ars:display.gauge.ars,mix:mix)
+        let next = Key(path:path,mode:mix?.mode ?? display.judgement,gauge:display.gauge.simulation,ars:display.gauge.ars,mix:mix)
         guard next != key else { return }
         if key?.path != path { run = nil }
         key = next

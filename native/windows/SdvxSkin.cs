@@ -7,7 +7,7 @@ internal sealed record SdvxTheme(int Id,string Key,bool Has_controller,bool Lane
 internal sealed record DeckCue(double Time,string Name);
 internal sealed record SdvxCatalog(string Audio,string Chart,string Background,string Default_deck,
     string[] Actors,string[] Backgrounds,string[] Models,string[] Decks,string Deck_dir,DeckCue[] Deck_events,
-    SdvxTheme[] Themes,string Title) {
+    SdvxTheme[] Themes,string Title,Dictionary<string,string>? Deck_titles=null,int Difficulty=0) {
     internal SdvxTheme? Theme(int version) => Themes.FirstOrDefault(v=>v.Id==version) ?? Themes.FirstOrDefault();
 }
 
@@ -15,22 +15,25 @@ internal sealed class SdvxSkin
 {
     internal sealed record Notice(int Side,int Loop,int Out,double Fps,string[] Frames)
     {
+        internal double Lead => 2*Out/Fps;
         internal string? At(double[] starts,double time,int leadMS,out double opacity) {
             opacity=0;
             if (leadMS<0 || Fps<=0 || Loop<0 || Out<=Loop || Out>Frames.Length) return null;
-            double tail=(Frames.Length-Out)/Fps;
+            double tail=2*(Frames.Length-Out)/Fps;
             int next=ChartTrack.LowerBound(starts,time-tail);
             if (next<starts.Length && starts[next]<=time-tail) next++;
             if (next==starts.Length) return null;
-            double left=starts[next]-time,authored=Out/Fps,lead=leadMS==0 ? authored : leadMS/1000d;
+            double left=starts[next]-time,lead=leadMS==0 ? Lead : leadMS/1000d;
             if (left>lead || left<=-tail) return null;
             double t=Math.Clamp(Math.Min(left+tail,lead-left)/Math.Min(.11,lead*.4),0,1);
             opacity=t*t*(3-2*t);
             int i;
-            if (left<=0) i=Out+(int)(-left*Fps);
+            if (left<=0) i=Out+(int)(-left*Fps/2);
             else {
-                i=(int)((lead-left)*Fps*Math.Max(1,authored/lead));
-                if (i>=Out) i=Loop+(i-Loop)%(Out-Loop);
+                int loops=leadMS==0 ? 2 : Math.Max(1,(int)Math.Round((lead*Fps-2*Loop)/(Out-Loop),MidpointRounding.AwayFromZero));
+                int ticks=2*Loop+loops*(Out-Loop);
+                int tick=Math.Min(ticks-1,(int)((lead-left)/lead*ticks));
+                i=tick<2*Loop ? tick/2 : Loop+(tick-2*Loop)%(Out-Loop);
             }
             return (uint)i<Frames.Length ? Frames[i] : null;
         }
@@ -39,7 +42,8 @@ internal sealed class SdvxSkin
         Dictionary<string,double[]>? Layout=null,int Version=0,double Ready_seconds=0,
         double End_seconds=0,Dictionary<string,double>? End_durations=null,
         Dictionary<string,double[]>? Deck_boxes=null,Dictionary<string,string>? Deck_styles=null,
-        ProfileChoice[]? Avatars=null,ProfileChoice[]? Ranks=null,int Avatar=1,int Rank=0);
+        ProfileChoice[]? Avatars=null,ProfileChoice[]? Ranks=null,int Avatar=1,int Rank=0,
+        ProfileChoice[]? Crews=null,int Crew=-1,double[]? Chart_radar=null);
     internal sealed record DeckPart(double X,double Y,double W,double H,string[] Frames);
     private readonly Dictionary<string,DeckPart?[]> deckParts=[];
     private readonly Dictionary<string,string>? deckStyles;
@@ -49,6 +53,7 @@ internal sealed class SdvxSkin
     internal DeckPart?[]? Deck(string name) =>
         deckParts.GetValueOrDefault(deckStyles?.GetValueOrDefault(name) ?? "v") ?? deckParts.GetValueOrDefault("v");
     internal readonly Notice[] Notices;
+    internal readonly Dictionary<string,double[]> Layout;
     internal sealed record Sprite(int Width,int Height,uint[] Pixels)
     {
         internal Sprite? HalfWidth { get; private set; }
@@ -94,6 +99,26 @@ internal sealed class SdvxSkin
     }
     private readonly Dictionary<string,Sprite> images=new();
     internal Sprite? this[string name] => images.GetValueOrDefault(name);
+    private readonly int[] noticeTint=[-1,-1];
+    private readonly Dictionary<string,Sprite>[] noticeImages=[new(),new()];
+    internal Sprite? NoticeFrame(string key,int side,int tone) {
+        if (tone==side || this[key] is not {} source) return this[key];
+        if (this[key+"_"+tone] is {} plate) return plate;
+        var cache=noticeImages[side];
+        if (noticeTint[side]!=tone) { cache.Clear(); noticeTint[side]=tone; }
+        if (cache.TryGetValue(key,out var cached)) return cached;
+        uint rgb=LaserPalette.Colors[tone];
+        var pixels=GC.AllocateUninitializedArray<uint>(source.Pixels.Length);
+        for (int i=0;i<pixels.Length;i++) {
+            uint a=source.Pixels[i],b=a&255,g=(a>>8)&255,r=(a>>16)&255;
+            uint low=Math.Min(b,Math.Min(g,r)),delta=Math.Max(b,Math.Max(g,r))-low;
+            pixels[i]=delta<4 ? a : (a&0xff000000)
+                | (low+(delta*(rgb&255)+127)/255)
+                | (low+(delta*((rgb>>8)&255)+127)/255)<<8
+                | (low+(delta*((rgb>>16)&255)+127)/255)<<16;
+        }
+        return cache[key]=new Sprite(source.Width,source.Height,pixels);
+    }
     // Access the LRU from the UI thread only. Decoding does not touch XAML.
     private static readonly LinkedList<(string Key,SdvxSkin Skin)> cache=new();
     internal static SdvxSkin? Find(string key) {
@@ -110,6 +135,7 @@ internal sealed class SdvxSkin
     }
     internal SdvxSkin(Atlas atlas) {
         Notices=atlas.Notices ?? [];
+        Layout=atlas.Layout ?? [];
         deckStyles=atlas.Deck_styles;
         deckBoxes=atlas.Deck_boxes;
         if (atlas.Deck_boxes is {} boxes) foreach (var (key,rect) in boxes) {

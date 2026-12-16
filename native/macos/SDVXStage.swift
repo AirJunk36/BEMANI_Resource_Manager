@@ -4,6 +4,7 @@ import ImageIO
 
 struct SDVXStageCatalog: Decodable {
     let audio, chart, background, default_deck, title: String
+    let difficulty: Int?
     struct Event: Decodable { let time: Double; let name: String }
     let actors, backgrounds, models, decks: [String]
     struct Theme: Decodable {
@@ -12,6 +13,7 @@ struct SDVXStageCatalog: Decodable {
         let has_controller, lane_only: Bool
     }
     let deck_dir: String
+    let deck_titles: [String:String]?
     let themes: [Theme]
     func theme(_ version: Int) -> Theme? { themes.first { $0.id == version } ?? themes.first }
     let deck_events: [Event]
@@ -49,18 +51,22 @@ final class SDVXSkin: @unchecked Sendable {
         let side, loop, out: Int
         let fps: Double
         let frames: [String]
-        var tail: Double { Double(frames.count-out)/fps }
+        // Give the entrance and exit two display ticks per source frame.
+        // In Auto, fit two full loop passes before the pointer arrives.
+        var lead: Double { 2*Double(out)/fps }
+        var tail: Double { 2*Double(frames.count-out)/fps }
         func sprite(remaining: Double, leadMS: Int) -> String? {
             guard leadMS >= 0, fps > 0, out > loop, out <= frames.count else { return nil }
-            let authored = Double(out)/fps
-            let lead = leadMS == 0 ? authored : Double(leadMS)/1000
+            let lead = leadMS == 0 ? self.lead : Double(leadMS)/1000
             guard remaining <= lead, remaining > -tail else { return nil }
             var i: Int
-            if remaining <= 0 { i = out+Int(-remaining*fps) }
+            if remaining <= 0 { i = out+Int(-remaining*fps/2) }
             else {
                 let elapsed = lead-remaining
-                i = Int(elapsed*fps*max(1,authored/lead))
-                if i >= out { i = loop+(i-loop)%(out-loop) }
+                let cycles = leadMS == 0 ? 2 : max(1,Int(((lead*fps-Double(2*loop))/Double(out-loop)).rounded()))
+                let ticks = Double(2*loop+(out-loop)*cycles)
+                let tick = min(Int(ticks)-1,Int(elapsed/lead*ticks))
+                i = tick < 2*loop ? tick/2 : loop+(tick-2*loop)%(out-loop)
             }
             return frames.indices.contains(i) ? frames[i] : nil
         }
@@ -68,7 +74,9 @@ final class SDVXSkin: @unchecked Sendable {
     struct Atlas: Decodable {
         let key, path: String
         let sprites: [String:[Int]]
-        let avatars, ranks: [SDVXProfile.Choice]?
+        let avatars, ranks, crews: [SDVXProfile.Choice]?
+        let crew: Int?
+        let chart_radar: [Double]?
         let notices: [Notice]?
         let warnings: [String]?
         let layout: [String:[Double]]?
@@ -85,6 +93,41 @@ final class SDVXSkin: @unchecked Sendable {
     let deckStyles: [String:String]
     private var images: [String:CGImage] = [:]
     subscript(key: String) -> CGImage? { images[key] }
+    // Cache only the active colour on each side. The original white type,
+    // black trim, alpha and the intensity of the painted glow stay intact.
+    @MainActor private var noticeTint = [-1,-1]
+    @MainActor private var noticeImages = [[String:CGImage](),[String:CGImage]()]
+    @MainActor func notice(_ key: String, side: Int, color: ChartLaserColor) -> CGImage? {
+        guard (0..<2).contains(side), let source = images[key] else { return nil }
+        let tone = color.rawValue
+        if tone == side { return source }
+        if let plate = images["\(key)_\(tone)"] { return plate }
+        if noticeTint[side] != tone {
+            noticeTint[side] = tone
+            noticeImages[side].removeAll(keepingCapacity:true)
+        }
+        if let cached = noticeImages[side][key] { return cached }
+        guard let src = source.dataProvider?.data, let bytes = CFDataCreateMutableCopy(nil,0,src),
+              let p = CFDataGetMutableBytePtr(bytes) else { return source }
+        let rgb = ChartLaserColor.rgb[tone]
+        let b = rgb & 255, g = rgb >> 8 & 255, r = rgb >> 16 & 255
+        for i in stride(from:0,to:CFDataGetLength(bytes),by:4) {
+            let low = Int(min(p[i],p[i+1],p[i+2]))
+            let range = Int(max(p[i],p[i+1],p[i+2]))-low
+            if range < 4 { continue }
+            p[i] = UInt8(low+(range*b+127)/255)
+            p[i+1] = UInt8(low+(range*g+127)/255)
+            p[i+2] = UInt8(low+(range*r+127)/255)
+        }
+        guard let provider = CGDataProvider(data:bytes),
+              let image = CGImage(width:source.width,height:source.height,bitsPerComponent:8,bitsPerPixel:32,
+                  bytesPerRow:source.bytesPerRow,space:source.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo:source.bitmapInfo,provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent)
+        else { return source }
+        noticeImages[side][key] = image
+        return image
+    }
+
     init(_ atlas: Atlas) throws {
         notices = atlas.notices ?? []
         layout = atlas.layout ?? [:]
@@ -94,7 +137,7 @@ final class SDVXSkin: @unchecked Sendable {
         deckBoxes = atlas.deck_boxes ?? [:]
         deckStyles = atlas.deck_styles ?? [:]
         let bytes = try Data(contentsOf:URL(fileURLWithPath:atlas.path),options:.mappedIfSafe)
-        let rgb = CGColorSpaceCreateDeviceRGB()
+        let rgb = CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         var cached = [Int:CGImage]()
         for (name,dims) in atlas.sprites where dims.count == 3 {
             let offset = dims[0], w = dims[1], h = dims[2]
@@ -141,7 +184,7 @@ final class SDVXStagePlayer: ObservableObject {
     private var catalog: SDVXStageCatalog?
     private var selection: StageSelection?
     private var lastTick = -1
-    private var wanted = 0.0, actorScale = 1.0
+    private var wanted = 0.0, actorScale = 1.0, actorOffset = 0.0
     private var effects = true, isStill = false
     private var reader = RawFrameReader()
     private weak var surface: ChartCanvas?
@@ -204,6 +247,9 @@ final class SDVXStagePlayer: ObservableObject {
         let automatic = choice.deck.isEmpty
         var name = automatic ? data.default_deck : choice.deck
         let override = automatic && effects ? data.deck_events.last(where:{ $0.time <= wanted })?.name : nil
+        if automatic, theme?.id == 4, theme?.has_controller != true, data.decks.contains("nemsys_0011") {
+            name = "nemsys_0011"
+        }
         if let override { name = override }
         let standard = automatic && override == nil && theme?.has_controller == true &&
             (name.isEmpty || name == "nemsys_0000")
@@ -239,7 +285,7 @@ final class SDVXStagePlayer: ObservableObject {
         self.catalog = catalog
         hud.configure(surface, data:data, tuning:tuning)
         guard changed || selection != tuning.stage else {
-            update(surface.position,visuals:tuning.chartVisuals,scale:tuning.actorSize/100)
+            update(surface.position,visuals:tuning.chartVisuals,scale:tuning.actorSize/100,offset:tuning.actorOffset/100)
             return
         }
         let old = selection?.resolve(catalog)
@@ -248,6 +294,7 @@ final class SDVXStagePlayer: ObservableObject {
         let assets = tuning.stage.resolve(catalog)
         effects = tuning.chartVisuals
         actorScale = tuning.actorSize/100
+        actorOffset = tuning.actorOffset/100
         wanted = surface.position
         updateDeck()
         // A controller change never restarts a background or a Live2D model.
@@ -278,9 +325,9 @@ final class SDVXStagePlayer: ObservableObject {
         }
     }
 
-    func update(_ seconds: Double, visuals: Bool, scale: Double) {
+    func update(_ seconds: Double, visuals: Bool, scale: Double, offset: Double) {
         wanted = seconds
-        if actorScale != scale { actorScale = scale; lastTick = -1 }
+        if actorScale != scale || actorOffset != offset { actorScale = scale; actorOffset = offset; lastTick = -1 }
         if effects != visuals { effects = visuals; lastTick = -1; updateDeck() }
         else if catalog?.deck_events.isEmpty == false { updateDeck() }
         guard task == nil, let backend = worker, !isStill, lastTick != Int(seconds*60) else { return }
@@ -292,11 +339,11 @@ final class SDVXStagePlayer: ObservableObject {
 
     private func render(_ backend: Backend) async throws {
         repeat {
-            let time = wanted, visuals = effects, scale = actorScale
+            let time = wanted, visuals = effects, scale = actorScale, offset = actorOffset
             lastTick = Int(time*60)
-            let reply = try await backend.request("sdvx_stage_frame",["seconds":time,"visuals":visuals,"actor_scale":scale])
+            let reply = try await backend.request("sdvx_stage_frame",["seconds":time,"visuals":visuals,"actor_scale":scale,"actor_offset":offset])
             guard !Task.isCancelled, worker === backend else { return }
-            if !isStill && (scale != actorScale || visuals != effects || abs(time-wanted) > 0.25) { continue }
+            if !isStill && (scale != actorScale || offset != actorOffset || visuals != effects || abs(time-wanted) > 0.25) { continue }
             if reply["kind"] as? String == "raw" {
                 picture = try reader.image(decode(PreviewInfo.self,reply))
                 if loading || surface?.isAdvancing != true { surface?.needsDisplay = true }

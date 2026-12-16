@@ -77,6 +77,14 @@ class SDVXTests(unittest.TestCase):
                         self.assertNotEqual(a.readframes(22050),b.readframes(22050))
                         self.assertEqual(a.readframes(44100),b.readframes(44100))
                     self.assertEqual(wet,svc.dispatch(query))
+                    missed = dict(query,sdvx_run=dict(mode="custom",weights=[0,0,0,100],seed=1))
+                    muted = svc.dispatch(missed)
+                    self.assertEqual(muted["effects"],0)
+                    self.assertEqual(Path(muted["path"]).read_bytes(),Path(dry["path"]).read_bytes())
+                    self.assertEqual(wet,svc.dispatch(query))
+                    target = root/"missed.wav"
+                    svc.dispatch(dict(missed,method="export_song",target=str(target)))
+                    self.assertEqual(target.read_bytes(),Path(dry["path"]).read_bytes())
                     target = root/'export.wav'
                     svc.dispatch(dict(query,method='export_song',target=str(target)))
                     self.assertEqual(target.read_bytes(),Path(wet['path']).read_bytes())
@@ -84,6 +92,49 @@ class SDVXTests(unittest.TestCase):
                     self.assertEqual(chart.read_text(),VOX)
                 finally:
                     svc.close()
+
+    def test_missed_fx_preserves_the_song_and_resumes_on_the_next_good_tick(self):
+        import numpy as np
+        from iidxviewer.sdvx import apply_timeline, RATE
+        chart = Chart(VOX)
+        gates = [[] for _ in range(8)]
+        gates[4] = [.625,.875]
+        pcm = np.ones((RATE,2),dtype=np.float32)
+        with patch("iidxviewer.sdvx.effect",lambda data,_,start,stop,*args: data.__setitem__(slice(start,stop),.25)):
+            apply_timeline(chart,pcm,None,None,gates)
+            for t,value in [(.25,1),(.56,.25),(.8,1),(.94,.25)]:
+                self.assertEqual(pcm[int(RATE*t),0],value)
+            # Both sides on the same FX slot still play if one succeeds.
+            chart.fx_tracks[1] = chart.fx_tracks[0]
+            pcm.fill(1)
+            apply_timeline(chart,pcm,None,None,gates)
+            self.assertEqual(pcm[int(RATE*.8),0],.25)
+
+    def test_missed_laser_and_slam_are_independent_from_the_other_side(self):
+        from iidxviewer.sdvx import laser_control, RATE
+        chart = Chart(VOX + """
+#TRACK1
+001,01,00 0.5 1 0 1
+001,02,00 0.5 0 0 1
+001,02,00 1.0 0 0 1
+001,03,00 1.0 2 0 1
+#END
+#TRACK8
+001,01,00 0.9 1 0 2
+001,02,00 0.9 0 0 2
+001,02,00 0.6 0 0 2
+001,03,00 0.6 2 0 2
+#END
+""")
+        misses = [[] for _ in range(8)]
+        misses[6] = [.25,.75]
+        step,_,filters,slams = laser_control(chart,RATE,misses)
+        self.assertEqual(slams,{(RATE//2,1)})
+        self.assertEqual([filters[int(t*RATE/step)] for t in (.1,.6,.9)],[1,2,1])
+        misses[7] = [0.]
+        _,_,filters,slams = laser_control(chart,RATE,misses)
+        self.assertFalse(slams)
+        self.assertEqual(filters[int(.6*RATE/step)],-1)
 
     def test_standalone_vox_does_not_require_game_audio(self):
         with tempfile.TemporaryDirectory() as folder:

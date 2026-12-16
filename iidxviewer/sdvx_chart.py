@@ -83,6 +83,8 @@ class Laser:
     flag: int
     filter: int
     ease: int
+    roll: int = 0
+    roll_length: int = 0
 
 
 class Chart:
@@ -203,9 +205,14 @@ class Chart:
         return self.tick(point), length, slot
 
     def laser(self, row):
-        point, position, flag, _, filter_index, *extra = row.split()
+        point, position, flag, rotation, filter_index, *extra = row.split()
         position = float(position) / (1 if self.version >= 12 else 127)
         if not math.isfinite(position):
             raise ValueError('VOX 谱面格式无效')
+        # VOX 13 inserted a field before the rotation length (C8 -> C9).
+        length_index = 4 if self.version >= 13 else 3
+        length = extra[length_index] if length_index < len(extra) else ''
         return Laser(self.tick(point), min(1,max(0,position)), int(flag), int(filter_index),
-                     int(extra[1]) if self.version >= 10 and len(extra) > 1 else 0)
+                     int(extra[1]) if self.version >= 10 and len(extra) > 1 else 0,
+                     int(rotation) if rotation in ('1','2','3','4','5','6','7') else 0,
+                     int(length) if 0 < len(length) <= 4 and length.isdecimal() else 0)

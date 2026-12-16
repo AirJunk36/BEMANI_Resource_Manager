@@ -144,8 +144,9 @@ final class ViewerModel: ObservableObject {
     private var songAvailable = false
     var canExportSong: Bool { songAvailable && !working }
     var hasSongPreview: Bool { package?.song_preview == true }
-    var displayTitle: String { modified ? exportName(title,fallback:"asset",replaced:true) : isSongPreview || previewKind == "empty" ? tr(title) : animation?.localizedName ?? title }
+    var displayTitle: String { modified ? exportName(title,fallback:"asset",replaced:true) : isSongPreview || isSongDetails || previewKind == "empty" ? tr(title) : animation?.localizedName ?? title }
     var isSongPreview: Bool { selectedItem == "song" }
+    var isSongDetails: Bool { selectedItem == "songDetails" }
     var canOpenSongStudio: Bool {
         guard !working, let package else { return false }
         if songAvailable || package.assets.contains(where: { $0.kind == "音频" }) { return true }
@@ -334,6 +335,8 @@ final class ViewerModel: ObservableObject {
         guard token == generation, !Task.isCancelled else { return }
         if isSongPreview {
             title = "完整乐曲预览"; previewKind = "song"
+        } else if isSongDetails {
+            title = "乐曲资料"; previewKind = "songDetails"
         } else if let a = animation {
             title = a.name; warnings = a.warnings
             await render(0)

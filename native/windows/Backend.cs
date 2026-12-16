@@ -160,13 +160,14 @@ public sealed record EngineInfo(string Family, GameLibraryInfo? Library)
     public string Detail => Library is null ? "按格式和目录识别" : $"{System.IO.Path.GetFileName(Library.Path)} · {Library.Architecture}";
 }
 public sealed record PreviewReply(string Kind, string? Path, int? Frame, string? Text, List<string>? Warnings, List<AssetItem>? Assets, PackageInfo? Package,
-    int? Width = null, int? Height = null, int? Stride = null, long? Offset = null, string? Pixel_format = null, RendererInfo? Renderer = null, string? Audio_path = null);
+    int? Width = null, int? Height = null, int? Stride = null, long? Offset = null, string? Pixel_format = null, RendererInfo? Renderer = null, string? Audio_path = null,
+    double? Clip_seconds = null, double? Clip_fps = null);
 public sealed record RendererInfo(bool Hardware, string? Api, string? Device, string? Reason);
 public sealed record ExportReply(string Path);
 public sealed record AudioExportInfo(string Name);
 public sealed record ContentItem(string Name, string Subtitle, string Type, int Index, string Group = "", bool IsHeader = false, bool Expanded = true, string? NameLabel = null)
 {
-    public string DisplayName=>IsHeader ? Tr(Group)+Name[Name.LastIndexOf(" · ",StringComparison.Ordinal)..] : Type=="song" ? Tr(Name) : LabeledName(Name,NameLabel);
+    public string DisplayName=>IsHeader ? Tr(Group)+Name[Name.LastIndexOf(" · ",StringComparison.Ordinal)..] : Type is "song" or "songDetails" ? Tr(Name) : LabeledName(Name,NameLabel);
     public string DisplaySubtitle=>Type=="asset"&&Subtitle.Contains(" · ") ? string.Join(" · ",Subtitle.Split(" · ",2).Select(Tr)) : Tr(Subtitle);
     public string HeaderGlyph => Expanded ? "\uE70D" : "\uE76C";
     public Microsoft.UI.Xaml.Visibility HeaderVisibility => IsHeader ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;

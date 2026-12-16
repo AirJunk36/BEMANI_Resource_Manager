@@ -6,7 +6,7 @@ import MediaPlayer
 final class MediaPlaybackController {
     enum Action { case play, pause, toggle, forward, backward, position(Double) }
     private weak var model: ViewerModel?
-    private weak var studio: SongStudio?
+    private(set) weak var studio: SongStudio?
     private var monitor: Any?
     private var targets: [(MPRemoteCommand, Any)] = []
     private var timer: Timer?
@@ -89,6 +89,16 @@ final class MediaPlaybackController {
     }
     func perform(_ action: Action) {
         guard let model else { return }
+        if let clip = studio?.clipTransport, clip.active {
+            switch action {
+            case .play: clip.setPaused(false)
+            case .pause: clip.setPaused(true)
+            case .toggle: clip.setPaused(!clip.paused)
+            case .forward, .backward, .position: break
+            }
+            refresh()
+            return
+        }
         if let player = activePlayer {
             let duration = player.currentItem?.duration.seconds ?? 0
             func seek(_ value: Double) {
@@ -127,9 +137,10 @@ final class MediaPlaybackController {
             seekTimer?.invalidate(); seekTimer = nil
             timer?.invalidate(); timer = nil; return
         }
-        let duration = player?.currentItem?.duration.seconds ?? animation.map { Double($0.length) / max(1,$0.fps) } ?? 0
-        let elapsed = player?.currentTime().seconds ?? (model.timelineFrame / max(1,animation?.fps ?? 1))
-        let rate = player.map { Double($0.rate) } ?? (model.isPlaying ? model.speed : 0)
+        let clip = studio?.clipTransport.flatMap { $0.active ? $0 : nil }
+        let duration = clip?.duration ?? player?.currentItem?.duration.seconds ?? animation.map { Double($0.length) / max(1,$0.fps) } ?? 0
+        let elapsed = clip?.elapsed ?? player?.currentTime().seconds ?? (model.timelineFrame / max(1,animation?.fps ?? 1))
+        let rate = clip.map { $0.paused ? 0.0 : 1.0 } ?? player.map { Double($0.rate) } ?? (model.isPlaying ? model.speed : 0)
         center.nowPlayingInfo = [MPMediaItemPropertyTitle:studio?.title ?? model.displayTitle,
             MPNowPlayingInfoPropertyMediaType:(animation != nil || model.previewKind == "video" || studio?.videoMode == true ? MPNowPlayingInfoMediaType.video : .audio).rawValue,
             MPMediaItemPropertyPlaybackDuration:duration.isFinite ? max(0,duration) : 0,

@@ -19,12 +19,71 @@ def at(points, t, index=1):
     return a[index]
 
 
+class ActorLayoutTests(unittest.TestCase):
+    def test_framing_ignores_invisible_mesh_and_resets_motion(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from iidxviewer.sdvx_stage import _rest_span
+        # A hidden effect at either edge of a model canvas must not shrink its body.
+        body = np.column_stack((np.zeros(101),np.linspace(.2,.8,101)))
+        core = SimpleNamespace(positions=[body,body+4,body-4,body+8], visible=[1,0,1,1],
+                               dynamic=[1,1,1,0], opacity=[1,1,.12,1], canvas=(100,100),
+                               origin=(0,0),ppu=100)
+        doc = SimpleNamespace(core=core,motion_state=object(),evaluate=lambda motion,time: None)
+        actor = SimpleNamespace(package=SimpleNamespace(archive=doc),idle=SimpleNamespace(group='Idle_01'))
+        np.testing.assert_allclose(_rest_span(actor),(.212,.788))
+        self.assertIsNone(doc.motion_state)
+        actor.idle.group = 'Entry'
+        self.assertIsNone(_rest_span(actor))
+
+    def test_framing_shares_scale_for_synchronized_actors(self):
+        from iidxviewer.sdvx_stage import _actor_framing
+        height,center = _actor_framing(1,[(.15,.68),(.31,.80)])
+        self.assertAlmostEqual(center+height*(.15-.5),.175)
+        self.assertAlmostEqual(center+height*(.80-.5),.61)
+        self.assertEqual((height,center),_actor_framing(1,[(.15,.80)]))
+        self.assertEqual(_actor_framing(.75,[]),(.69,.419))
+
+
 class CameraTests(unittest.TestCase):
+    def test_stage_camera_projects_the_depth_of_child_planes(self):
+        from struct import pack
+        from iidxviewer.afp import Timeline
+        from iidxviewer.afp_projection import camera_at_start, model, project
+        from iidxviewer.scene import IDENTITY
+        camera = camera_at_start(Timeline([(0,1)],[(136,pack('<HHiiii',3,0,10800,19200,-30000,30000))]))
+        self.assertEqual(camera,(540,960,-1500,1500))
+        flat = ((0,0,0,0),(10,0,1,0),(10,10,1,1))
+        self.assertEqual(project(flat,model(None,IDENTITY,{}),camera),flat)
+        parent = model(None,IDENTITY,dict(position=(540,960),basis=(1,0,0, 0,0,1, 0,-1,0)))
+        child = model(parent,IDENTITY,dict(z=-87))
+        points = project(flat,child,camera)
+        self.assertEqual(points[0],(540,1047,0,0))
+        self.assertLess(points[-1][1],points[0][1])
+        self.assertEqual(project(flat,model(None,IDENTITY,dict(z=-2000)),camera),())
+
+    def test_stage_gate_stays_open_on_jumps_and_rewinds(self):
+        from types import SimpleNamespace
+        from iidxviewer.sdvx_stage import _drive_hatch
+        from iidxviewer.afp import Timeline
+        def part(name,length,loop):
+            child=SimpleNamespace(name=name,frame=0,total=length,children={},
+                timeline=Timeline([],[],[(1,'in'),(3,'loop'),(8,'in1'),(loop,'loop1')]))
+            child.load=lambda i:setattr(child,'frame',i)
+            return child
+        hatch=part('usr_hatch',70,21)
+        gate=part('usr_gate',27,18)
+        hatch.children[3]=gate
+        player=SimpleNamespace(_seek_children=lambda c:None)
+        for frame,expected in [(60,(21,18)),(2,(2,2)),(7,(3,3)),(16,(16,16)),(58,(21,18))]:
+            _drive_hatch(player,hatch,frame)
+            self.assertEqual((hatch.frame,gate.frame),expected)
+
     def test_lasers_tilt_in_opposite_directions_and_return_to_level(self):
         for side, x in [(0, .75), (1, .25)]:
             points = camera_path(Chart(VOX), [(.5, 1, side, x, x)], 3)
             self.assertEqual(at(points, .4), 0)
-            self.assertAlmostEqual(at(points, .85), 7.5 if side == 0 else -7.5)
+            self.assertAlmostEqual(at(points, .85), 9.75 if side == 0 else -9.75)
             self.assertEqual(at(points, 2.8), 0)
             self.assertLess(len(points), 20)
             held = Chart(VOX + "#TILT MODE INFO\n001,01,00 2\n002,01,00 0\n#END\n")
@@ -94,7 +153,7 @@ class StageTests(unittest.TestCase):
         (data/'others/music_db.xml').write_text(
             '<mdb><music id="1"><info><bg_no>2</bg_no><ascii>demo</ascii></info></music></mdb>')
         (data/'others/custom_nemsys.xml').write_text(
-            '<root><default_id>7</default_id><info><id>7</id><texture_name>ocean.png</texture_name></info></root>')
+            '<root><default_id>7</default_id><info><id>7</id><texture_name>ocean.png</texture_name><name>Ocean</name></info></root>')
         self.folder = data/'graphics'
         for name in ('game_bg/gmbg_0103_space.ifs', 'game_bg/gmbg_diver_tex.ifs',
                      'live2d/actor/actor.model3.json', 'game_nemsys/ocean.png',
@@ -141,6 +200,24 @@ class StageTests(unittest.TestCase):
         _light_alpha(image)
         self.assertEqual([image.pixel(i, 0) for i in range(3)], [0, 0x80803c60, 0xfc02fc20])
 
+    def test_beam_strength_is_independent_of_palette_and_join_direction(self):
+        from PySide6.QtGui import QImage, QColor
+        from iidxviewer.sdvx_skin import _corners, _laser_profile
+        for tint in ('#04cccc','#f404ac','#18ae18','#dacd18'):
+            image=QImage(30,2,QImage.Format.Format_RGBA8888)
+            image.fill(QColor(tint))
+            image.setPixelColor(0,1,QColor(255,255,255,32))
+            for state in ('lp','on','miss'):
+                beam=_laser_profile(image,state)
+                self.assertEqual(beam.pixelColor(15,1).alpha(),166 if state=='lp' else 255)
+                self.assertEqual(beam.pixelColor(0,1).alpha(),21 if state=='lp' else 32)
+                tiles={}
+                _corners(beam,'join_'+state,lambda k,v:tiles.update({k:v.copy()}))
+                for direction in 'LR':
+                    tile=tiles[f'join_{state}_{direction}_16']
+                    self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),beam.pixelColor(15,1))
+            self.assertEqual(image.pixelColor(15,1).alpha(),255)
+
     def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):
         from PySide6.QtGui import QImage
         from iidxviewer.sdvx_skin import _corners
@@ -157,6 +234,18 @@ class StageTests(unittest.TestCase):
                 self.assertEqual(right.pixel(x,29),image.pixel(x,1))
                 self.assertEqual(right.pixel(w-30+x,0),image.pixel(x,1))
                 self.assertEqual(left.pixel(w-1-x,29),right.pixel(x,29))
+
+    def test_parallel_fx_holds_have_a_continuous_inner_edge(self):
+        from PySide6.QtGui import QImage
+        from iidxviewer.sdvx_skin import _project_lane
+        image = QImage(272,768,QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(0xffffad43)
+        edge = _project_lane(image,origin=0)
+        # Both FX strips use this vertical edge, one mirrored. No repeated
+        # transparent pixels may appear down the seam as perspective changes.
+        for y in range(1,767):
+            self.assertEqual(edge.pixel(0,y),0xffffad43)
+        self.assertEqual(edge.pixel(250,1),0)
 
     def test_lane_preserves_source_and_projects_smoothly(self):
         from PySide6.QtGui import QImage
@@ -176,6 +265,8 @@ class StageTests(unittest.TestCase):
         self.assertEqual(data['backgrounds'], ['gmbg_0103_space'])
         self.assertEqual(data['default_deck'], 'ocean')
         self.assertEqual(data['decks'], ['nemsys_0000', 'nemsys_0001', 'ocean'])
+        self.assertEqual(data['deck_titles']['ocean'],'Ocean')
+        self.assertIn('TYPE DECAL',data['deck_titles']['nemsys_0001'])
         self.assertIsNone(stage_catalog(self.audio.parent.parent.parent/'song.wav', self.chart))
 
     def test_per_chart_controller_events_use_only_indexed_skins(self):

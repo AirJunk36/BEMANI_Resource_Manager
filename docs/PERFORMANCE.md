@@ -67,9 +67,12 @@ Live2D scene can still pause the artwork briefly while it loads.
 
 ## Validation
 
-The macOS core suite passed 271 tests using local IIDX and SDVX fixtures.
+The macOS core suite passed 298 tests using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
+The simulated maximum matched the local EX total on all 8,621 charts
+that supplied one. Individual hold and laser tick times remain
+estimates.
 The IIDX test compared 20 ICARUS charts from versions 16, 22 and 33 with
 the music event times across the 126–251 BPM range.
 Native tests cover chart loading, seeking, playback rate, settings and

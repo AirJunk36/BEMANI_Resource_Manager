@@ -91,7 +91,9 @@ def _roll(modes, manual, left, right, end):
             index += 1
         cue = manual.at(t, None)
         if cue is None:
-            target = left.at(t) + right.at(t, 1.) - 1.
+            # Only the automatic follower is amplified. Authored tilt, locked
+            # rotation and the stronger tilt modes retain their own magnitudes.
+            target = (left.at(t) + right.at(t, 1.) - 1.) * (1 if mode else 1.30)
         else:
             target = -cue * (1. if mode or returning else 2.375)
         easing = abs(target) < epsilon
@@ -113,6 +115,60 @@ def _roll(modes, manual, left, right, end):
         else:
             angle = degrees
         yield t, angle
+
+
+def spin_events(chart):
+    """Media time, duration, input lane, signed turns (zero-turn swings use ±.5)."""
+    by_tick = {}
+    for side, points in enumerate(chart.lasers):
+        for i, p in enumerate(points):
+            kind = p.roll
+            if not kind:
+                continue
+            # Most markers sit on the first of two simultaneous points. Some
+            # charts mark the second, or use a single point at a chain end.
+            q = points[i+1] if i+1 < len(points) else None
+            prior = points[i-1] if i else None
+            if q and q.tick == p.tick and q.position != p.position:
+                delta = q.position - p.position
+            elif prior and prior.tick == p.tick and prior.position != p.position:
+                delta = p.position - prior.position
+            elif q and not p.flag & 2:
+                delta = q.position - p.position
+            else:
+                delta = p.position - prior.position if prior and not p.flag & 1 else 0
+            beats = (p.roll_length / (10 if kind >= 6 else 1) if p.roll_length else
+                     (0,7,2,3,12,3,7,3)[kind])
+            duration = min(60., beats * 60 / chart.bpm(p.tick))
+            if duration <= 0:
+                continue
+            turns = 3 if kind == 4 else .5 if kind in (5,7) else 1
+            if delta > 0 or (not delta and side == 0):
+                turns = -turns
+            # A simultaneous two-knob gesture triggers one camera, not two.
+            event = chart.seconds(p.tick), duration, side+6, turns
+            if p.tick not in by_tick or abs(turns) > abs(by_tick[p.tick][3]):
+                by_tick[p.tick] = event
+    return sorted(by_tick.values())
+
+
+def _blackouts(cues):
+    # The KAC7 flash closes the playfield while the two background channels
+    # switch together. EX2_IN by itself is used by unrelated overlays.
+    cmds = defaultdict(set)
+    for t, channel, name in cues:
+        if channel == 'EXBG':
+            cmds[t].add(name.upper())
+    start = switch = None
+    for t, names in sorted(cmds.items()):
+        if 'EX2_IN' in names:
+            start, switch = t, None
+        if {'EX3_IN2','IN2'} <= names:
+            switch = t
+        if 'EX2_OUT' in names and start is not None and switch is not None and start < switch < t:
+            # bg_puchun runs at 60 fps. The aperture reopens ~60 frames after OUT.
+            yield (start, min(start+.12,switch), t+1., t+1.24)
+            start = switch = None
 
 
 def camera_path(chart, lasers, end):
@@ -198,6 +254,8 @@ def visual_controls(chart, bars, limit):
 
     result = {}
     if cues:
+        if windows := list(_blackouts(cues)):
+            result['blackouts'] = windows
         result['cues'] = [dict(time=t, name=name, value=v) for t, name, v in sorted(cues, key=lambda row: row[0])]
     if manual_bars or bar_modes:
         bar_modes.sort(key=lambda row: row[0])

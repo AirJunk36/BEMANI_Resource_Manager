@@ -9,6 +9,7 @@ import numpy as np
 from .resources import audio_assets, unwrap_media
 from .sdvx_chart import DIFFICULTIES, read_chart, song_source
 from .sdvx_dsp import effect, laser_filter
+from .sdvx_run import missed, preview_run
 from .song import RATE, decode_sample
 
 
@@ -54,7 +55,7 @@ def sample_position(chart, ticks, frames):
     return min(frames,max(0,round(chart.seconds(ticks)*RATE)))
 
 
-def laser_control(chart, frames):
+def laser_control(chart, frames, misses=None):
     """Sample the controlling laser at 120 Hz and detect zero-time slams."""
     step = max(1,round(RATE/120))
     extent = (frames+step-1)//step
@@ -63,11 +64,11 @@ def laser_control(chart, frames):
     slams = set()
     for lane, points in enumerate(chart.lasers):
         for a,b in zip(points,points[1:]):
-            if a.tick == b.tick:
-                if abs(a.position-b.position) >= .04:
-                    slams.add((sample_position(chart,a.tick,frames),lane))
-                continue
             if a.flag & 2:
+                continue
+            if a.tick == b.tick:
+                if abs(a.position-b.position) >= .04 and not missed(misses,6+lane,chart.seconds(a.tick)):
+                    slams.add((sample_position(chart,a.tick,frames),lane))
                 continue
             start = sample_position(chart,a.tick,frames)
             stop = sample_position(chart,b.tick,frames)
@@ -80,18 +81,33 @@ def laser_control(chart, frames):
             level = a.position+(b.position-a.position)*phase
             if lane: level = 1-level
             chosen = (indices[i:j] < 0) | (level >= value[i:j])
+            if misses and misses[6+lane]:
+                changes = np.searchsorted(misses[6+lane],np.arange(i,j)*step/RATE+1e-7,side="right")
+                chosen &= changes%2 == 0
             indices[i:j][chosen] = min(max(a.filter,0),32767)
             value[i:j][chosen] = level[chosen]
     return step, value, indices, slams
 
 
-def apply_timeline(chart, audio, cache, bank):
+def apply_timeline(chart, audio, cache, bank, misses=None):
     size = len(audio)
-    step, values, filters, slams = laser_control(chart,size)
-    holds = {}
-    for at,length,slot in chart.fx:
-        if length > 0:
-            holds[at,slot] = max(length,holds.get((at,slot),0))
+    if misses and all(edges == [0.] for edges in misses):
+        return 0, []
+    step, values, filters, slams = laser_control(chart,size,misses)
+    # AUTO TAB can be driven by a laser, including between two VOX points.
+    # Index just those spans. Unassigned automatic cues stay independent.
+    spans = []
+    if misses and chart.auto:
+        spans = [(a.tick,b.tick,lane) for lane,points in enumerate(chart.lasers,6)
+                 for a,b in zip(points,points[1:]) if not (a.flag & 2) and b.tick > a.tick]
+    holds, gates, chips = {}, {}, set()
+    for lane,track in enumerate(getattr(chart,'fx_tracks',None) or [chart.fx],4):
+        for at,length,slot in track:
+            if length > 0:
+                holds[at,slot] = max(length,holds.get((at,slot),0))
+                gates.setdefault((at,slot),set()).add(lane)
+            elif 1 <= slot <= 14 and not missed(misses,lane,chart.seconds(at)):
+                chips.add((sample_position(chart,at,size),slot+1))
     ticks = sorted({at for at,_ in holds})
     following = dict(zip(ticks,ticks[1:]))
     operations = {(at,min(at+length,following.get(at,at+length)),slot,'fx')
@@ -103,6 +119,25 @@ def apply_timeline(chart, audio, cache, bank):
         start, stop = (sample_position(chart,t,size) for t in (at,until))
         if start >= stop:
             continue
+        # Keep the DSP phase anchored to the original onset. Restore the
+        # untouched signal on missed intervals rather than retriggering.
+        dry = mute = None
+        if misses:
+            lanes = gates[at,slot] if track == 'fx' else {
+                lane for left,right,lane in spans if left <= at < right}
+            if lanes and all(misses[lane] for lane in lanes):
+                # Use intervals, not a search for every PCM sample.
+                mute = np.ones(stop-start,dtype=bool)
+                for lane in lanes:
+                    edges = misses[lane]
+                    for left,right in zip([0.,*edges[1::2]],[*edges[::2],stop/RATE]):
+                        a,b = max(start,round(left*RATE)),min(stop,round(right*RATE))
+                        if a < b:
+                            mute[a-start:b-start] = False
+                if mute.all():
+                    continue
+                if mute.any():
+                    dry = audio[start:stop].copy()
         table_index = (slot-2)*2
         if table_index >= len(chart.effects):
             skipped.add(slot)
@@ -127,6 +162,8 @@ def apply_timeline(chart, audio, cache, bank):
                             row = row[:param]+(value,)+row[param+1:]
             effect(audio,original,start,stop,row,chart.bpm(at))
             applied += 1
+        if dry is not None:
+            audio[start:stop][mute] = dry[mute]
     starts = np.flatnonzero(np.r_[True,filters[1:]!=filters[:-1],True])
     for lo,hi in zip(starts,starts[1:]):
         index = int(filters[lo])
@@ -140,8 +177,6 @@ def apply_timeline(chart, audio, cache, bank):
         definition = chart.filters[index-1] if 0 < index <= len(chart.filters) else None
         laser_filter(audio[start:stop],curve,definition)
         applied += 1
-    chips = {(sample_position(chart,t,size),slot+1) for t,length,slot in chart.fx
-             if length == 0 and 1 <= slot <= 14}
     shots = chips | slams
     if shots and bank is not None:
         data = bank.read_bytes()
@@ -168,6 +203,158 @@ def apply_timeline(chart, audio, cache, bank):
     if skipped:
         warnings.append('部分 SDVX 效果未识别')
     return applied,warnings
+
+
+def _transition_cue(folder, version, outcome):
+    """The symbolic index order changed between the VI and VII sound banks."""
+    ready = outcome == 'ready'
+    if version >= 6 and (version == 6 or outcome != 'saved'):
+        bank = '08_big' if ready else '07_comp'
+        prefix = 'se_ver7_' if version >= 7 else 'se_'
+        path = folder/f'ver{version}'/(prefix+bank+'.s3p')
+        if path.is_file():
+            if version >= 7:
+                if ready:
+                    return path, 'se_08_big02_matching_ready2', 3
+                tag = {'perfect_s':'spuc','perfect':'puc','ultimate':'uc','crash':'crash'}.get(outcome,'comp')
+                index = ('spuc','puc','uc','crash','comp').index(tag)
+                return path, f'se_07_comp{index+1:03}_{tag}', index
+            index = 1 if ready else {'crash':1,'saved':2,'ultimate':3,'perfect':4,'perfect_s':4}.get(outcome,0)
+            return path, f'se_{bank}{index+1:03}', index
+    # V's stage_ready slot can be silent. The full shutter cue contains
+    # the letter impacts and READY release, not just the two-second opening.
+    if ready:
+        return folder/'sys_sd.2dx','s269_stage_shutter_open_01',112
+    index, tag = {'crash':(47,'failed'), 'saved':(50,'saved'),
+                  'perfect':(48,'perfect'), 'perfect_s':(48,'perfect'),
+                  'ultimate':(49,'fullcombo')}.get(outcome,(46,'clear'))
+    return folder/'sys_sd.2dx',f's{index+86}_stage_{tag}',index
+
+
+# Portrait IDs and voice IDs have separate numbering, including legacy O cards.
+_VOICES = {key:voice for voice,keys in {
+    1:(2,14,23,27,58,10001,10002,10003,10004,10005,10006,10007,10010,10011,10046),
+    2:(26,),3:(3,12,28,10022,10023,10024),4:(1,6,15,16,24,29,45,10012,10013),
+    5:(30,10020,10021),6:(17,31),7:(32,),8:(33,),9:(35,10031,10032),
+    11:(36,),12:(10,37,10045),13:(11,38,10044),14:(41,),15:(42,),
+    16:(5,43,55,10014),17:(9,44,56,10015,10016),18:(46,),
+    19:(7,18,47,48,10017,10018,10019),20:(49,),21:(50,),22:(51,),
+    23:(53,10043),24:(54,),25:(57,),27:(59,60,61),28:(62,),29:(63,64,65,66),
+    30:(67,),31:(68,),32:(70,73),33:(69,72),34:(71,),35:(74,75),36:(76,),
+    37:(87,88),38:(89,90,91)
+}.items() for key in keys}
+
+
+def _voices(folder, version, crew, outcome):
+    index = {'complete':0,'ultimate':1,'perfect':3,'perfect_s':3,'saved':5,'crash':6}.get(outcome)
+    root = folder/'voice'
+    if index is None or not root.is_dir() or root.is_symlink():
+        return
+    default = 32 if version >= 7 else 1
+    for voice in dict.fromkeys((_VOICES.get(crew,default),default,1)):
+        prefix = f'vo{voice:03}'
+        for item in sorted(root.glob(prefix+'_*')):
+            if item.is_symlink() or (voice == 35 and not item.name.endswith('after' if crew==75 else 'before')):
+                continue
+            yield item/(prefix+'_09_comp.s3p'), f'comp{index+1:02}', index
+
+
+def _cue_entry(bank, label, index):
+    if bank.is_symlink() or not bank.is_file():
+        return None
+    stat = bank.stat()
+    if not 8 <= stat.st_size <= 128*1024*1024:
+        return None
+    symbols = bank.with_suffix('.def')
+    if symbols.is_file() and not symbols.is_symlink() and symbols.stat().st_size <= 1024*1024:
+        for line in symbols.read_text('ascii',errors='ignore').splitlines():
+            fields = line.split()
+            if len(fields) >= 3 and fields[:2] == ['#define',label]:
+                if fields[2].isdecimal() and len(fields[2]) < 8:
+                    index = int(fields[2])
+                break
+    return bank,index,stat.st_size,stat.st_mtime_ns
+
+
+def _audible(entries, directory, length):
+    import subprocess
+    for bank,index,_,_ in entries:
+        try:
+            tracks = audio_assets(bank.read_bytes(),bank.name)
+            if not 0 <= index < len(tracks):
+                continue
+            # Some banks use the same sample numbers. ffmpeg will refuse to
+            # overwrite an existing PCM file when decoding a later voice.
+            (directory/f'{index}.f32').unlink(missing_ok=True)
+            raw, frames = decode_sample(tracks[index].read(),directory,index)
+            size = min(frames,length)
+            pcm = np.fromfile(raw,dtype='<f4',count=size*2).reshape(-1,2)
+            if size and np.max(np.abs(pcm)) > 1/32767:
+                return pcm
+        except (ValueError,OSError,struct.error,subprocess.SubprocessError,ImportError):
+            continue
+    return None
+
+
+def transition_sound(data, version, outcome, cache, duration, crew=0, *, followup=0):
+    """Compose an optional system cue and navigator on one sample clock."""
+    import hashlib
+    folder = Path(data)/'sound'
+    if not (0 < duration <= 30 and 0 <= followup <= 30-duration):
+        return None
+    try:
+        cues = []
+        for result,start,span in ((outcome,0,duration),('complete',duration,followup)):
+            if span<=0:
+                continue
+            primary = [_transition_cue(folder,version,result)]
+            if result=='ready':
+                if version>=6:
+                    primary.append((primary[0][0],'se_08_big01_main_ready' if version>=7 else 'se_08_big001',0))
+                primary += [(folder/'sys_sd.2dx','s131_stage_ready',45),(folder/'sys_sd.2dx','s130_stage_shutter_open',44)]
+            voices = _voices(folder,version,crew,result)
+            for group,is_voice in ((primary,False),(voices,True)):
+                entries = []
+                for spec in group:
+                    try:
+                        entry = _cue_entry(*spec)
+                    except (OSError, ValueError):
+                        continue
+                    if entry and entry not in entries:
+                        entries.append(entry)
+                if entries:
+                    offset = (0.58 if result in ('perfect_s','perfect','ultimate') else 0.32) if is_voice else 0
+                    cues.append((entries,round((start+offset)*RATE),round((start+span)*RATE),is_voice))
+        if not cues:
+            return None
+        size = round((duration+followup)*RATE)
+        key = hashlib.blake2s(str((size,cues)).encode(),digest_size=12).hexdigest()
+        target = Path(cache)/('cue-'+key+'.wav')
+        if target.is_file():
+            return target
+        mixed = np.zeros((size,2),np.float32)
+        with tempfile.TemporaryDirectory(prefix='se-',dir=cache) as tmp:
+            for entries,begin,end,voice in cues:
+                if begin>=end:
+                    continue
+                pcm = _audible(entries,Path(tmp),end-begin)
+                if pcm is None:
+                    continue
+                # Do not click at the splice from a UC/PUC stinger to COMPLETE.
+                fade = min(len(pcm),round(RATE*.06))
+                pcm[-fade:] *= np.linspace(1,0,fade,dtype=np.float32)[:,None]
+                mixed[begin:begin+len(pcm)] += pcm*(.92 if voice else .72)
+            peak = float(np.max(np.abs(mixed)))
+            if peak<1/32767 or not np.isfinite(peak):
+                return None
+            clip = Path(tmp)/'clip.wav'
+            with wave.open(str(clip),'wb') as wav:
+                wav.setparams((2,2,RATE,0,'NONE','not compressed'))
+                wav.writeframes(np.rint(mixed*(32767/max(1,peak))).astype('<i2').tobytes())
+            clip.replace(target)
+            return target
+    except (ValueError,OSError,struct.error,ImportError):
+        return None
 
 
 def decode_music(audio, chart, folder):
@@ -200,7 +387,7 @@ def decode_music(audio, chart, folder):
     return best
 
 
-def render(audio, chart_path, target, cache, fx=True, bank=None):
+def render(audio, chart_path, target, cache, fx=True, bank=None, run=None):
     chart = read_chart(chart_path)
     with tempfile.TemporaryDirectory(prefix='sdvx-',dir=cache) as directory:
         folder = Path(directory)
@@ -208,7 +395,8 @@ def render(audio, chart_path, target, cache, fx=True, bank=None):
         pcm = np.fromfile(decoded,dtype='<f4').reshape(-1,2)
         if not len(pcm):
             raise ValueError('SDVX 主音频为空')
-        applied,warnings = apply_timeline(chart,pcm,folder,bank) if fx else (0,[])
+        misses = preview_run(dict(run,chart=chart_path))['misses'] if fx and run else None
+        applied,warnings = apply_timeline(chart,pcm,folder,bank,misses) if fx else (0,[])
         block = RATE*4
         peak = max(1,max(float(np.max(np.abs(pcm[i:i+block]))) for i in range(0,len(pcm),block)))
         with Path(target).open('xb') as stream:

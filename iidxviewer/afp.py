@@ -211,7 +211,7 @@ class AP2:
         if flags & 0x1000000:
             out["origin"] = tuple(v / 20 for v in take("ii"))
         if ext & 2:
-            take("i")
+            out["origin_z"] = take("i") / 20
         if flags & 0x2000000:
             take("I")
             self.warnings.add("含游戏几何数据")
@@ -222,9 +222,10 @@ class AP2:
             take("H")
         p = (p + 3) & ~3
         if flags & 0x8000000:
-            p += 4  # Z translation is not needed for the affine projection.
+            out["z"] = take("i") / 20
         if flags & PLACEMENT_3D_BASIS and p + 36 <= len(data):
             basis = take("9i")
+            out["basis"] = tuple(v/1024 for v in basis)
             out.setdefault("scale", (basis[0] / 1024, basis[4] / 1024))
             out.setdefault("skew", (basis[1] / 1024, basis[3] / 1024))
         if flags & (0x8000000 | PLACEMENT_3D_BASIS):

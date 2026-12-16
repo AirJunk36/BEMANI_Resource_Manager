@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import math
 
 from .afp import read_shape
+from . import afp_projection
 from .layers import texture_key
 from .playback import Playback
 
@@ -79,6 +80,8 @@ def clip_edges(vertices, edges):
 
 
 class Scene:
+    camera = None
+
     def close(self):
         if self.gauge_scene:self.gauge_scene.close();self.gauge_scene=None
         if self.actor and self.owns_actor:self.actor.close()
@@ -218,7 +221,7 @@ class Scene:
         self.geometry[key] = draws
         return draws
 
-    def timeline(self, clip, matrix, multiply, add, blend, depth, output, inherited_masks=(), digit=None):
+    def timeline(self, clip, matrix, multiply, add, blend, depth, output, inherited_masks=(), digit=None, plane=None):
         if depth > 32:
             self.issues.add("动画递归超出限制")
             return
@@ -258,16 +261,23 @@ class Scene:
             plus = add if own_add == (0,0,0,0) else tuple(a*b+c for a, b, c in zip(own_add, multiply, add))
             mode = obj.get("blend", blend)
             if mode not in AFP_BLENDS:self.issues.add(f'未识别的 AFP 混合模式：{mode}')
+            spatial = None
+            if self.camera and (plane is not None or obj.get('flags',0) & 0x04000000):
+                spatial = afp_projection.model(plane,matrix,obj)
             kind, data = definition
             number=getattr(child,'hp_digit',digit)
             if child.name=='body' and self.actor_index is not None:
                 self.draw_actor(child,transform,mul,plus,masks,target)
             elif kind == "sprite":
-                self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number)
+                self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number,spatial)
             elif kind == "image":
                 geometry = self.image_geometry(data, child.movie.asset_package(self.package))
                 if geometry:
                     vertices, texture_owner = geometry
+                    if spatial:
+                        vertices = afp_projection.project(vertices,spatial,self.camera)
+                        transform = IDENTITY
+                    if not vertices: continue
                     target.append(Draw(data, vertices, transform, mul, plus, AFP_BLENDS.get(mode,0), masks, child.layer_key,
                                        package=texture_owner if texture_owner is not self.package else None))
             else:
@@ -280,7 +290,10 @@ class Scene:
                     if self.controls and key in self.controls.hidden:
                         continue
                     tint = mul if name else tuple(a*b for a,b in zip(mul,color))
-                    draw = Draw(name, vertices, transform, tint, plus, AFP_BLENDS.get(mode,0), masks, key,
+                    if spatial:
+                        vertices = afp_projection.project(vertices,spatial,self.camera)
+                        if not vertices: continue
+                    draw = Draw(name, vertices, IDENTITY if spatial else transform, tint, plus, AFP_BLENDS.get(mode,0), masks, key,
                                 package=texture_owner if texture_owner is not self.package else None)
                     if self.hd_title and not depth and not output and not is_mask and child_depth == min(clip.children):
                         title_backdrop(draw, obj, len(clip.timeline.frames))

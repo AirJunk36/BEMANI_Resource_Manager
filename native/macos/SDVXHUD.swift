@@ -8,6 +8,12 @@ struct SDVXGauge: Codable, Equatable {
     var ars = false
     var automatic = true
     var percent = 100.0
+    var variation: Int?
+    var rank: Int {
+        get { min(5,max(1,variation ?? 1)) }
+        set { variation = newValue }
+    }
+    var simulation: String { mode == "variative" ? "variative_\(rank)" : mode }
 
     var supportsARS: Bool { mode == "excessive" || mode == "maxxive" }
     mutating func update() {
@@ -57,6 +63,11 @@ struct SDVXGaugeOptions: View {
                 }
             }.labelsHidden().frame(maxWidth:.infinity)
             if !gauge.wrappedValue.mode.isEmpty {
+                if gauge.wrappedValue.mode == "variative" {
+                    Picker("RANK",selection:gauge.rank) {
+                        ForEach(1...5,id:\.self) { i in Text(verbatim:["I","II","III","IV","V"][i-1]).tag(i) }
+                    }.pickerStyle(.segmented)
+                }
                 if gauge.wrappedValue.supportsARS { Toggle("ARS",isOn:gauge.ars) }
                 Toggle(tr("自动血量"),isOn:gauge.automatic)
                 if !gauge.wrappedValue.automatic {
@@ -75,9 +86,26 @@ struct SDVXGaugeOptions: View {
 
 struct SDVXDisplayOptions: View {
     @Binding var selection: ChartTuning.Display
+    private func timingChoice(_ title:String,_ value:Binding<Int>) -> some View {
+        Picker(title,selection:value) {
+            Text(tr("关闭显示")).tag(0)
+            Text(tr("CRITICAL 及以下")).tag(1)
+            Text(tr("NEAR 及以下")).tag(2)
+        }
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
+            Toggle(tr("显示判定"),isOn:$selection.showJudgement)
+            if selection.showJudgement {
+                Picker(tr("判定位置"),selection:$selection.judgementPosition) {
+                    Text(verbatim:"OFF").tag(1)
+                    Text(verbatim:"LOWER").tag(2)
+                    Text(verbatim:"NORMAL").tag(3)
+                    Text(verbatim:"UPPER").tag(4)
+                    Text(verbatim:"UPPER+").tag(5)
+                }
+            }
             Picker(tr("判定"),selection:$selection.judgement) {
                 Text(verbatim:"NEAR").tag("near")
                 Text(verbatim:"CRITICAL").tag("critical")
@@ -89,6 +117,13 @@ struct SDVXDisplayOptions: View {
                     Text(verbatim:"EARLY").tag(true)
                     Text(verbatim:"LATE").tag(false)
                 }.pickerStyle(.segmented).labelsHidden()
+            }
+            if selection.showJudgement {
+                timingChoice("EARLY / LATE",$selection.timing)
+                timingChoice("±ms",$selection.milliseconds)
+                if selection.timing != 0 || selection.milliseconds != 0 {
+                    Toggle(tr("互换早晚颜色"),isOn:$selection.invertTiming)
+                }
             }
             SDVXRunOptions(display:$selection)
             Toggle("COMBO",isOn:$selection.combo)
@@ -105,6 +140,7 @@ struct SDVXDisplayOptions: View {
             }
             Toggle(tr("曲绘和难度"),isOn:$selection.jacket)
             Toggle(tr("速度面板"),isOn:$selection.speed)
+            if selection.speed { Toggle(tr("BPM 变更预告"),isOn:$selection.showNextBPM) }
             Toggle(tr("准备动画"),isOn:$selection.ready)
                 .accessibilityIdentifier("sdvx.ready")
             Toggle(tr("结束动画"),isOn:$selection.ending)
@@ -113,10 +149,119 @@ struct SDVXDisplayOptions: View {
     }
 }
 
+/// The song player stays parked at the boundary during a transition.
+/// Pause parks the animation clock and its short cue at the same offset.
+@MainActor
+final class SDVXClipTransport: ObservableObject {
+    @Published private(set) var active = false
+    @Published private(set) var paused = false
+    private(set) var duration = 0.0
+    private(set) var ending = false
+    private(set) var sound: AVAudioPlayer?
+    private var origin: Double?
+    private var offset = 0.0
+    private var parked: CheckedContinuation<Void,Never>?
+    var elapsed: Double {
+        guard let origin else { return offset }
+        let wall = CACurrentMediaTime() - origin
+        if let sound, sound.isPlaying {
+            let audio = sound.currentTime
+            if audio.isFinite, abs(wall-audio) < 0.25 { return max(0,audio) }
+        }
+        return wall
+    }
+
+    var introRemaining: Double {
+        active && !ending ? max(0,duration-elapsed) : 0
+    }
+
+    func begin(ending: Bool) {
+        self.ending = ending
+        active = true
+    }
+
+    func start(_ path: String?, duration: Double, player: AVPlayer) {
+        self.duration = duration
+        if let path {
+            sound = try? AVAudioPlayer(contentsOf:URL(fileURLWithPath:path))
+            sound?.volume = player.isMuted ? 0 : player.volume
+            sound?.prepareToPlay()
+        }
+        if !paused { resume() }
+    }
+
+    private func resume() {
+        origin = CACurrentMediaTime() - offset
+        if let sound, offset < sound.duration {
+            sound.currentTime = offset
+            sound.play()
+        }
+    }
+
+    func setPaused(_ value: Bool) {
+        guard active, paused != value else { return }
+        paused = value
+        if value {
+            offset = elapsed
+            origin = nil
+            sound?.pause()
+        } else {
+            if duration > 0 { resume() }
+            parked?.resume()
+            parked = nil
+        }
+    }
+
+    func waitUntilPlaying() async {
+        if paused { await withCheckedContinuation { parked = $0 } }
+    }
+
+    func stop() {
+        sound?.stop()
+        sound = nil
+        parked?.resume()
+        parked = nil
+        offset = 0
+        origin = nil
+        duration = 0
+        active = false
+        paused = false
+    }
+}
+
+struct SDVXPlaybackBar: View {
+    let player: AVPlayer
+    @ObservedObject var clip: SDVXClipTransport
+    let skip: () -> Void
+
+    var body: some View {
+        if clip.active {
+            HStack(spacing:14) {
+                Button { clip.setPaused(!clip.paused) } label: {
+                    Image(systemName:clip.paused ? "play.fill" : "pause.fill").frame(width:24,height:26)
+                }
+                .accessibilityLabel(tr(clip.paused ? "播放" : "暂停"))
+                .accessibilityIdentifier("sdvx.clip.playPause")
+                Text(tr(clip.ending ? "结束动画" : "准备动画")).font(.callout).fixedSize()
+                TimelineView(.periodic(from:.now,by:0.1)) { _ in
+                    ProgressView(value:min(clip.elapsed,clip.duration),total:max(0.1,clip.duration))
+                        .tint(.white).frame(maxWidth:.infinity)
+                }
+                Button(tr("跳过"),action:skip).accessibilityIdentifier("sdvx.clip.skip")
+            }
+            .padding(.horizontal,16).frame(maxWidth:.infinity,maxHeight:.infinity)
+            .foregroundStyle(.white).buttonStyle(.borderless).background(.ultraThinMaterial)
+        } else {
+            NativeMediaPlayer(player:player)
+        }
+    }
+}
+
 /// The catalog owns all file paths. Loading a different HUD does not invalidate
 /// either the music player or the live background renderer.
 @MainActor
 final class SDVXHUD {
+    let transport = SDVXClipTransport()
     let performance = SDVXPerformance()
     let profile = SDVXProfilePanel()
     private weak var surface: ChartCanvas?
@@ -128,8 +273,8 @@ final class SDVXHUD {
     private(set) var atlas: SDVXSkin?
     private(set) var readyImage: NSImage?
     private var played = false
+    private var prepared: (result:String,crew:Int)?
     private weak var pausedPlayer: AVPlayer?
-    private var rate: Float = 1
     private var bpmText = "", speedText = ""
     private var lastBPM = -1.0, lastSpeed = -1.0
 
@@ -139,7 +284,7 @@ final class SDVXHUD {
               let core = data.skinCore else { return }
         surface = view
         worker = core
-        profile.load(tuning.display.profile,audio:info.audio,version:theme.id,core:core,view:view)
+        profile.load(tuning.display.profile,audio:info.audio,version:theme.id,difficulty:info.difficulty ?? 0,core:core,view:view)
         let track = tuning.display.track
         let target = "\(info.chart)/\(theme.key)/\(track)"
         if endPosition != nil ? !tuning.display.ending : !tuning.display.ready { cancelClip(resume:true) }
@@ -152,6 +297,7 @@ final class SDVXHUD {
         version = theme.id
         audio = info.audio
         key = target
+        prepared = nil
         job = Task { [weak self] in
             defer { if self?.key == target { self?.job = nil } }
             do {
@@ -176,10 +322,14 @@ final class SDVXHUD {
     private var endPosition: Double?
     private var onFinish: (() -> Void)?
 
+    func skipClip() { cancelClip(resume:true) }
+
     private func cancelClip(resume: Bool) {
         guard intro != nil else { return }
         intro?.cancel()
         intro = nil
+        let wasPaused = transport.paused
+        transport.stop()
         readyImage = nil
         let finish = onFinish
         onFinish = nil
@@ -187,13 +337,36 @@ final class SDVXHUD {
         let player = pausedPlayer
         pausedPlayer = nil
         surface?.needsDisplay = true
-        if resume, let player, player.rate == 0 {
+        if resume, !wasPaused, let player, player.rate == 0 {
             if let finish { finish() }
-            else { player.playImmediately(atRate:rate) }
+            else { player.playImmediately(atRate:player.defaultRate) }
         }
     }
 
-    func update(_ player:AVPlayer, at time:Double, enabled:Bool) {
+    private func outcome(_ display: ChartTuning.Display) -> String {
+        let result = performance.run?.result ?? display.result
+        let manual = !display.gauge.automatic && !display.gauge.mode.isEmpty
+        if manual && (display.result == "crash" || result == "crash") { return display.result }
+        return result
+    }
+
+    private func prepare(_ result:String?) {
+        guard let worker, let atlas, version >= 5 else { return }
+        let crew = result == nil ? 0 : profile.activeCrew
+        let name = result ?? "ready"
+        if prepared?.result == name && prepared?.crew == crew { return }
+        guard (result == nil ? atlas.readySeconds : atlas.endSeconds) > 0 else { return }
+        prepared = (name,crew)
+        var request: [String:Any] = ["audio":audio,"version":version,"crew":crew,"prepare":true]
+        if let result { request["result"] = result }
+        Task { [weak self, key] in
+            guard self?.key == key else { return }
+            _ = try? await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
+        }
+    }
+
+    func update(_ player:AVPlayer, at time:Double, enabled:Bool,
+                display:ChartTuning.Display = .init(),duration:Double = 0) {
         if time > 0.5 { played = false }
         if let endPosition {
             if player.rate > 0 || abs(time-endPosition) > 0.25 { cancelClip(resume:false) }
@@ -203,10 +376,14 @@ final class SDVXHUD {
             if player.rate > 0 || time > 0.5 || !enabled { cancelClip(resume:!enabled) }
             return
         }
-        guard enabled, !played, time < 0.15, player.rate > 0, version >= 6,
+        if player.rate > 0 && display.ending && time > 0.5 && duration > 0 && duration-time < 8 {
+            prepare(outcome(display))
+        } else if enabled && !played && time < 0.15 && player.rate == 0 {
+            prepare(nil)
+        }
+        guard enabled, !played, time < 0.15, player.rate > 0, version >= 5,
               worker != nil, player.currentItem != nil else { return }
         played = true
-        rate = player.rate
         player.pause()
         player.seek(to:.zero,toleranceBefore:.zero,toleranceAfter:.zero)
         playClip(player, result:nil)
@@ -221,21 +398,22 @@ final class SDVXHUD {
         player.pause()
         endPosition = player.currentTime().seconds
         onFinish = then
-        let manual = !display.gauge.automatic && !display.gauge.mode.isEmpty
-        playClip(player,result:manual ? display.result : performance.run?.result ?? display.result)
+        playClip(player,result:outcome(display))
     }
 
     private func playClip(_ player: AVPlayer, result: String?) {
         guard let worker, let item = player.currentItem else { return }
         pausedPlayer = player
+        transport.begin(ending:result != nil)
         intro = Task { [weak self, weak player] in
             guard let self, let player else { return }
             await job?.value
             guard !Task.isCancelled else { return }
             defer { if !Task.isCancelled { cancelClip(resume:player.currentItem === item) } }
             guard let atlas else { return }
-            var request: [String:Any] = ["audio":audio,"version":version]
-            let duration: Double
+            var request: [String:Any] = ["audio":audio,"version":version,"crew":profile.activeCrew]
+            var duration: Double
+            var rate = 60.0, latency = 0.0
             if var outcome = result {
                 let durations = atlas.endDurations
                 if outcome == "perfect_s" && durations[outcome] == nil { outcome = "perfect" }
@@ -247,21 +425,36 @@ final class SDVXHUD {
             }
             guard duration > 0 else { return }
             let reader = RawFrameReader()
-            var start: Double?
+            var first = true
             do {
                 while !Task.isCancelled, player.currentItem === item, player.rate == 0 {
-                    let elapsed = start.map { CACurrentMediaTime()-$0 } ?? 0
+                    if !first, transport.paused {
+                        await transport.waitUntilPlaying()
+                        continue
+                    }
+                    let elapsed = transport.elapsed
                     if elapsed >= duration { break }
-                    request["seconds"] = elapsed
+                    let instant = first ? 0 : max(0.000001,elapsed+latency)
+                    request["seconds"] = instant
+                    let issued = CACurrentMediaTime()
                     let frame = try await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
                     try Task.checkCancellation()
+                    guard player.currentItem === item, player.rate == 0 else { return }
+                    if transport.paused && !first { continue }
                     if frame["kind"] as? String == "raw" {
                         readyImage = try reader.image(decode(PreviewInfo.self,frame))
                         surface?.needsDisplay = true
                     }
-                    if start == nil { start = CACurrentMediaTime() }
-                    let next = (floor(elapsed*60)+1)/60
-                    let delay = next-(CACurrentMediaTime()-(start ?? 0))
+                    if first {
+                        if let seconds = frame["clip_seconds"] as? Double, seconds > 0, seconds <= 30 { duration = seconds }
+                        if let fps = frame["clip_fps"] as? Double { rate = min(240,max(1,fps)) }
+                        transport.start(frame["audio_path"] as? String,duration:duration,player:player)
+                        first = false
+                    } else {
+                        latency = latency*0.75+min(0.025,CACurrentMediaTime()-issued)*0.25
+                    }
+                    let next = (floor(instant*rate)+1)/rate-latency
+                    let delay = next-transport.elapsed
                     if delay > 0 { try await Task.sleep(for:.seconds(delay)) }
                 }
             } catch {
@@ -279,13 +472,14 @@ final class SDVXHUD {
         surface = nil
         worker = nil
         atlas = nil
+        prepared = nil
         key = ""
         played = false
     }
 
     func draw(_ ctx:CGContext, field:CGRect, data:ChartTimeline, time:Double, duration:Double,
               tuning:ChartTuning, shift:Double, combo:Bool) {
-        guard let hud = atlas else { return }
+        guard tuning.display.hud, let hud = atlas else { return }
         let unit = field.width/1080
         ctx.saveGState()
         defer { ctx.restoreGState() }
@@ -308,22 +502,50 @@ final class SDVXHUD {
         let run = performance.run
         let row = run?.current(time)
         let count = run != nil ? Int(row?[2] ?? 0) : lowerBound(data.chain.count) { data.chain[$0] > time }
+        func coloredNumber(_ text:String, _ name:String, _ color:String, alpha:Double = 1) {
+            guard let r = box(name) else { return }
+            var x = r.maxX
+            for c in text.reversed() {
+                let w = r.height*(c == "." ? 0.29 : c == "m" ? 0.86 : 0.67)
+                x -= w
+                draw("cue_"+color+"_"+String(c),CGRect(x:x,y:r.minY,width:w,height:r.height),alpha:alpha)
+            }
+        }
         if combo {
-            guard tuning.display.combo, count > 0, let slot = box("count") else { return }
-            let elapsed = time-(row?[0] ?? data.chain[count-1])
+            let style = tuning.display
+            if style.showJudgement, style.judgementPosition > 1, let hit = run?.feedback(time) {
+                ctx.saveGState()
+                ctx.translateBy(x:0,y:Double(3-style.judgementPosition)*32)
+                defer { ctx.restoreGState() }
+                let grade = Int(hit[1])
+                let early = style.judgement == "near" ? style.nearEarly : hit[2] < 0
+                let color = early != style.invertTiming ? "red" : "blue"
+                let age = time-hit[0], alpha = min(1,(0.24-age)*10)
+                if style.timing > 0 && grade >= style.timing {
+                    let key = early ? "early" : "late"
+                    if let rect = box(key) {
+                        let pulse = max(0,1-age/0.065)
+                        draw(key+"_"+color,rect.insetBy(dx:-3*pulse,dy:-4*pulse),alpha:alpha)
+                    }
+                }
+                if style.milliseconds > 0 && grade >= style.milliseconds {
+                    let ms = Int(abs(hit[2]))
+                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms","timing_ms",color,alpha:alpha)
+                }
+            }
+            guard tuning.display.combo, count > 0 || version >= 5, let slot = box("count") else { return }
+            let elapsed = count == 0 ? Double.infinity : time-(row?[0] ?? data.chain[count-1])
             let scale = 1+0.06*max(0,1-elapsed/0.085)
-            let digits = String(count)
+            let digits = version >= 5 ? String(format:"%04d",count) : String(count)
+            let padding = digits.count-String(count).count
             let w = slot.width*scale,h = slot.height*scale
             var x = slot.minX-w*Double(digits.count)/2
-            let near = row.map { $0[1] == 2 } ?? (tuning.display.judgement == "near")
-            draw("chain")
-            for digit in digits {
-                let key = near && hud["alt_\(digit)"] != nil ? "alt_\(digit)" : "digit_\(digit)"
-                draw(key,CGRect(x:x,y:slot.midY-h/2,width:w,height:h))
+            let broken = row.map { $0.count > 10 && $0[10] != 0 } ?? false
+            draw("chain",alpha:version >= 6 ? 0.7 : 1)
+            for (i,digit) in digits.enumerated() {
+                let key = broken && hud["alt_\(digit)"] != nil ? "alt_\(digit)" : "digit_\(digit)"
+                draw(key,CGRect(x:x,y:slot.midY-h/2,width:w,height:h),alpha:i < padding ? 0.29 : 1)
                 x += w
-            }
-            if near && elapsed < 0.24 {
-                draw(tuning.display.nearEarly ? "early" : "late",alpha:min(1,(0.24-elapsed)*10))
             }
             return
         }
@@ -344,7 +566,7 @@ final class SDVXHUD {
             guard let r = box(name) else { return }
             var x = r.maxX
             for char in text.reversed() {
-                let w = r.height*(char == "." ? 0.30 : version == 5 && name != "gauge_number" ? 0.875 : 0.64)
+                let w = r.height*(char == "." ? 0.30 : version == 5 && name != "gauge_number" ? 0.875 : version >= 6 && name != "gauge_number" ? 0.70 : 0.64)
                 x -= w
                 let key = name == "gauge_number" && hud["gauge_num_\(char)"] != nil ? "gauge_num_\(char)" : "speed_\(char)"
                 draw(char == "." ? "speed_dot" : key,CGRect(x:x,y:r.minY+offset,width:w,height:r.height))
@@ -364,13 +586,27 @@ final class SDVXHUD {
             }
             let score = String(format:"%08d",Int(row?[3] ?? 0))
             let ex = String(Int(row?[4] ?? 0))
-            if panel == "score_only_ex" { digits(ex,"score_number","score_",8) }
+            if panel == "score_only_ex" {
+                let hasMax = hud["max_panel"] != nil
+                digits(String(format:"%05d",Int(row?[4] ?? 0)),hasMax ? "ex_number" : "score_number",hasMax ? "ex_main_" : "score_",hasMax ? 5 : 8)
+                if hasMax {
+                    draw("max_panel")
+                    let lost = row.flatMap { $0.count > 9 ? Int($0[9]) : nil } ?? 0
+                    digits("-"+String(lost),"max_delta","delta_",6)
+                }
+            }
             else if box("score_head") != nil {
                 digits(String(score.prefix(4)),"score_head","score_",4)
                 digits(String(score.suffix(4)),"score_tail","score_tail_",4)
             } else { digits(score,"score_number","score_",8) }
-            digits(String(Int(row?[7] ?? 0)),"score_chain","score_small_",4)
-            if panel == "score_ex" { digits(ex,"score_extra","score_small_",5) }
+            let best = Int(row?[7] ?? 0)
+            digits(version >= 5 ? String(format:"%04d",best) : String(best),"score_chain","score_small_",4)
+            if panel == "score_ex", hud["max_both"] != nil {
+                draw("max_both")
+                let lost = row.flatMap { $0.count > 9 ? Int($0[9]) : nil } ?? 0
+                digits("-"+String(lost),"both_delta","delta_",6)
+            }
+            if panel == "score_ex" { digits(ex,"score_extra",hud["ex_small_0"] == nil ? "score_small_" : "ex_small_",5) }
         }
         var gauge = tuning.display.gauge
         if gauge.automatic && row?[6] == 1 { gauge.mode = "effective" }
@@ -389,6 +625,9 @@ final class SDVXHUD {
                 ctx.restoreGState()
             }
             draw("gauge_"+mode)
+            if gauge.mode == "variative" {
+                for i in 1...gauge.rank { draw("rank_\(i)") }
+            }
             let offset = (1-fraction)*(box("gauge_travel")?.height ?? (version == 5 ? 496 : 500))
             if let tag = box("gauge_tag") { draw("gauge_tag",tag.offsetBy(dx:0,dy:offset)) }
             number(String(percent),"gauge_number",offset:offset)
@@ -405,6 +644,12 @@ final class SDVXHUD {
             }
             number(bpmText,"bpm")
             number(speedText,"lane")
+            if tuning.display.showNextBPM, let next = data.upcomingBPM(at:time) {
+                let color = next[2] > segment[2] ? "red" : "blue"
+                let scroll = tuning.readout(data,bpm:next[3]*60)
+                coloredNumber(String(Int(next[2].rounded())),"next_bpm",color)
+                coloredNumber(String(format:"%.2f",scroll),"next_lane",color)
+            }
         }
         if tuning.display.jacket { draw("jacket") }
     }

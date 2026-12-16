@@ -7,25 +7,35 @@ import math
 import re
 
 from .sdvx_chart import read_chart
-from .sdvx_metadata import Catalog
+from .sdvx_metadata import Catalog, deck_title
 from .sdvx_skin import _data_root, skin_catalog
 
 
-# Only filenames are stored here. Later editions reuse earlier background numbers.
+# music_db's bg_no addresses a scene, not an archive ordinal. Several early
+# variants share a movie, and some later songs select a special via EXMC.
 _BACKGROUNDS = {
     0:'0101_bridge', 1:'0102_dome', 2:'0103_space', 3:'0104_pop', 4:'0105_moon',
-    5:'0106_domered', 6:'0107_moon2', 7:'0108_moon3', 8:'0109_kac01',
-    9:'0110_blaster', 10:'0111_maxma', 11:'0112_iseki', 12:'0301_star', 13:'0302_kac02',
-    34:'2015_kac01', 36:'exgate_everlast', 39:'303boss', 40:'nishinippori', 43:'kac5th_small',
-    44:'tenkaichi02', 46:'superstarmitsuru', 47:'304_aprilfool', 48:'grace_vs_rasis',
-    50:'jomanda', 68:'omega_maxma', 69:'kac7th_rasis_s', 72:'aprilfool2018',
-    76:'automation_01', 77:'kac8th_lefrigh_s', 78:'kac8th_kanade_s', 83:'kac9th_kureha',
-    87:'diver_03_noisya', 89:'aprilfool2021', 90:'grace_challenge', 92:'diver_xhrono',
-    93:'diver_mixx', 95:'diver_04_pilica', 97:'diver_05_haruka', 98:'yambr_redbull',
-    99:'bpl_grace', 102:'diver_06_shion', 103:'diver_07_nana', 105:'diver_akasha',
-    106:'bpls3_final', 108:'bpls3_dream', 109:'diver_soul', 111:'planet_yusha',
-    113:'exgate_kannagi', 115:'diver_09_rasisdeth', 116:'bpls5_final', 117:'bpls5_nomal', 118:'exgate_alive',
-    120:'vn26_game', 121:'vn2026'
+    5:'0102_dome', 6:'0103_space', 7:'0104_pop', 8:'0105_moon', 9:'0106_domered', 10:'0106_domered',
+    **{11+3*i+j:name for i,name in enumerate(('0107_moon2','0108_moon3','0109_kac01','0110_blaster',
+            '0111_maxma','0112_iseki','0301_star','2015_kac01','0302_kac02')) for j in range(3)},
+    38:'2015_summer', 39:'303boss', 40:'nishinippori', 41:'beach', 42:'tenkaichi', 43:'kac5th_small',
+    44:'tenkaichi02', 45:'edp2016', 46:'superstarmitsuru', 47:'304_aprilfool', 48:'grace_vs_rasis',
+    49:'kac5th_rasis', 50:'jomanda', 51:'0401_sea', 52:'0402_sky', 53:'kac6th_nianoa_s',
+    54:'kac6th_reigure_s', **dict.fromkeys(range(55,59),'0403_tunnel'), 59:'0404_beam',
+    60:'0404_beam', 61:'0405_sakura', 62:'0403_city', 63:'0408_pop2', 64:'0406_twilight',
+    65:'omega_arashi', 66:'omega_hiyuki', 67:'omega_nianoa', 68:'omega_maxma', 69:'kac7th_rasis_s',
+    70:'tenkaichi03', 71:'omega_cyberspace', 72:'aprilfool2018', 73:'omega18_tama', 74:'omega18_maxma',
+    75:'0501_stage', 76:'automation_01', 77:'kac8th_lefrigh_s', 78:'kac8th_kanade_s',
+    79:'omega_shinwa', 80:'omega_inoten', 81:'omega_capsaicin', 82:'diver_basic01',
+    83:'kac9th_kureha', 84:'diver_02_rishna', 85:'megamix', 86:'beach_night', 87:'diver_03_noisya',
+    88:'exg_1', 89:'aprilfool2021', 90:'grace_challenge', 91:'diver_basic02', 92:'diver_xhrono',
+    93:'diver_mixx', 94:'exg_2', 95:'diver_04_pilica', 96:'undertale', 97:'diver_05_haruka',
+    98:'yambr_redbull', 99:'bpl_grace', 100:'bpl_nomal', 101:'japan_01', 102:'diver_06_shion',
+    103:'diver_07_nana', 104:'diver_basic03', 105:'diver_akasha', 106:'bpls3_final', 107:'bpls3_nomal',
+    108:'bpls3_dream', 109:'diver_soul', 110:'planet', 111:'planet_yusha', 112:'exgate',
+    113:'exgate_kannagi', 114:'diver_basic04', 115:'diver_09_rasisdeth', 116:'bpls5_final',
+    117:'bpls5_nomal', 118:'exgate_alive', 119:'vn2026_medley', 120:'vn26_game',
+    121:'vn2026', 122:'vn2026_ehon',
 }
 _ACTORS = {
     1580:('kureha_666',), 1766:('mion_10thkac','rasis_xhrono'),
@@ -54,6 +64,7 @@ def _catalog(root, stamps):
                     if p.is_file() and not p.is_symlink())
     skins = {p.stem for p in (graphics/'game_nemsys').glob('*.png') if p.is_file() and not p.is_symlink()}
     decks = {}
+    labels = {name:deck_title(name) for name in sorted(skins)}
     default_id = '0'
     try:
         raw = (root/'others/custom_nemsys.xml').read_bytes()
@@ -66,6 +77,10 @@ def _catalog(root, stamps):
             name, code = row.findtext('texture_name', '').strip().removesuffix('.png'), row.findtext('id', '').strip()
             if name in skins and code.isdecimal():
                 decks[code] = name
+                for field in ('display_name','nemsys_name','item_name','title','name'):
+                    if text := row.findtext(field,'').strip():
+                        labels[name] = text
+                        break
                 if row.findtext('is_default', '') == '1':
                     default_id = code
     except (OSError, ValueError, ElementTree.ParseError):
@@ -74,7 +89,7 @@ def _catalog(root, stamps):
         if match := re.fullmatch(r'nemsys_(\d+)', name):
             decks.setdefault(str(int(match[1])), name)
     default = decks.get(default_id) or decks.get('0') or next(iter(sorted(skins)), '')
-    return dict(backgrounds=backgrounds, models=models, decks=sorted(skins), default_deck=default, ids=decks)
+    return dict(backgrounds=backgrounds, models=models, decks=sorted(skins), deck_titles=labels, default_deck=default, ids=decks)
 
 
 def _find_model(names, target):
@@ -96,9 +111,9 @@ def stage_catalog(audio, chart):
     bg = song.background if song else ''
     choices = assets['backgrounds']
     key = _BACKGROUNDS.get(int(bg),'') if bg.isdecimal() else bg.removesuffix('.ifs').removeprefix('gmbg_')
-    if number == 271 and 'gmbg_exgate_vallisneria' in choices and any(
-            'EXMC_LABEL' in row for row in read_chart(chart).effect_rows):
-        key = 'exgate_vallisneria'
+    gate = {271:'exgate_vallisneria',636:'exgate_everlast'}.get(number)
+    if gate and f'gmbg_{gate}' in choices and any('EXMC_LABEL' in row for row in read_chart(chart).effect_rows):
+        key = gate
     background = next((v for v in (f'gmbg_{key}',f'gmbg_{bg}',f'gmbg_{audio.stem}') if v in choices),'')
     actors = [_find_model(assets['models'], token) for token in _ACTORS.get(number, (audio.stem,))]
     # The BPL5 effect and its foreground model share the same cue channel.
@@ -109,10 +124,11 @@ def stage_catalog(audio, chart):
     commands = [dict(time=t, name=assets['ids'][value.removeprefix('i')])
                 for t, value, _ in _events(read_chart(chart), 'NEMSYS')
                 if value.removeprefix('i') in assets['ids']]
+    difficulty = re.search(r'_([1-6])[a-z]$',chart.stem,re.I)
     label = ' / '.join(v for v in (song.title, song.artist) if v) if song else audio.stem
     return dict(audio=str(audio), chart=str(chart), title=label, background=background, actors=[m for m in actors if m],
                 deck_dir=str(graphics/'game_nemsys'), deck_events=sorted(commands, key=lambda e: e['time']),
-                themes=themes, actor_slots=actor_slots,
+                themes=themes, actor_slots=actor_slots, difficulty=int(difficulty[1]) if difficulty else 0,
                 **{k: v for k, v in assets.items() if k != 'ids'})
 
 
@@ -139,18 +155,64 @@ class _Clip:
             self.drawing = GpuSceneRenderer(package, animation, gpu)
         if self.drawing.scene.playback is not None:
             self.drawing.scene.playback.driven = True
+            from .afp_projection import camera_at_start
+            self.drawing.scene.camera = camera_at_start(animation.timeline)
 
-    def render(self, frame, size):
+        self.age_offset = 0
+
+    def render(self, frame, size, age_offset=0):
+        playback = self.drawing.scene.playback
+        if playback and (age_offset or self.age_offset) and self.animation.name != 'bg_main':
+            # A held root or a short parent loop must not rewind a longer
+            # animation inside it. Use the VOX clock, including after seeking.
+            root = playback.frame(frame)
+            for child in root.children.values():
+                if not child.timeline or not child.playing or child.total <= 1:
+                    continue
+                start = child.spec.get('start',frame)
+                age = max(0,frame-start+age_offset) % child.total
+                if age!=child.frame:
+                    child.load(age)
+                    playback._seek_children(child)
+                    playback.settle(child)
+            self.age_offset = age_offset
+        if playback and self.animation.name == 'bg_main':
+            # The door is a separately driven, shorter movie. Wrapping it at
+            # its own total length would close it over the sky on later cues.
+            root = playback.frame(frame)
+            for child in root.children.values():
+                if child.name == 'usr_hatch':
+                    _drive_hatch(playback,child,frame)
+                    break
         return self.drawing.render(frame,size)
 
     def close(self):
         self.drawing.close()
 
 
+def _drive_hatch(playback, hatch, frame):
+    for node in [hatch, *(v for v in hatch.children.values() if v.name=='usr_gate')]:
+        if not node.timeline:
+            continue
+        starts = [(i,name[2:]) for i,name in node.timeline.labels if name.startswith('in') and i<=frame]
+        if not starts:
+            continue
+        start,suffix = max(starts)
+        loop = next((i for i,label in node.timeline.labels if label=='loop'+suffix and i>=start),None)
+        # Run the initial movement through the start of its held pose.
+        target = min(frame,loop if loop is not None else node.total-1)
+        if target != node.frame:
+            node.load(target)
+            playback._seek_children(node)
+        node.playing = target != loop
+
+
 def _cue_frame(marks, cue, elapsed, fps, length):
     """Run an entrance once, then wrap its own authored loop, never the exit."""
     if cue in ('off','non') or length <= 0:
         return None
+    if cue=='intro' and 'non' in marks:
+        cue='non'
     if cue == 'normal' and 'normal_loop' in marks:
         cue='normal_loop'
     if cue not in marks:
@@ -172,6 +234,8 @@ def _cue_frame(marks, cue, elapsed, fps, length):
     if frame>=stop:
         if cue.startswith('out'):
             return None
+        if not loops and cue.startswith('in') and cue+'_end' in marks and 'non' in marks:
+            return max(start,stop-1)
         frame=repeat+(frame-repeat)%max(1,stop-repeat)
     return min(length-1,frame)
 
@@ -186,6 +250,69 @@ def _movie_label(index,key,bpl):
     if (key,index)==('bg_main',6):
         return 'in6'
     return f'in{index+1}'
+
+
+
+def _background_root(roots, name):
+    # A long spark or window-effect movie is not a complete stage.
+    gate = name.removeprefix('gmbg_exgate_')
+    candidates = ('bg_all','bg_main','bg_all_sp','bg_back','bg_' + gate,
+                  'bg_vnmxm','bg_planet20','bg_all_sub','normal')
+    return next((k for k in candidates if k in roots), None) or max(
+        (k for k in roots if k.startswith('bg_')), key=lambda k:roots[k].length,
+        default=max(roots,key=lambda k:roots[k].length))
+
+
+def _first_scene(marks):
+    return next((k for k in ('normal_loop','normal','nomal','in','in1','loop','loop1')
+                 if k in marks), 'normal')
+
+
+def _gate_channels(main):
+    # EXMC identifies an object and a local movie slot. Numbering changes
+    # with the set of independent foreground movies in each archive.
+    parts = {
+        'bg_kannagi': ('kn', ('eff_on','maingate','gate','sethu')),
+        'bg_everlast': ('elm', ('eff_on','maingate','gate',None,'rasis')),
+        'bg_vallisneria': ('vn', ('',None,'eff_on','maingate','gate')),
+        'bg_alive': ('alive', ('eff_on','maingate','gate')),
+    }
+    if main not in parts:
+        return {}
+    prefix, layers = parts[main]
+    group = '0001' if main == 'bg_alive' else '0000'
+    slots = {f'x{group}{i:04x}':f'bg_{prefix}_{layer}' if layer else main
+             for i,layer in enumerate(layers) if layer is not None}
+    if main == 'bg_alive':
+        slots['x00020000'] = 'bg_alive_satan'
+    return slots
+
+
+def _background_labels(chart,main,marks):
+    bpl = 'bg_hatch' in marks
+    channels = _gate_channels(main)
+    dream = main=='bg_all' and {'in1','in2','in3','out'} <= marks[main].keys()
+    if main=='bg_main':
+        channels = {'x00010000':'bg_on','x00020000':'bg_center',
+                    'x00030000':'bg_main','x00040000':'bg_clea_all'}
+        if bpl:
+            channels = {'x00010000':'bg_main','x00020000':'bg_on','x00030000':'bg_under'}
+    elif dream:
+        channels = {'x00000000':main}
+    for t,slot,label in _events(chart,'EXMC_LABEL'):
+        key = channels.get(slot.lower())
+        if key not in marks or not re.fullmatch(r'i[0-9]{1,3}',label):
+            continue
+        index = int(label[1:])
+        if main=='bg_main':
+            cue = _movie_label(index,key,bpl)
+        elif dream:
+            # 'non' has the opening sky and rocks, before the first character cue.
+            cue = {0:'intro',4:'out'}.get(index,f'in{index}')
+        else:
+            cue = f'in{index}' if index else 'in'
+        if cue in ('non','intro') or cue in marks[key]:
+            yield t,key,cue
 
 
 class _Backdrop:
@@ -206,27 +333,21 @@ class _Backdrop:
             self.package.close()
             raise ValueError('未找到背景动画')
         self.marks = {k: {name.casefold(): f for f, name in v.timeline.labels} for k, v in self.roots.items()}
-        self.main = next((k for k in ('bg_all','bg_main','bg_all_sp','bg_back','normal') if k in self.roots),
-                         max(self.roots,key=lambda k:self.roots[k].length))
-        # On newer charts each movie gets an independent EXMC channel. Labels
-        # are local numbers, so the same value is not a universal scene name.
-        self.labels = []
-        if self.main=='bg_main':
-            channels = {'x00010000':'bg_on','x00020000':'bg_center',
-                        'x00030000':'bg_main','x00040000':'bg_clea_all'}
-            bpl = 'bg_hatch' in self.roots
-            if bpl:
-                channels = {'x00010000':'bg_main','x00020000':'bg_on','x00030000':'bg_under'}
-            for t,slot,label in _events(chart,'EXMC_LABEL'):
-                key = channels.get(slot.lower())
-                if key not in self.roots or not re.fullmatch(r'i[0-9]{1,3}',label):
-                    continue
-                cue = _movie_label(int(label[1:]),key,bpl)
-                if cue=='non' or cue in self.marks[key]:
-                    self.labels.append((t,key,cue))
-            self.labels.sort(key=lambda e:e[0])
+        self.main = _background_root(self.roots,path.stem)
+        self.labels = sorted(_background_labels(chart,self.main,self.marks),key=lambda e:e[0])
+        self.underlay = None
+        # Planet 20 is an EXBG overlay. Its NON segment is transparent,
+        # and the planets in IN1 are cued partway through the music.
+        if self.main == 'bg_planet20' and path.stem == 'gmbg_planet_yusha':
+            base = path.with_name('gmbg_planet.ifs')
+            if base.is_file() and not base.is_symlink():
+                try:
+                    self.underlay = _Backdrop(base,chart,gpu)
+                except (ValueError,OSError,RuntimeError):
+                    pass
         self.actor = next((n for n in ('bg_rasis','bg_grace','bg_kanade','bg_rishna','bg_noisya',
-                                      'bg_pilica','bg_rasisdeth','bg_maxma','bg_maxima','bg_all_sp','bg_chara')
+                                      'bg_pilica','bg_rasisdeth','bg_maxma','bg_maxima','bg_all_sp','bg_chara',
+                                      'bg_hiyuki','bg_tama','bg_inoten')
                            if n in self.roots and n!=self.main), None)
         self.overlay = next((n for n in self.roots if n.startswith('bg_') and n.endswith('_eff')),None)
 
@@ -241,7 +362,13 @@ class _Backdrop:
             return
         if key not in self.clips:
             self.clips[key] = _Clip(self.package, anim, self.gpu)
-        painter.drawImage(rect, self.clips[key].render(frame, (rect.width(), rect.height())))
+        extra = 0
+        if self.actor_key(key):
+            extra = max(0,self.marks[key].get(cue,0)+int(when*anim.movie.fps)-frame)
+        painter.drawImage(rect, self.clips[key].render(frame, (rect.width(), rect.height()),extra))
+
+    def actor_key(self,key):
+        return key in ('bg_rasis','bg_grace','bg_kanade','bg_hiyuki','bg_tama','bg_inoten','bg_nana')
 
     def draw(self, painter, rect, t, events):
         # Replay the latest command *per channel*. A blackout, character and
@@ -287,14 +414,42 @@ class _Backdrop:
             show('bg_rasis','')
             show('bg_puchun','ex2')
             return
+        if self.main in ('bg_kannagi','bg_alive','bg_everlast','bg_vallisneria'):
+            show(self.main,self.main,'in')
+            for layer in _gate_channels(self.main).values():
+                if layer!=self.main:
+                    show(layer,layer)
+            if self.main=='bg_vallisneria':
+                show('bg_vn_vallis','')
+            return
+        if 'bg_space' in self.roots and 'bg_tama' in self.roots:
+            show('bg_space','','in1')
+            show('bg_tama','','in1')
+            return
+        if self.main=='bg_planet20':
+            if self.underlay:
+                # Keep the base under the authored fade, then avoid rendering
+                # it under the opaque sky for the rest of the scene.
+                if '' not in active or active[''][0] < 1:
+                    self.underlay.draw(painter,rect,t,False)
+                show(self.main,'')
+            else:
+                show(self.main,'','in1')
+            return
         if 'bg_ue' in self.roots and 'in2' in self.marks[self.main]:
             show(self.main,'','in')
             show('bg_ue','','in')
             return
         if 'bg_top' in self.roots and self.main!='bg_top':
             channel = 'base' if 'base' in active or self.actor else ''
-            show('bg_top',channel,'loop')
-        self._draw(painter,rect,self.main,t)
+            show('bg_top',channel,_first_scene(self.marks['bg_top']))
+        show(self.main,self.main,_first_scene(self.marks[self.main]))
+        if 'bg_haruka_main' in self.roots:
+            for key in ('bg_effect','bg_haruka_1','bg_haruka_2','bg_haruka_3','bg_effect_on'):
+                show(key,'haruka')
+        if 'bg_nana' in self.roots:
+            show('bg_nana','ex2')
+            show('bg_on_raindrop','')
         show(self.actor,'')
         show(self.overlay,'ex2')
         if 'bg_1and2' in self.roots:
@@ -310,6 +465,8 @@ class _Backdrop:
     def close(self):
         for clip in self.clips.values():
             clip.close()
+        if self.underlay:
+            self.underlay.close()
         self.package.close()
 
 
@@ -376,6 +533,12 @@ class _Actor:
                 self.motions.setdefault(anim.group.casefold(), anim)
         self.idle = next((self.motions[k] for k in ('idle','idle1','loop','idle1a','idle1b')
                           if k in self.motions), self.package.animations[0])
+        doc = self.package.archive
+        self.non_looping = set()
+        for name,anim in self.motions.items():
+            file = doc.refs['Motions'][anim.group][anim.motion]['File']
+            if doc.json_files[file].get('Meta',{}).get('Loop') is False:
+                self.non_looping.add(name)
         self.scene = LiveScene(self.package, self.idle)
         self._schedule(events, slot)
         self.last_time = self.empty = None
@@ -391,7 +554,10 @@ class _Actor:
             candidates = _motion_names(label,slot)
             anim = next((self.motions[k] for k in candidates if k in self.motions),None)
             if anim or candidates[0].startswith('out'):
-                self.commands.append((when,anim))
+                if self.commands and self.commands[-1][0] == when:
+                    self.commands[-1] = (when,anim)
+                else:
+                    self.commands.append((when,anim))
         self.times = [row[0] for row in self.commands]
         self.switch_times = [row[0] for row in self.switches]
 
@@ -412,8 +578,11 @@ class _Actor:
         if anim is None:
             return None,0
         frame = int((t-at)*60+1e-7)
-        if anim is not self.idle and frame >= anim.length:
-            key = anim.group.casefold()
+        # Some effect and background models have only In/In2/In3, with
+        # Loop=true even on entrances. The first file isn't an idle pose.
+        key = anim.group.casefold()
+        idle = self.idle.group.casefold().startswith(('idle','loop'))
+        if frame >= anim.length and (anim is not self.idle or not idle):
             if key.startswith('out') or key in ('eg4_out','meet_out'):
                 return None,0
             # Hexathlon has solo sections. A missing idle after a change
@@ -427,10 +596,12 @@ class _Actor:
             else:
                 follow = _following(key)
             loop = self.motions.get(follow) or self.motions.get(follow.rstrip('ab'))
-            if not loop and (key.startswith(('last','final','in3','gun2','eg4_')) or not self.idle.group):
+            if not loop and (key.startswith(('last','final','in3','gun2','eg4_')) or not idle):
                 return anim, max(0,anim.length-1)
             frame -= anim.length
             anim = loop or self.idle
+        if anim.group.casefold() in getattr(self,'non_looping',()):
+            return anim, min(frame,max(0,anim.length-1))
         return anim, frame % max(1, anim.length)
 
     def draws(self,t,events):
@@ -472,6 +643,43 @@ class _Textures:
         return self.images[int(name.rpartition('/')[-1])].result()
 
 
+def _rest_span(actor):
+    """Measure the idle pose once, not the first visible frame of an entrance."""
+    import numpy as np
+    doc = actor.package.archive
+    if not actor.idle.group or not actor.idle.group.casefold().startswith(('idle','loop')):
+        return None
+    try:
+        doc.evaluate(actor.idle,0)
+        core = doc.core
+        ys = [p[:,1] for i,p in enumerate(core.positions) if len(p) and core.visible[i]
+              and core.dynamic[i] & 1 and core.opacity[i] > .24]
+        if not ys:
+            return None
+        # Mesh vertices include sparse controls beyond the opaque artwork.
+        # Discard the outer 2% instead of sizing a person from a wing or spark.
+        height = core.canvas[1]
+        y = (height-core.origin[1]-np.concatenate(ys)*core.ppu)/height
+        top,bottom = map(float,np.percentile(y,(2,98)))
+        return (top,bottom) if -.25 <= top < bottom <= 1.25 and bottom-top > .2 else None
+    finally:
+        # Let the first authored motion start cleanly without reloading Cubism.
+        doc.motion_state = None
+
+
+def _actor_framing(aspect, spans):
+    """Normalized canvas height and center for a group sharing one coordinate space."""
+    height = min(.69,1.1*9/16/aspect)
+    if not spans:
+        return height,.419
+    top = min(a for a,_ in spans)
+    bottom = max(b for _,b in spans)
+    # Keep the body above the judgment line, leaving room for the upper HUD.
+    fitted = min(height*1.22,max(height*.87,.435/(bottom-top)))
+    center = .175 + (.5-top)*fitted
+    return fitted,min(.50,max(.26,center))
+
+
 class _Cast:
     """Composite the active Cubism models in one pass in preview coordinates."""
     def __init__(self,actors,gpu,width,height):
@@ -493,6 +701,14 @@ class _Cast:
                 if gpu:
                     self.warm.extend((owner,i) for i in range(len(paths)))
             actor.owner = owners[paths]
+        spans = {}
+        for actor in actors:
+            # Paired models and effects must retain the same origin and scale.
+            group = spans.setdefault(actor.idle.movie.rect,[])
+            if span := _rest_span(actor):
+                group.append(span)
+        self.framing = {rect:_actor_framing((rect[1]-rect[0])/(rect[3]-rect[2]),group)
+                        for rect,group in spans.items()}
         if not gpu:
             from .render import SceneRenderer
             self.renderer = SceneRenderer(actors[0].package,self.animation,self)
@@ -500,7 +716,7 @@ class _Cast:
     def draws(self, frame):
         return self.layers
 
-    def draw(self,painter,t,events,scale):
+    def draw(self,painter,t,events,scale,offset=0.):
         from .scene import compose
         # Queue one completed texture per frame in the render thread, where
         # QRhi lives. On direct seeks, an active actor waits for its atlases.
@@ -517,13 +733,14 @@ class _Cast:
             if not draws:
                 continue
             x0,x1,y0,y1 = actor.idle.movie.rect
-            k = min(w*1.10/(x1-x0),h*.69/(y1-y0))*scale
+            height,cy = self.framing[actor.idle.movie.rect]
+            k = h*height*scale/(y1-y0)
             # Scale about the upper torso, independently of lane tilt.
             # Left and right share a right-facing model. The paired Meet
             # motion needs room beside Rasis instead of behind her torso.
             sx = -k if actor.mirror else k
             cx = .27 if actor.scene.animation.group.lower().startswith('meet_') else .58 if actor.rasis else .5
-            matrix = sx,0,0,k,w*cx-sx*(x0+x1)/2,h*(.236+.183*scale)-k*(y0+y1)/2
+            matrix = sx,0,0,k,w*cx-sx*(x0+x1)/2,h*(.236+(cy-.236)*scale+offset)-k*(y0+y1)/2
             for key,mask in actor.scene.masks.items():
                 self.masks[idx,key] = mask
                 for draw in mask:
@@ -563,6 +780,7 @@ class Stage:
         self.actors, self.warnings = [], []
         self.frame_key = None
         self.actor_scale = 1.0
+        self.actor_offset = 0.0
         audio, chart = Path(request['audio']), Path(request['chart'])
         if chart.suffix.casefold()!='.vox' or not song_source(audio):
             raise ValueError('请选择有效谱面')
@@ -616,7 +834,7 @@ class Stage:
         if not math.isfinite(seconds):
             return None
         t = max(0,seconds)
-        key = (self.visuals, self.actor_scale, int(t*60))
+        key = (self.visuals, self.actor_scale, self.actor_offset, int(t*60))
         if self.frame_key==key:
             return None
         w,h=self.width,self.height
@@ -628,7 +846,7 @@ class Stage:
             if self.bg:
                 self.bg.draw(painter,out.rect(),t,self.visuals)
             if self.cast:
-                self.cast.draw(painter,t,self.visuals,self.actor_scale)
+                self.cast.draw(painter,t,self.visuals,self.actor_scale,self.actor_offset)
         finally:
             painter.end()
         self.frame_key=key

@@ -75,7 +75,7 @@ def song_timeline(package, original, request):
     from .sdvx_chart import read_chart
     if sdvx := render_input(original, request):
         from .sdvx_stage import stage_catalog
-        data = vox_timeline(read_chart(sdvx[1]))
+        data = vox_timeline(read_chart(sdvx[1]), path=sdvx[1])
         data['vox'] = str(sdvx[1].resolve())
         stage = stage_catalog(sdvx[0].audio, sdvx[1])
         if stage:
@@ -138,8 +138,9 @@ def laser_segments(chart):
             for step in range(1, 13):
                 angle = step * math.pi / 24
                 phase = 1 - math.cos(angle) if a.ease == 4 else math.sin(angle)
-                u = start + (end - start) * (step / 12)
-                y = a.position + (b.position - a.position) * phase
+                # Preserve the exact shared tick and coordinate at a slam.
+                u = end if step == 12 else start + (end - start) * (step / 12)
+                y = b.position if step == 12 else a.position + (b.position - a.position) * phase
                 yield t, u, side, x, y
                 t, x = u, y
 
@@ -164,19 +165,13 @@ def vox_scroll(chart):
                 stops={chart.seconds(t) for t in chart.scroll_stops if chart.seconds(t) <= MAX_SECONDS})
 
 
-def vox_timeline(chart):
-    notes, lasers, bars, buttons = [], [], [], []
+def vox_timeline(chart, *, static=False, path=None):
+    from .sdvx_run import chart_buttons, chain_events, scoring_events
+    lasers, bars = [], []
     try:
-        for lane, rows in enumerate(chart.bt_tracks):
-            for row in rows:
-                point, length, *_ = row.split()
-                tick = chart.tick(point)
-                buttons.append((tick, int(length), lane))
-                notes.append((chart.seconds(tick), chart.seconds(tick + int(length)), lane))
-        for lane, track in enumerate(chart.fx_tracks, 4):
-            for tick, length, _ in track:
-                buttons.append((tick, length, lane))
-                notes.append((chart.seconds(tick), chart.seconds(tick + length), lane))
+        buttons = chart_buttons(chart)
+        notes = [(chart.seconds(tick), chart.seconds(tick + length), lane)
+                 for tick, length, lane in buttons]
         for segment in laser_segments(chart):
             if len(lasers) >= 200000:
                 raise ValueError
@@ -192,7 +187,7 @@ def vox_timeline(chart):
         scroll = vox_scroll(chart)
     except (ValueError, OverflowError) as error:
         raise ValueError('VOX 谱面格式无效') from error
-    from .sdvx_camera import camera_path, visual_controls
+    from .sdvx_camera import camera_path, spin_events, visual_controls
     result = timeline('sdvx', notes, bars, tempos, lasers, end=end, **scroll)
     # Only the first point of a laser chain has bit 0 set. Slams, easing
     # subdivisions and straight-to-curve joints must not retrigger the HUD.
@@ -200,8 +195,18 @@ def vox_timeline(chart):
         sorted({chart.seconds(a.tick) for a, b in zip(points, points[1:])
                 if a.flag & 1 and not a.flag & 2 and (b.tick != a.tick or b.position != a.position)})
         for points in chart.lasers]
-    from .sdvx_run import chain_events
-    result['chain'] = [event[0] for event in chain_events(chart, buttons)]
+    result['laser_ends'] = [
+        [[chart.seconds(p.tick),p.position] for p in points if p.flag & 2]
+        for points in chart.lasers]
+    if static:
+        # Preserve the written beat grid (e.g. seven eighths is not four beats).
+        result['meter'] = [(end-start)//max(1,unit)
+                           for start,end,unit in zip(chart.measures,chart.measures[1:],chart.beat_ticks)]
+        return result
+    events = scoring_events(path)[0] if path else chain_events(chart, buttons)
+    result['chain'] = [event[0] for event in events]
+    if turns := spin_events(chart):
+        result['spins'] = turns
     result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + 1.5))
     result.update(visual_controls(chart, result['bars'], MAX_SECONDS))
     return result

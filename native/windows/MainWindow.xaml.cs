@@ -440,7 +440,10 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(EngineSummary, Tr(info.Engine?.Detail));
         contents = info.Animations.Select(a => new ContentItem(a.Name, $"动画 · {a.Length} 帧", "animation", a.Id, NameLabel:a.Name_label))
             .Concat(info.Assets.Select(a => new ContentItem(a.Name, string.IsNullOrEmpty(a.Details) ? a.Kind : $"{a.Kind} · {a.Details}", "asset", a.Id, a.Kind))).ToList();
-        if (info.Song_preview) contents.Insert(0,new ContentItem("完整乐曲预览","BGA · Layer","song",-1,"预览"));
+        if (info.Song_preview) {
+            contents.Insert(0,new ContentItem("完整乐曲预览","BGA · Layer","song",-1,"预览"));
+            contents.Insert(1,new ContentItem("乐曲资料","", "songDetails",-2,"预览"));
+        }
         FilterContents(); Warn(info.Warnings); Status.Text = Tr($"{info.Assets.Count} 个素材 · {info.Animations.Count} 个动画");
         if (!string.IsNullOrEmpty(info.Edit_notice)) Status.Text = Tr(info.Edit_notice);
         UpdateEditing();
@@ -471,13 +474,14 @@ public sealed partial class MainWindow : Window
         ResetPreview(); previewContent=item; int token = generation; PreviewTitle.Text = package.Modified?ExportName(item.Name,replaced:true):item.DisplayName;
         PreviewSource.Text = Path.GetFileName(package.Path);
         PreviewSource.Visibility = Visibility.Visible;
-        if (item.Type == "song") {
-            previewKind = "song"; PreviewDetail.Text = "";
+        if (item.Type is "song" or "songDetails") {
+            previewKind = item.Type; PreviewDetail.Text = "";
             PreviewSource.Text = package.DisplayTitle;
             PreviewGrid.Visibility = MainPlaybackControls.Visibility = Visibility.Collapsed;
             SongPreviewHost.Visibility = Visibility.Visible;
             BackgroundChoice.IsEnabled = false;
             try {
+                if (item.Type == "songDetails") { await ShowSongDetails(token); return; }
                 var context = await Request<ExportContext>("export_context");
                 if (token != generation) return;
                 var pane = new SongStudioPane(home,context,RenderMode,InitializePicker,_ => {},previewOnly:true);

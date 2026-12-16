@@ -33,6 +33,7 @@ final class SongPreviewImage: ObservableObject {
 final class SongStudio: NSObject, ObservableObject {
     let model: ViewerModel
     let player = AVPlayer()
+    weak var clipTransport: SDVXClipTransport?
     let previewImage = SongPreviewImage()
     let originalAsset: AssetItem?
     @Published var originalAudio = false
@@ -47,6 +48,11 @@ final class SongStudio: NSObject, ObservableObject {
     @Published private(set) var chartData: ChartTimeline?
     @Published private(set) var chartError = ""
     @Published var sdvxEffects = true
+    @Published private var audioRun: SDVXAudioRun?
+    func syncAudioRun(_ display: ChartTuning.Display) {
+        let next = SDVXAudioRun(display)
+        if audioRun != next { audioRun = next }
+    }
     @Published var bgaPath = ""
     @Published var layerPath = ""
     @Published var useBGA = false
@@ -92,7 +98,7 @@ final class SongStudio: NSObject, ObservableObject {
     private let keysoundPlayer = AVPlayer()
 
     var isSDVX: Bool { info.map { $0.sdvx == true } ?? (model.package?.sdvx_song == true) }
-    var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart), isSDVX && sdvxEffects ? "fx" : ""] }
+    var audioSelection: [String] { [songPath, chartPath ?? "", bank, String(chart), isSDVX && sdvxEffects ? audioRun?.key ?? "fx" : ""] }
     var chartSelection: [String] { showChart && chart >= 0 ? Array(audioSelection.dropLast()) : [] }
     var showsVisuals: Bool { !originalAudio && (useBGA && !bgaPath.isEmpty || useLayer && !layerPath.isEmpty) }
     var visualSelection: [String] {
@@ -152,7 +158,10 @@ final class SongStudio: NSObject, ObservableObject {
         var args: [String:Any] = ["chart":chart]
         if !bank.isEmpty { args["bank"] = bank }
         if let chartPath { args["chart_path"] = chartPath }
-        if isSDVX { args["sdvx_fx"] = sdvxEffects }
+        if isSDVX {
+            args["sdvx_fx"] = sdvxEffects
+            if sdvxEffects, let audioRun { args["sdvx_run"] = audioRun.request }
+        }
         return args
     }
     private func options() -> [String:Any] {
@@ -178,6 +187,13 @@ final class SongStudio: NSObject, ObservableObject {
         if !layerStates.contains(where:{$0.id==layerState}) { layerState=layerStates.first?.id ?? "clear" }
     }
     func load(preview: Bool = false) {
+        if !preview, model.isSongPreview, let source = model.mediaControls.studio,
+           source !== self, source.isSDVX {
+            chart = source.chart
+            chartPath = source.chartPath
+            sdvxEffects = source.sdvxEffects
+            audioRun = source.audioRun
+        }
         if originalAudio, let originalAsset {
             run("正在读取音频…") { [self] in
                 let result = try await model.request("audio_export_info", ["asset": originalAsset.id])
@@ -281,6 +297,10 @@ final class SongStudio: NSObject, ObservableObject {
     }
     func preview(autoplay: Bool = true) {
         guard !busy else { return }
+        if let clipTransport, clipTransport.active, audioSelectionLoaded == audioSelection {
+            if autoplay { clipTransport.setPaused(false) }
+            return
+        }
         if player.currentItem != nil && (originalAudio || audioSelectionLoaded == audioSelection) {
             if autoplay { player.play() }
             status = autoplay ? "播放中" : "就绪"
@@ -309,6 +329,12 @@ final class SongStudio: NSObject, ObservableObject {
     }
     func refreshPreviewAudio() async {
         do {
+            if isSDVX && audioSelectionLoaded != nil {
+                try await Task.sleep(for:.milliseconds(190))
+                while clipTransport?.active == true && audioSelectionLoaded?.dropLast() == audioSelection.dropLast() {
+                    try await Task.sleep(for:.milliseconds(100))
+                }
+            }
             try await waitForStudio()
             guard canPreview, !originalAudio, audioSelectionLoaded != audioSelection else { return }
             keysound = nil
