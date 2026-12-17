@@ -24,6 +24,17 @@ class ActorTests(unittest.TestCase):
         self.assertEqual(a.sample(4, True), (None, 0))
         self.assertEqual(a.sample(2.5, True), (a.motions['in3b'], 30))
 
+    def test_out_displays_named_exit_or_cuts_unfinished_take(self):
+        cues = [(1,'LIVE2D_V2026_PILICA_LAST'),(1.7,'LIVE2D_V2026_PILICA_OUT')]
+        combined = actor(['in3'],cues)
+        self.assertEqual(combined.sample(1.6,True),(combined.motions['in3'],36))
+        self.assertEqual(combined.sample(1.7,True),(None,0))
+        separate = actor(['in3','out'],cues)
+        self.assertEqual(separate.sample(1.9,True),(separate.motions['out'],12))
+        self.assertEqual(separate.sample(2.7,True),(None,0))
+        hidden = actor(['in3','out'],[(0,'LIVE2D_ON'),*cues,(1.8,'LIVE2D_OFF')])
+        self.assertEqual(hidden.sample(1.9,True),(None,0))
+
     def test_idle_loops_keep_subframe_phase_and_ignore_duplicate_switches(self):
         a = actor(['idle','idle2'], [(0,'LIVE2D_ON'), (0,'LIVE2D_IDLE2'),
                                     (.2,'LIVE2D_ON'), (.4,'LIVE2D_IDLE2')])

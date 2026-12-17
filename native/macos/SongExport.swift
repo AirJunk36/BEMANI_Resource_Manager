@@ -59,7 +59,7 @@ struct SongExportView: View {
                             if studio.showsVisuals { SongPicture(image:studio.previewImage) }
                             if studio.showChart {
                                 ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError,
-                                             preferences:studio.chartPreferences)
+                                             preferences:studio.chartPreferences,movieSource:.song(studio))
                             }
                         }
                     }

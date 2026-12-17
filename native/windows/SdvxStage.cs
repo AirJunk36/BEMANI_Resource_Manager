@@ -56,7 +56,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Status,text);
     }
 
-    private async void LoadSkin(SdvxTheme? next,Backend? core) {
+    private async Task LoadSkin(SdvxTheme? next,Backend? core) {
         if (next?.Key==theme?.Key) return;
         int token=++skinToken;
         theme=next; turnEffects=null;
@@ -126,6 +126,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
         else if (automatic && command is null && theme?.Has_controller==true && (name=="" || name=="nemsys_0000")
             && (loadingSkin || Skin?["controller"] is not null)) name="@version";
         if (name==deckName) return;
+        deckLoad=Task.CompletedTask;
         deckName=name;
         HasDeck=name!="";
         if (name=="@version") {
@@ -138,7 +139,9 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
                 if (console.Source==file) { HasDeck=false; console.Source=null; changed(); }
             };
             console.Source=file;
-            file.UriSource=new Uri(Path.Combine(catalog.Deck_dir,name+".png"));
+            string path=Path.Combine(catalog.Deck_dir,name+".png");
+            if (Offline) deckLoad=OpenDeck(file,path);
+            else file.UriSource=new Uri(path);
         } else console.Source=null;
     }
 
@@ -151,9 +154,9 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
         visuals=tuning.ChartVisuals;
         actorScale=tuning.ActorSize/100; actorOffset=tuning.ActorOffset/100;
         var next=data.Theme(selection.Version);
-        LoadSkin(next,skinCore);
+        skinLoad=LoadSkin(next,skinCore);
         ConfigureHud(data,next,tuning.Display,skinCore);
-        ConfigureProfile(data,next,tuning.Profile,skinCore);
+        profileLoad=ConfigureProfile(data,next,tuning.Profile,skinCore);
         UpdateDeck();
         string bg=selection.Background ? (selection.Scene=="" ? data.Background : selection.Scene) : "";
         string model=selection.Live2D ? (selection.Actor=="" && data.Actors.Length>0 ? "auto" : selection.Actor) : "";

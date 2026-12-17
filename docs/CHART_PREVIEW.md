@@ -12,7 +12,14 @@ Select **Full song preview** in a song package, choose a chart and enable **Char
 
 FHS holds its multiplier through BPM changes. **Re-lock** restores the target green number at the current BPM. SDVX uses the representative BPM in the VOX file when present, otherwise the longest sustained BPM. Stops, constant scroll and manual speed events affect the lanes independently of audio.
 
-Audio defaults to **1.0×**. The player offers 0.5×, 0.75×, 1.0×, 1.25× and 2.0×. The chart, BGA and Layer follow playback. Export timing stays unchanged.
+Audio defaults to **1.0×**. The player offers 0.5×, 0.75×, 1.0×, 1.25× and 2.0×. The chart, BGA and Layer follow playback.
+
+### Export a chart video
+
+Open **Export chart preview** from the preview controls. Choose 480p, 720p or 1080p at 60 or 120 fps and save to a separate folder. The MP4 starts at the beginning, with the selected difficulty, playback speed, visuals and audio. Playback controls stay out of the video.
+
+- SDVX uses portrait video and includes enabled HUD elements, background, effects, intro and ending.
+- IIDX places the selected BGA or Layer beside the chart. BMS includes the keysounds.
 
 ### Song details
 
@@ -31,7 +38,7 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 - **ARS** switches an empty EXCESSIVE or MAXXIVE gauge to EFFECTIVE. Turn off automatic gauge control to set a value manually. Special gauges follow the selected interface. VARIATIVE offers ranks I through V.
 - **INFINITY TRACK** adds a configurable timer, challenge and retry settings. Choose or randomize the avatar, ID and rank. Search local player titles by name or ID, pick one at random, or hide the title. VF is editable.
 - On version 7, choose an ENJOY card with a navigator or a GACHI card with six editable radar values. Enter 0–250.00 or use **Copy chart radar**. The circle marks 100. Press Return or leave the field to apply changes.
-- Measure lines scroll during the intro. The ending starts at the last chart event while the remaining audio plays. Pause, resume, skip or disable either animation. UC, PUC and S-PUC awards lead into TRACK COMPLETE when available. Failed runs end with TRACK CRASH. If a navigator has no voice clip, the viewer tries the default voice. Looping waits for the ending. Version 5 falls back to its standard score panel for EX and its PUC animation for S-PUC.
+- Measure lines scroll during the intro. The background and chart continue moving through the ending. Normal clears and failures pause briefly before TRACK COMPLETE or TRACK CRASH. UC, PUC and S-PUC lead into TRACK COMPLETE after a short gap when available. The default voice fills in for a missing navigator clip. Pause, skip or disable either sequence. Looping waits for the ending. Version 5 uses its standard score panel for EX and its PUC animation for S-PUC.
 
 ## 简体中文
 
@@ -47,7 +54,14 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 
 变速时 FHS 保持倍率，点**重新锁定**可按当前 BPM 恢复目标绿字。SDVX 优先使用 VOX 指定的基准 BPM，未指定时采用持续时间最长的 BPM。谱面停顿、恒速滚动和手动流速指令只影响轨道。
 
-音频默认 **1.0×**，可选 0.5×、0.75×、1.0×、1.25×、2.0×。谱面、BGA 和 Layer 跟随播放器，导出保持原速。
+音频默认 **1.0×**，可选 0.5×、0.75×、1.0×、1.25×、2.0×。谱面、BGA 和 Layer 跟随播放速度。
+
+### 导出谱面视频
+
+在预览区选择**导出谱面预览**，选取 480p、720p 或 1080p 和 60 或 120 fps，保存到游戏目录外。MP4 从头开始，保留当前难度、播放速度、画面和声音，隐藏播放控件。
+
+- SDVX 竖屏导出，包含已开启的游戏界面、背景、特效和开场、结算动画。
+- IIDX 将勾选的 BGA、Layer 与谱面并排显示。BMS 包含键音。
 
 ### 乐曲资料
 
@@ -66,4 +80,4 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 - EXCESSIVE 和 MAXXIVE 可启用 **ARS**，归零后切到 EFFECTIVE。关闭自动血量即可手动调整。特殊血条按所选版本列出。VARIATIVE 可选 I 至 V 级。
 - **INFINITY TRACK** 可设置剩余时间、挑战目标和重试条件。头像、ID、段位可自选或随机，VF 可手填。称号支持按名称或编号搜索、随机选择和关闭。
 - 7 代资料卡可选带领航员的 ENJOY 或带雷达的 GACHI。六项数值可填 0–250.00，圆环对应 100，也可点**读取谱面雷达**。按回车或离开输入框提交。
-- 准备时小节线滚动，最后一个谱面事件结束后即开始结算，尾音继续播放。两段动画均可关闭、暂停、继续或跳过。素材齐全时，UC、PUC 和 S-PUC 后会接着播放 TRACK COMPLETE，失败时播放 TRACK CRASH。领航员缺少对应语音时会尝试默认语音。循环时先播放结算，再进入下一轮。5 代用普通分数板适配 EX，用 PUC 动画显示 S-PUC。
+- 准备时小节线滚动，结算时背景和轨道继续移动。普通通关或失败稍后显示 TRACK COMPLETE 或 TRACK CRASH。素材齐全时，UC、PUC 和 S-PUC 后稍作停顿再显示 TRACK COMPLETE。缺少领航员语音时尝试默认语音。开场和结算均可暂停、跳过或关闭。循环时先播完结算。5 代用普通分数板显示 EX，用 PUC 动画显示 S-PUC。

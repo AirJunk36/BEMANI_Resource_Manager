@@ -50,7 +50,7 @@ final class ChartTimeline: Decodable {
     let laserEnds: [[[Double]]]
     let vox: String?
     let chain: [Double]
-    let bars, leadBars: [Double]
+    let bars, leadBars, tailBars: [Double]
     let playEnd: Double
     let clock: [[Double]]
     private let tempoChanges: [[Double]]
@@ -68,7 +68,7 @@ final class ChartTimeline: Decodable {
     var modes: [ChartTuning.Mode] { sdvx ? [.lane,.direct] : [.normal,.floating,.classic] }
     var sides: [ChartTuning.Side] { layout == "dp" ? [.left,.both,.right] : [.left,.right] }
 
-    private enum Key: String, CodingKey { case layout, stage, vox, notes, lasers, chain, laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
+    private enum Key: String, CodingKey { case layout, stage, vox, notes, lasers, chain, laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", tailBars = "tail_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: Key.self)
         layout = try data.decode(String.self, forKey: .layout)
@@ -82,6 +82,7 @@ final class ChartTimeline: Decodable {
         bars = try data.decode([Double].self, forKey: .bars)
         playEnd = try data.decodeIfPresent(Double.self,forKey:.playEnd) ?? 0
         leadBars = try data.decodeIfPresent([Double].self,forKey:.leadBars) ?? []
+        tailBars = try data.decodeIfPresent([Double].self,forKey:.tailBars) ?? []
         clock = try data.decode([[Double]].self, forKey: .clock)
         tempoChanges = zip(clock,clock.dropFirst()).compactMap { abs($0[2]-$1[2]) > 0.0001 ? $1 : nil }
         camera = try data.decodeIfPresent([[Double]].self, forKey:.camera) ?? []
@@ -121,7 +122,9 @@ final class ChartTimeline: Decodable {
         if abs(turns) < 1 {
             // VOX swing: a short impulse and a longer return on the beat.
             let attack = min(0.10,0.05/e[1]), hit = min(1,t/attack)
-            let swing = turns*80*hit*(2-hit)*min(1,max(0,1-(t-attack)/0.44))
+            let u = min(1,max(0,(t-attack)/0.44))
+            let release = (1-u)*(1-u)*(1+2*u-6*u*u)
+            let swing = turns*80*hit*hit*(3-2*hit)*release
             return (swing,swing)
         }
         let pivot = abs(turns) == 3 ? 0.75 : 3.0/7
@@ -129,10 +132,11 @@ final class ChartTimeline: Decodable {
         if t < pivot {
             // One small kick per gesture, even on a three-revolution roll.
             let phase = t/pivot
-            return (360*turns*phase,sign*8*sin(phase * .pi))
+            let kick = sin(phase * .pi)
+            return (360*turns*phase*phase*(3-2*phase), sign*8*kick*kick)
         }
         let u = (t-pivot)/(1-pivot)
-        let rebound = sign*15*sin(u*3 * .pi)*pow(1-u,2)
+        let rebound = sign*15*sin(u*3 * .pi)*(1-u)*(1-u)*(1-exp(-24*u))
         return (rebound,rebound)
     }
     func laneOpacity(at time:Double) -> Double {
@@ -165,12 +169,13 @@ struct ChartPreview: View {
     let timeline: ChartTimeline?
     let error: String
     var preferences = ChartPreferences()
+    var movieSource: ChartMovieSource?
 
     var body: some View {
         ZStack {
             Color(nsColor:ChartCanvas.background)
             if let timeline {
-                ChartHighway(player:player,data:timeline,preferences:preferences).id(ObjectIdentifier(timeline))
+                ChartHighway(player:player,data:timeline,preferences:preferences,movieSource:movieSource).id(ObjectIdentifier(timeline))
             } else if !error.isEmpty {
                 Text(tr(error)).foregroundStyle(.white).padding()
             } else {
@@ -187,7 +192,9 @@ private struct ChartHighway: View {
     private var tuning: ChartTuning { live.tuning }
     @StateObject private var live: ChartLive
     @State private var configuring = false
-    init(player: AVPlayer, data: ChartTimeline, preferences: ChartPreferences) {
+    let movieSource: ChartMovieSource?
+    init(player: AVPlayer, data: ChartTimeline, preferences: ChartPreferences, movieSource: ChartMovieSource?) {
+        self.movieSource = movieSource
         self.player = player; self.data = data; self.preferences = preferences
         _live = StateObject(wrappedValue:ChartLive(data.clock[0][2],tuning:preferences[data]))
     }
@@ -205,6 +212,9 @@ private struct ChartHighway: View {
                 Text(verbatim:"\(ChartTimeline.number(live.bpm)) BPM")
                     .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
                 Spacer(minLength:0)
+                if let movieSource {
+                    ChartMovieButton(source:movieSource,player:player,data:data,tuning:tuning)
+                }
                 Button { configuring.toggle() } label: {
                     ChartReadout(data:data,live:live)
                 }
@@ -228,6 +238,7 @@ struct SDVXWorkspace: View {
     @StateObject private var stage = SDVXStagePlayer()
     @State private var configuring = false
     @State private var overChart = false
+    @State private var exporting = false
     @AppStorage("sdvxSettingsCollapsed") private var folded = false
     init(studio: SongStudio,data: ChartTimeline) {
         self.studio = studio; self.data = data
@@ -241,12 +252,16 @@ struct SDVXWorkspace: View {
                     HStack {
                         Text(tr("完整乐曲预览")).font(.headline)
                         Spacer()
-                        Button {
-                            stage.hud.transport.setPaused(true)
-                            studio.player.pause()
-                            studio.model.showSongExport = true
+                        Menu {
+                            Button(tr("导出谱面预览…")) { exporting = true }
+                            Button(tr("音频/视频导出…")) {
+                                stage.hud.transport.setPaused(true)
+                                studio.player.pause()
+                                studio.model.showSongExport = true
+                            }
                         } label: { Image(systemName:"square.and.arrow.up") }
-                            .help(tr("音频/视频导出…"))
+                        .menuStyle(.borderlessButton).fixedSize().disabled(studio.busy)
+                        .accessibilityIdentifier("chart.export").help(tr("导出"))
                     }
                     HStack {
                         Picker(tr("谱面"),selection:$studio.chart) {
@@ -333,6 +348,9 @@ struct SDVXWorkspace: View {
                 studio.player.play()
             }
         }
+        .sheet(isPresented:$exporting) {
+            ChartMovieSheet(source:.song(studio),player:studio.player,data:data,tuning:live.tuning)
+        }
         .onAppear {
             studio.clipTransport = stage.hud.transport
             studio.syncAudioRun(live.tuning.display)
@@ -399,11 +417,41 @@ final class ChartCanvas: NSView {
     var isAdvancing: Bool { clock?.isPaused == false }
     private var tuningObserver: AnyCancellable?
     private(set) var position = 0.0
+    private(set) var scenePosition = 0.0
     #if LAYOUT_TEST
     private(set) var presentedFrames = 0
     var recordDraw: ((Double,Double) -> Void)?
     #endif
     private var labels: [NSAttributedString] = []
+    // Build the strips in lane coordinates. Clipping adjacent pieces through
+    // the tilted horizon mask independently leaves a hairline on every VOX tick.
+    // Reuse one bitmap and apply the camera and horizon only to the final image.
+    private var laserPlane: CGContext?
+    private static let laserHalfWidth = 0.0925
+    private func beginLasers(in target: CGContext, center: Double, width: Double, height: Double)
+        -> (context: CGContext, rect: CGRect)? {
+        let transform = target.ctm
+        let scale = min(3, max(1, hypot(transform.a, transform.b)))
+        let w = Int(ceil((width+4)*scale/64))*64
+        let h = Int(ceil((height+4)*scale/64))*64
+        guard w > 0, h > 0, w <= 4096, h <= 4096 else { return nil }
+        if laserPlane?.width != w || laserPlane?.height != h {
+            laserPlane = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue |
+                    CGBitmapInfo.byteOrder32Little.rawValue)
+        }
+        guard let plane = laserPlane else { return nil }
+        let rect = CGRect(x:center-Double(w)/(2*scale),y:0,width:Double(w)/scale,height:Double(h)/scale)
+        plane.saveGState()
+        plane.translateBy(x:0,y:CGFloat(h))
+        plane.scaleBy(x:scale,y:-scale)
+        plane.translateBy(x:-rect.minX,y:0)
+        plane.clear(rect)
+        plane.setAllowsAntialiasing(false)
+        plane.interpolationQuality = .low
+        return (plane,rect)
+    }
     private var trackLabel: NSAttributedString?
     private var duration = 0.0
     private static let horizonMask: CGImage? = {
@@ -424,7 +472,15 @@ final class ChartCanvas: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
-    func configure(player: AVPlayer, timeline: ChartTimeline, tuning: ChartTuning, live: ChartLive, stage: SDVXStagePlayer? = nil) {
+    private var exportLead: Double?
+    func selectMovieFrame(time:Double, sceneTime:Double, lead:Double, length:Double) {
+        position = time
+        scenePosition = sceneTime
+        exportLead = lead
+        duration = length
+    }
+
+    func configure(player: AVPlayer?, timeline: ChartTimeline, tuning: ChartTuning, live: ChartLive, stage: SDVXStagePlayer? = nil) {
         if live !== self.live {
             self.live = live
             tuningObserver = live.changes.sink { [weak self] value in
@@ -465,7 +521,7 @@ final class ChartCanvas: NSView {
             edges = edges.map { $0 / total }
         }
         if changed { dirtySettings = true }
-        if player !== source {
+        if let player, player !== source {
             stop()
             source = player
             // macOS suspends a view's display link when the window is covered.
@@ -484,7 +540,8 @@ final class ChartCanvas: NSView {
             }
         }
         if self.stage !== stage { self.stage?.stop(); self.stage = stage }
-        stage?.configure(self,data:timeline,tuning:tuning)
+        stage?.configure(self,data:timeline,tuning:tuning,offline:player == nil)
+        if player == nil { return }
         if newChart || (changed && clock?.isPaused != false) {
             DispatchQueue.main.async { [weak self] in self?.tick() }
         }
@@ -532,7 +589,8 @@ final class ChartCanvas: NSView {
             duration = length
         }
         stage?.hud.update(source,at:value,enabled:tuning.display.ready,display:tuning.display,duration:duration,playEnd:timeline?.playEnd ?? 0)
-        stage?.update(value,visuals:tuning.chartVisuals,scale:tuning.actorSize/100,offset:tuning.actorOffset/100)
+        scenePosition = stage?.hud.transport.sceneTime(value,rate:Double(source.defaultRate)) ?? value
+        stage?.update(scenePosition,visuals:tuning.chartVisuals,scale:tuning.actorSize/100,offset:tuning.actorOffset/100)
         if let segment = timeline?.segment(at:value), let live {
             if live.bpm != segment[2] { live.bpm = segment[2] }
             if live.scroll != segment[3]*60 { live.scroll = segment[3]*60 }
@@ -559,8 +617,9 @@ final class ChartCanvas: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         Self.background.setFill(); bounds.fill()
-        guard let data = timeline, let ctx = NSGraphicsContext.current?.cgContext,
+        guard let data = timeline, let destination = NSGraphicsContext.current?.cgContext,
               bounds.width >= 72, bounds.height >= 64 else { return }
+        var ctx = destination
         #if LAYOUT_TEST
         presentedFrames += 1
         let drawStart = CACurrentMediaTime()
@@ -586,8 +645,8 @@ final class ChartCanvas: NSView {
         }
         // Scroll into chart time zero while the ready overlay is running.
         // The audio player and its scrubber stay parked at the first sample.
-        let remaining = stage?.hud.transport.introRemaining ?? 0
-        let position = remaining > 0 ? -remaining : self.position
+        let remaining = exportLead ?? stage?.hud.transport.introRemaining ?? 0
+        let position = remaining > 0 ? -remaining : scenePosition
         let view = data.view(at:position,motion:tuning.trackMotion,run:run)
         let effects = sdvx && tuning.chartVisuals
         let fx = data.effects(at:position,enabled:effects)
@@ -657,7 +716,7 @@ final class ChartCanvas: NSView {
         defer {
             ctx.restoreGState()
             if sdvx {
-                stage?.hud.draw(ctx,field:field,data:data,time:self.position,duration:duration,tuning:tuning,shift:hudShift,combo:true)
+                stage?.hud.draw(ctx,field:field,data:data,time:scenePosition,duration:duration,tuning:tuning,shift:hudShift,combo:true)
             }
             if effects, tuning.noticeMS >= 0, let skin {
                 let unit = stageWidth/1080
@@ -814,15 +873,24 @@ final class ChartCanvas: NSView {
         }
         if position < 0 { drawBars(data.leadBars) }
         drawBars(effects ? data.effectBars ?? data.bars : data.bars)
+        if let next = data.tailBars.first, end >= next { drawBars(data.tailBars) }
         // A whole tapered band is clipped to the visible interval. A single
         // shear maps diagonal lasers to the same perspective as long notes.
         func band(_ image:CGImage,_ u:Double,_ v:Double,_ x0:Double,_ x1:Double,_ half:Double,_ alpha:Double,edge:Int=0) {
             guard v-u > 0.0001 else { return }
             let full = height*0.9/(1-farRatio)
+            // CG rounds the outside of a fractional clip. Snap both copies
+            // of a shared edge to the same scanline before drawing the band.
+            var first = u, last = v
+            if ctx === laserPlane {
+                let scale = abs(ctx.ctm.d)
+                first = (u*scale).rounded()/scale
+                last = (v*scale).rounded()/scale
+            }
+            guard last > first else { return }
             ctx.saveGState()
-            // Adjacent curve slices share one edge, even at a subpixel row.
             ctx.setShouldAntialias(false)
-            ctx.clip(to:CGRect(x:0,y:u,width:bounds.width,height:v-u))
+            ctx.clip(to:CGRect(x:center-width,y:first,width:width*2,height:last-first))
             ctx.setShouldAntialias(true)
             let slope = (x1-x0)/(v-u)
             ctx.concatenate(CGAffineTransform(a:edge<0 ? -1:1,b:0,c:slope,d:1,tx:x0-slope*u,ty:0))
@@ -841,7 +909,7 @@ final class ChartCanvas: NSView {
             let startX = edge(col), endX = edge(col + (fx ? 2 : 1),end:true)
             // 136/272-unit cells. Space the orange bodies by the original
             // two units even at the horizon, independent of the window size.
-            let inset = sdvx && skin != nil ? (endX-startX)*(fx ? 1.0/272 : hold ? 0.087 : 0) : 0.7
+            let inset = sdvx && skin != nil ? (endX-startX)*(fx ? 1.0/272 : 0.5-(hold ? 0.07 : 0.085)/0.1775) : 0.7
             let a = startX+inset, b = endX-inset
             let color = Self.caps[fx ? 3 : tones[col]]
             if effects && down && !miss && skin?["hold_0"] == nil {
@@ -864,7 +932,10 @@ final class ChartCanvas: NSView {
                 if tailCap && skin != nil && (!fx || skin?[key] == nil) { return }
                 if let sprite = skin?[key] ?? skin?[chip] {
                     let w = project(b,row)-project(a,row)
-                    let capHeight = max(1,w*Double(sprite.height)/Double(sprite.width))
+                    // The note faces share one depth. Texture padding must
+                    // not shorten the BT that sits on an FX chord.
+                    let face = (endX-startX)*depth(row)*(fx ? 0.5 : 1)
+                    let capHeight = max(1,face*0.17/0.1775*30/136*(fx ? 1.2 : 1))
                     texture(sprite,CGRect(x:project(a,row),y:row-capHeight/2,width:w,height:capHeight))
                     return
                 }
@@ -898,14 +969,13 @@ final class ChartCanvas: NSView {
         }
         for note in notes where (!sdvx || note[2] < 4) && note[1] >= start { drawNote(note,fx:false) }
         if sdvx {
-            // Project both edges of a ribbon. Joining adjacent segments in the
-            // same path avoids round end caps and bright seams on VOX curves.
+            // Rasterize both lasers against a shared pixel grid before rotation.
             let segments = data.lasers.visible(from:start,to:end)
-            let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : 60.0/768)
-            // Use the same light blend on the whole ribbon. Switching blend
-            // modes when the other side enters the viewport causes a flash.
+            let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
+            let plane = segments.isEmpty ? nil : beginLasers(in:ctx,center:center,width:width,height:cursor)
+            if let plane { ctx = plane.context }
             ctx.saveGState()
-            ctx.setBlendMode(.screen)
+            ctx.setBlendMode(.plusLighter)
             for side in 0...1 {
                 let choice = tuning.laserColors[side]
                 let color = choice.tint.cgColor
@@ -1042,6 +1112,17 @@ final class ChartCanvas: NSView {
                 fill(borders,CGColor.white,0.84)
             }
             ctx.restoreGState()
+            if let plane {
+                ctx = destination
+                plane.context.restoreGState()
+                if let image = plane.context.makeImage() {
+                    ctx.saveGState()
+                    ctx.setBlendMode(.plusLighter)
+                    ctx.interpolationQuality = .low
+                    texture(image,plane.rect)
+                    ctx.restoreGState()
+                }
+            }
         }
         if playfieldAlpha < 1 { ctx.endTransparencyLayer() }
         ctx.restoreGState()
@@ -1105,7 +1186,7 @@ final class ChartCanvas: NSView {
                     if tuning.display.judgementPosition > 1 { effect("word_"+key,shift:wordY) }
                 }
             }
-            let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : 60.0/768)
+            let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
             if let skin, !vivid {
                 for (side,ends) in data.laserEnds.prefix(2).enumerated() {
                     let i = lowerBound(ends.count) { ends[$0][0] > position }
@@ -1301,7 +1382,7 @@ final class BmsPreviewSession: ObservableObject {
     @Published var timeline: ChartTimeline?
     @Published var error = ""
     @Published var ready = false
-    private var worker: Backend?
+    private(set) var worker: Backend?
 
     func load(home: URL, path: String) async {
         do {
@@ -1339,7 +1420,8 @@ struct BmsChartPreview: View {
                 AudioRatePicker(player:session.player)
                 Button(tr("关闭")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            ChartPreview(player:session.player,timeline:session.timeline,error:session.error)
+            ChartPreview(player:session.player,timeline:session.timeline,error:session.error,
+                         movieSource:session.ready ? .bms(session,path) : nil)
             if session.ready {
                 NativeMediaPlayer(player:session.player).frame(height:48)
             } else if session.timeline != nil {

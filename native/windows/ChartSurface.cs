@@ -141,7 +141,7 @@ internal sealed class ChartSurface : IDisposable
         return keys;
     }
 
-    internal const double LaserHalfWidth=60d/768;
+    internal const double LaserHalfWidth=.0925;
     private static string[] LaserArt(string suffix) =>
         Enumerable.Range(0,4).Select(i=>$"notes_AD_0{i}_{suffix}").ToArray();
     private static readonly string[] turns=LaserArt("w_lp"),turnsOn=LaserArt("w_on"),
@@ -157,13 +157,9 @@ internal sealed class ChartSurface : IDisposable
         uint y=((((a>>8)&rb)*wa+((b>>8)&rb)*wb)>>8)&rb;
         return x|(y<<8);
     }
-    // Premultiplied screen blend, including the opaque centre of the
-    // source image. A second beam uses exactly the same rule as the first.
-    private static uint Screen(uint dst,uint src,uint coverage) {
-        uint Channel(int shift) {
-            uint v=dst>>shift&255;
-            return (v+((255-v)*(src>>shift&255)*coverage+32640)/65280)<<shift;
-        }
+    // Sum premultiplied light over both the note layer and the other laser.
+    private static uint Light(uint dst,uint src,uint coverage) {
+        uint Channel(int shift) => Math.Min(255u,(dst>>shift&255)+(((src>>shift&255)*coverage+128)>>8))<<shift;
         return Channel(24)|Channel(16)|Channel(8)|Channel(0);
     }
 
@@ -207,7 +203,7 @@ internal sealed class ChartSurface : IDisposable
                 if (x==first || x==last-1)
                     coverage=(uint)Math.Round(opacity256*(Math.Min(right,x+1)-Math.Max(left,x)));
                 int dest=y*stride+x;
-                if (beamPass) target[dest]=Screen(target[dest],src,coverage);
+                if (beamPass) target[dest]=Light(target[dest],src,coverage);
                 else {
                     uint alpha=src>>24;
                     uint back=256-(((alpha+(alpha>>7))*coverage)>>8);
@@ -292,9 +288,10 @@ internal sealed class ChartSurface : IDisposable
         }
         if (time<0 && data.Lead_bars is {} lead) DrawBars(lead);
         DrawBars(effects ? data.Effect_bars ?? data.Bars : data.Bars);
+        if (data.Tail_bars is { Length:>0 } tailBars && end>=tailBars[0]) DrawBars(tailBars);
         int pressed=0;
         double size=Math.Clamp(height*.016,3.5,9);
-        void Cap(double a,double b,double y,double h,uint color,bool fx,bool hold,bool tail=false,bool stacked=false) {
+        void Cap(double a,double b,double y,double h,double faceWidth,uint color,bool fx,bool hold,bool tail=false,bool stacked=false) {
             h=Math.Max(2,h*Depth(y));
             double left=X(a,y), w=X(b,y)-left;
             string chip=fx ? "notes_FX_chip" : "notes_BT_chip";
@@ -303,7 +300,8 @@ internal sealed class ChartSurface : IDisposable
             if (tail && skin is not null && (!fx || skin[key] is null)) return;
             var sprite=skin?[key] ?? skin?[chip];
             if (sprite is not null) {
-                h=Math.Max(1,w*sprite.Height/sprite.Width);
+                // Share face height across adjacent BT chips and their on-FX variants.
+                h=Math.Max(1,faceWidth*Depth(y)*.17/.1775*30/136*(fx ? 1.2 : 1));
                 Texture(sprite,left,left+w,left,left+w,y-h/2,y+h/2);
                 return;
             }
@@ -327,7 +325,8 @@ internal sealed class ChartSurface : IDisposable
                 double head=Math.Min(cursor,Y(note[0])),tail=Y(note[1]);
                 if (head<top-size || tail>bottom+size) continue;
                 double min=Edge(col),max=Edge(col+(fx ? 2 : 1),true);
-                double inset=sdvx && skin!=null ? (max-min)*(fx ? 1d/272 : note[1]>note[0] ? .087 : 0) : .7;
+                double faceWidth=(max-min)*(fx ? .5 : 1);
+                double inset=sdvx && skin!=null ? (max-min)*(fx ? 1d/272 : .5-(note[1]>note[0] ? .07 : .085)/.1775) : .7;
                 double a=min+inset,b=max-inset,h=fx ? size*1.3 : size;
                 var color=colors[fx ? 3 : tones[col]];
                 if (effects && down && !miss) {
@@ -345,18 +344,18 @@ internal sealed class ChartSurface : IDisposable
                         Band(a,b,u,head,color,down && !miss ? .78 : .47);
                         Band(a,a+1.5,u,head,color); Band(b-1.5,b,u,head,color);
                     }
-                    if (tail>-size) Cap(a,b,tail,h,color,fx,true,tail:true);
+                    if (tail>-size) Cap(a,b,tail,h,faceWidth,color,fx,true,tail:true);
                 }
                 bool stacked=false;
                 if (sdvx && !fx) {
-                    while (fxIndex<visible.Length && visible[fxIndex][0]<=note[0]+.00001) {
+                    while (fxIndex<visible.Length && visible[fxIndex][0]<=note[0]+.0005) {
                         var other=visible[fxIndex++];
                         int side=(int)other[2]-4;
                         if ((uint)side<2) fxEnd[side]=Math.Max(fxEnd[side],other[1]);
                     }
-                    stacked=fxEnd[col/2]>=note[0];
+                    stacked=fxEnd[col/2]>=note[0]-.0005;
                 }
-                if (!sdvx || !down) Cap(a,b,head,h,color,fx,note[1]>note[0],stacked:stacked);
+                if (!sdvx || !down) Cap(a,b,head,h,faceWidth,color,fx,note[1]>note[0],stacked:stacked);
             }
         }
         if (sdvx) {

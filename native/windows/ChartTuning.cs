@@ -15,7 +15,7 @@ internal sealed record ChartCue(double Time,string Name,string Value);
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
     double[][] Clock, double Reference, int[] Normal, double[][]? Camera=null,double[][]? Visuals=null,
     double[]? Effect_bars=null,ChartCue[]? Cues=null,SdvxCatalog? Stage=null,double[][]? Laser_starts=null,double[]? Chain=null,string? Vox=null,double[][][]? Laser_ends=null,
-    double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0)
+    double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0,double[]? Tail_bars=null)
 {
     public bool Sdvx => Layout=="sdvx";
     private readonly double[][] tempoChanges=Clock.Zip(Clock.Skip(1))
@@ -51,16 +51,19 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         if (t>=1 || run?.Missed((int)e[2],e[0])==true) return default;
         if (Math.Abs(turns)<1) {
             double attack=Math.Min(.10,.05/e[1]),hit=Math.Min(1,t/attack);
-            double swing=turns*80*hit*(2-hit)*Math.Clamp(1-(t-attack)/.44,0,1);
+            double decay=Math.Clamp((t-attack)/.44,0,1);
+            double release=(1-decay)*(1-decay)*(1+2*decay-6*decay*decay);
+            double swing=turns*80*hit*hit*(3-2*hit)*release;
             return (swing,swing);
         }
         double pivot=Math.Abs(turns)==3 ? .75 : 3d/7;
         if (t<pivot) {
             double phase=t/pivot;
-            return (360*turns*phase,Math.Sign(turns)*8*Math.Sin(phase*Math.PI));
+            double kick=Math.Sin(phase*Math.PI);
+            return (360*turns*phase*phase*(3-2*phase),Math.Sign(turns)*8*kick*kick);
         }
         double u=(t-pivot)/(1-pivot);
-        double rebound=Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u);
+        double rebound=Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u)*(1-Math.Exp(-24*u));
         return (rebound,rebound);
     }
     internal double LaneOpacity(double time) {
@@ -221,7 +224,7 @@ internal sealed class ChartTuning(string layout)
 {
     public SpeedMode Mode = layout=="sdvx" ? SpeedMode.Lane : SpeedMode.FHS;
     public string Side = layout=="dp" ? "DP" : "1P";
-    public readonly int[] Lasers=layout=="sdvx" ? LaserPalette.Recall() : [];
+    public int[] Lasers { get; private set; } = layout=="sdvx" ? LaserPalette.Recall() : [];
     public bool TrackMotion=layout=="sdvx" && LaserPalette.TrackMotion;
     public bool ChartVisuals=layout=="sdvx" && LaserPalette.ChartVisuals;
     public StageSelection Stage=LaserPalette.Stage;
@@ -230,6 +233,11 @@ internal sealed class ChartTuning(string layout)
     public int GaugeValue=100;
     public int RunSeed=Random.Shared.Next(1,int.MaxValue);
     public SdvxProfile Profile=new();
+    internal ChartTuning Snapshot() {
+        var copy=(ChartTuning)MemberwiseClone();
+        copy.Lasers=[..Lasers]; copy.Covers=[..Covers]; copy.Left=[..Left]; copy.Right=[..Right];
+        return copy;
+    }
     internal bool ApplyArs() {
         if (!Display.Ars || Display.AutoGauge || GaugeValue>0 || !SdvxRate.SupportsArs(Display.Gauge)) return false;
         Display=Display with { Gauge="effective" };
@@ -245,9 +253,9 @@ internal sealed class ChartTuning(string layout)
     public int Level=18;
     public double Green=300, Manual=3, Lane=6;
     public double? Anchor;
-    public readonly int[] Covers=[0,0,0];
-    public readonly int[] Left = layout=="sdvx" ? [1,2,3,4] : [1,2,3,4,5,6,7];
-    public readonly int[] Right=[1,2,3,4,5,6,7];
+    public int[] Covers { get; private set; } = [0,0,0];
+    public int[] Left { get; private set; } = layout=="sdvx" ? [1,2,3,4] : [1,2,3,4,5,6,7];
+    public int[] Right { get; private set; } = [1,2,3,4,5,6,7];
     private double Visible => (1000-Covers[0]-Covers[1]-Covers[2])/1000d;
     public int Limit(int index) => layout=="sdvx" ? 0 : 999-Covers.Sum()+Covers[index];
     public void SetCover(int index,int value) => Covers[index]=Math.Clamp(value,0,Limit(index));

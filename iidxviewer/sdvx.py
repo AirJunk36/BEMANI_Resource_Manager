@@ -324,9 +324,9 @@ def transition_sound(data, version, outcome, cache, duration, crew=0, *, followu
                     if entry and entry not in entries:
                         entries.append(entry)
                 if entries:
-                    offset = cue_delay if result=='ready' else 0
+                    offset = cue_delay if start==0 else 0
                     if is_voice:
-                        offset = 0.58 if result in ('perfect_s','perfect','ultimate') else 0.32
+                        offset += 0.58 if result in ('perfect_s','perfect','ultimate') else 0.32
                     cues.append((entries,round((start+offset)*RATE),round((start+span)*RATE),is_voice))
         if not cues:
             return None

@@ -50,6 +50,7 @@ class ResourceService:
         self.profile_atlases = OrderedDict()
         self.ready = self.ready_key = None
         self.song_visual = None
+        self.chart_movie = None
 
     def clear_song_previews(self):
         if self.song_details is not None:
@@ -236,7 +237,36 @@ class ResourceService:
             except OSError:
                 pass  # A native player may still be closing its previous file.
 
+    def close_chart_movie(self):
+        if self.chart_movie is not None:
+            movie, self.chart_movie = self.chart_movie, None
+            movie.close()
+
+    def chart_movie_request(self, request):
+        from .chart_movie import ChartMovie
+        method = request['method']
+        if method == 'chart_movie_open':
+            if self.chart_movie:
+                raise ValueError('正在导出 MP4…')
+            self.chart_movie = ChartMovie()
+            try:
+                return self.chart_movie.open(self, request)
+            except Exception:
+                self.close_chart_movie()
+                raise
+        if not self.chart_movie or request.get('token') != self.chart_movie.token:
+            raise ValueError('预览未生成')
+        if method == 'chart_movie_frame':
+            return self.chart_movie.accept(self, int(request['index']))
+        try:
+            if method == 'chart_movie_finish':
+                return self.chart_movie.finish()
+            return {}
+        finally:
+            self.close_chart_movie()
+
     def close_package(self):
+        self.close_chart_movie()
         self.close_song_visual()
         if self.package:
             self.package.close()
@@ -644,6 +674,8 @@ class ResourceService:
     @native_scope()
     def dispatch(self, request):
         method = request.get("method")
+        if method in ('chart_movie_open','chart_movie_frame','chart_movie_finish','chart_movie_cancel'):
+            return self.chart_movie_request(request)
         if method == "sdvx_skin":
             from .sdvx_skin import read_skin
             return read_skin(request["audio"], self.cache, request.get("version", 0), self.skin_atlases,

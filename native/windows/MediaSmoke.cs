@@ -148,8 +148,30 @@ public sealed partial class MainWindow
         pane.Pause();
         if (!panel.TransitionPaused) throw new Exception("Result did not pause");
         panel.PauseTransition(false);
+        double duration=pane.Player.PlaybackSession.NaturalDuration.TotalSeconds;
+        if (duration>0 && duration-chart.Play_end<4) {
+            await AwaitState(()=>panel.ScenePosition>duration+.10 || !panel.Transitioning,"SDVX post-roll");
+            if (!panel.Transitioning || Math.Abs(panel.Position-duration)>.05)
+                throw new Exception("Ending should keep moving with the scrubber at the audio duration");
+            pane.Pause();
+            await Task.Delay(80);
+            double frozen=panel.ScenePosition;
+            await Task.Delay(160);
+            if (!panel.TransitionPaused || Math.Abs(panel.ScenePosition-frozen)>.01)
+                throw new Exception("Post-roll did not pause");
+            panel.PauseTransition(false);
+            await AwaitState(()=>panel.ScenePosition>frozen+.05,"resume after audio end");
+        }
         await AwaitState(()=>!panel.Transitioning,"SDVX result finished");
         pane.Pause();
+        if (Environment.GetEnvironmentVariable("BEMANI_SDVX_MOVIE")=="1") {
+            string movie=Path.Combine(folder,"chart-sdvx.mp4");
+            panel.CloseSettings();
+            pane.AudioRate!.SelectedIndex=4;
+            await pane.ExportChart(movie,480,60);
+            if (!File.Exists(movie) || new FileInfo(movie).Length<100000)
+                throw new Exception("SDVX chart movie: "+pane.StatusText);
+        }
         Set("准备动画",false);
         Set("结束动画",false);
     }
@@ -166,6 +188,11 @@ public sealed partial class MainWindow
             if (Math.Abs(pose.Angle-degrees)>.01 || Math.Abs(pose.Deck)>14 ||
                 (second<15 && Math.Abs(pose.Deck-2)<1) || roll.View(second,false).Deck!=0)
                 throw new Exception("The controller must tilt independently of a full turn");
+        }
+        foreach (double time in new[]{1.001,3.999,4.001}) {
+            var pose=roll.View(time,true);
+            if (Math.Abs(Math.IEEERemainder(pose.Angle-2,360))>.001 || Math.Abs(pose.Deck-2)>.001)
+                throw new Exception("The full turn should ease into and out of the tilt");
         }
         var simulated=new SdvxRun([],"crash",0,[[],[],[],[],[],[],[1,2]],[[0,2,-499],[.1,1,227],[.2,0,0]]);
         if (roll.View(2.5,true,simulated).Angle!=2 || roll.View(14.05,true).Deck>=-35 ||
@@ -319,6 +346,11 @@ public sealed partial class MainWindow
                     string options=Path.Combine(testRoot,"chart-options.png"); File.WriteAllBytes(options,[]);
                     await Task.Delay(270); await CapturePreview(options,opts);
                     bms.Chart.CloseSettings(); await Task.Delay(200);
+                    bms.Chart.AudioRate!.SelectedIndex=4;
+                    string movie=Path.Combine(testRoot,"chart-bms.mp4");
+                    await bms.ExportChart(movie,480,60);
+                    if (!File.Exists(movie) || new FileInfo(movie).Length<2048 || Math.Abs(bms.Chart.Position-.6)>.05)
+                        throw new Exception("BMS chart movie: "+bms.StatusText);
                 } finally { SongPreviewHost.Children.Remove(bms); }
             }
             File.WriteAllText(Path.Combine(folder,"notes_3e.vox"),

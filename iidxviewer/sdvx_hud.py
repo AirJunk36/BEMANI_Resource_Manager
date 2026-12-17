@@ -418,9 +418,24 @@ class _Atlas:
                 p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
                 p.fillRect(copy.rect(),color)
             return copy
-        self.layout['timing_ms'] = [639,1038,119,24]
+        # The CHAIN atlas gives the solo word anchor. Numeric-only offsets
+        # sit to the right of CHAIN. When both cues are visible they share
+        # one row, with the sign and the word on opposite sides of centre.
+        left,top,width,height = self.layout.get('chain',(490,1080,100,20))
+        cx,cy = left+width/2,top+height/2-32
+        self.layout['timing_ms'] = [cx+50,cy-12,86,24]
+        # Both sprites have a growing second pass. Reserve its largest
+        # footprint so the caption cannot touch CHAIN during a pulse.
+        line = cy
         for label in ('early','late'):
-            self.layout.setdefault(label,[489,1036,100,40])
+            _,y,w,h = self.layout.setdefault(label,[489,1036,100,40])
+            peak = max([1,*self.layout.get(label+'_pulse',())[3::3]])
+            line = min(line,y+h/2,top-8-h*peak/2)
+        self.layout['timing_ms_pair'] = [cx+6,line-12,86,24]
+        for label in ('early','late'):
+            x,_,w,h = self.layout[label]
+            self.layout[label] = [x,line-h/2,w,h]
+            self.layout[label+'_pair'] = [cx-6-w,line-h/2,w,h]
         for name in ('bpm','lane'):
             if name in self.layout:
                 x,y,w,h = self.layout[name]
@@ -1097,7 +1112,8 @@ class Ending(_Transition):
 
 class TransitionSequence:
     """An award is followed by TRACK COMPLETE, all on one audio timeline."""
-    def __init__(self, audio, version, result=None):
+    def __init__(self, audio, version, result=None, *, size=(432,768)):
+        self.size = size
         self.first = Ending(audio,version,result) if result is not None else Ready(audio,version)
         self.followup = None
         self.first_frame = self.sound_path = self.sound_key = None
@@ -1109,7 +1125,10 @@ class TransitionSequence:
         tail = self.followup
         # Keep a short, uncovered beat between the award and TRACK COMPLETE.
         # Use the same offset for picture, system cue and navigator.
-        self.award_end = self.first.timing.duration
+        # Regular results leave the playfield uncovered after the last
+        # note. This wait is separate from the much shorter award gap.
+        self.delay = .75 if result in ('complete','crash') else 0.
+        self.award_end = self.delay + self.first.timing.duration
         self.split = self.award_end + (1/3 if tail else 0)
         self.in_gap = False
         self.duration = self.split + (tail.timing.duration if tail else 0)
@@ -1122,35 +1141,39 @@ class TransitionSequence:
             clip = self.first
             self.sound_path = transition_sound(clip.data,clip.version,clip.outcome,cache,
                                                self.split,crew,followup=self.duration-self.split,
-                                               cue_delay=clip.timing.cue_delay)
+                                               cue_delay=self.delay+clip.timing.cue_delay)
             self.sound_key = cache,crew
         return self.sound_path
 
     def prepare(self, cache, crew):
         if self.first_frame is None:
-            self.first_frame = self.first.render(0)
+            self.first_frame = self.first.render(0,self.size)
             if self.followup:
-                self.followup.render(0)
+                self.followup.render(0,self.size)
                 self.followup.previous = None
         return self.sound(cache,crew)
 
     def render(self, seconds):
-        if self.followup and self.award_end <= seconds < self.split:
-            if self.in_gap:
+        if seconds < self.delay or self.award_end <= seconds < self.split:
+            # Time zero must always produce a frame. The native players
+            # receive audio and clip metadata with that frame on every replay.
+            if self.in_gap and seconds > 0:
                 return None
             self.in_gap = True
-            self.first.previous = self.followup.previous = None
-            return _image(432,768)
+            self.first.previous = None
+            if self.followup:
+                self.followup.previous = None
+            return _image(*self.size)
         self.in_gap = False
-        if seconds == 0:
+        if seconds == self.delay:
             self.first.previous = None
             if self.followup:
                 self.followup.previous = None
             if self.first_frame is not None:
                 return self.first_frame
         if self.followup and seconds >= self.split:
-            return self.followup.render(seconds-self.split)
-        return self.first.render(seconds)
+            return self.followup.render(seconds-self.split,self.size)
+        return self.first.render(seconds-self.delay,self.size)
 
     def close(self):
         self.first.close()

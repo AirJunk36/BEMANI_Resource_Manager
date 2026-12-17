@@ -83,12 +83,16 @@ class CameraTests(unittest.TestCase):
         for side, x in [(0, .75), (1, .25)]:
             points = camera_path(Chart(VOX), [(.5, 1, side, x, x)], 3)
             self.assertEqual(at(points, .4), 0)
-            self.assertAlmostEqual(abs(at(points, .6)), 5.25 + 52.5/240, places=4)
-            self.assertAlmostEqual(at(points, .85), 11.25 if side == 0 else -11.25)
-            self.assertLess(abs(at(points, 1.25)), 7)
-            self.assertEqual(at(points, 1.7), 0)
+            # A three-quarter throw settles at 7.5 degrees after a small
+            # rebound, with a slower return when the knob is released.
+            self.assertLess(abs(at(points, .51)), .22)
+            self.assertAlmostEqual(abs(at(points, .6)), 3.5, delta=.12)
+            self.assertTrue(7.5 < abs(at(points, .72)) < 7.9)
+            self.assertAlmostEqual(at(points, .95), 7.5 if side == 0 else -7.5,delta=.01)
+            self.assertAlmostEqual(abs(at(points, 1.25)), 5.2, delta=.1)
             self.assertEqual(at(points, 2.8), 0)
-            self.assertLess(len(points), 20)
+            self.assertLess(len(points), 60)
+            self.assertTrue(all(a[0] < b[0] for a,b in zip(points,points[1:])))
             held = Chart(VOX + "#TILT MODE INFO\n001,01,00 2\n002,01,00 0\n#END\n")
             points = camera_path(held, [(.5, 1, side, x, x)], 3)
             self.assertAlmostEqual(abs(at(points, 1.9)), 7.5 * 2.375)
@@ -138,10 +142,10 @@ class CameraTests(unittest.TestCase):
 #END
 """)
         points = camera_path(chart,[(0,1,0,.5,.5)],1.5)
-        self.assertAlmostEqual(at(points,.25,4),7.5)
-        self.assertAlmostEqual(at(points,.25),187.5,places=3)
-        self.assertAlmostEqual(at(points,.5),367.5,places=3)
-        self.assertAlmostEqual(at(points,.75),367.5,places=3)
+        self.assertAlmostEqual(at(points,.25,4),5,delta=.02)
+        self.assertAlmostEqual(at(points,.25)-at(points,.25,4),180,places=3)
+        self.assertAlmostEqual(at(points,.5),365,places=3)
+        self.assertAlmostEqual(at(points,.75),365,places=3)
 
     def test_effects_belong_to_one_difficulty(self):
         original = vox_timeline(Chart(VOX))
@@ -235,7 +239,7 @@ class StageTests(unittest.TestCase):
         _light_alpha(image)
         self.assertEqual([image.pixel(i, 0) for i in range(3)], [0, 0x80803c60, 0xfc02fc20])
 
-    def test_beam_strength_is_independent_of_palette_and_join_direction(self):
+    def test_unlit_beam_preserves_atlas_alpha_in_every_palette_and_direction(self):
         from PySide6.QtGui import QImage, QColor
         from iidxviewer.sdvx_skin import _corners, _laser_profile
         for tint in ('#04cccc','#f404ac','#18ae18','#dacd18'):
@@ -244,14 +248,37 @@ class StageTests(unittest.TestCase):
             image.setPixelColor(0,1,QColor(255,255,255,32))
             for state in ('lp','on','miss'):
                 beam=_laser_profile(image,state)
-                self.assertEqual(beam.pixelColor(15,1).alpha(),166 if state=='lp' else 255)
-                self.assertEqual(beam.pixelColor(0,1).alpha(),21 if state=='lp' else 32)
+                self.assertEqual(beam.pixelColor(15,1).alpha(),255)
+                self.assertEqual(beam.pixelColor(0,1).alpha(),32)
+                if state=='lp':
+                    vertical=QImage(2,30,QImage.Format.Format_RGBA8888)
+                    vertical.fill(QColor(tint))
+                    across=_laser_profile(vertical,state)
+                    self.assertEqual(beam.pixelColor(5,1),QColor(tint))
+                    for i in range(30):
+                        self.assertEqual(beam.pixelColor(i,0),beam.pixelColor(29-i,0))
+                        self.assertEqual(beam.pixelColor(i,0),across.pixelColor(1,i))
                 tiles={}
                 _corners(beam,'join_'+state,lambda k,v:tiles.update({k:v.copy()}))
                 for direction in 'LR':
                     tile=tiles[f'join_{state}_{direction}_16']
                     self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),beam.pixelColor(15,1))
             self.assertEqual(image.pixelColor(15,1).alpha(),255)
+
+    def test_ribbon_and_holds_sample_the_middle_of_the_repeat_texture(self):
+        from PySide6.QtGui import QImage
+        from iidxviewer.sdvx_skin import _strip
+        for w,h in ((120,24),(24,120),(136,50),(270,60)):
+            source = QImage(w,h,QImage.Format.Format_ARGB32)
+            for y in range(h):
+                for x in range(w):
+                    source.setPixel(x,y,0xff000000+x+y*w)
+            end = .6 if min(w,h)==24 else .8
+            strip = _strip(source,end)
+            start = round(min(w,h)*.4)
+            length = round(min(w,h)*end)-start
+            self.assertEqual((strip.width(),strip.height()),(w,length) if w>h else (length,h))
+            self.assertEqual(strip.pixel(0,0),source.pixel(0,start) if w>h else source.pixel(start,0))
 
     def test_held_lasers_keep_the_light_beneath_the_highlight(self):
         from PySide6.QtGui import QImage, QColor
@@ -260,12 +287,12 @@ class StageTests(unittest.TestCase):
             raw=QImage(30,2,QImage.Format.Format_RGBA8888)
             raw.fill(QColor(tint))
             raw.setPixelColor(0,0,QColor(225,222,240,32))
-            idle=_laser_profile(raw,'lp')
-            on=_laser_profile(raw,'on',idle)
+            on=_laser_profile(raw,'on',raw)
             self.assertEqual(on.pixelColor(0,0).alpha(),32)
             self.assertEqual(on.pixelColor(15,1).alpha(),255)
-            self.assertGreater(on.pixelColor(15,1).value(),raw.pixelColor(15,1).value())
-            self.assertEqual(_laser_profile(raw,'miss',idle),raw)
+            value=raw.pixelColor(15,1).value()
+            self.assertEqual(on.pixelColor(15,1).value(),value+(value*166+127)//255)
+            self.assertEqual(_laser_profile(raw,'miss',raw),raw)
             self.assertEqual(raw.pixelColor(15,1).name(),tint)
 
     def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):

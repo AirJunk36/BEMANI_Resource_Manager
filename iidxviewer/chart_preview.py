@@ -210,6 +210,14 @@ def vox_timeline(chart, *, static=False, path=None):
     period = chart.duration(chart.measures[1],chart.bpms[0])
     if 0.02 <= period <= 30:
         result['lead_bars'] = [-i*period for i in range(int(30/period),0,-1)]
+    # Keep scrolling during the result, without changing the number of
+    # written measures, the chart sheet or the scoring window. Use the
+    # next written barline as the anchor, even with a final BPM change.
+    if start > end:
+        measure = chart.measures[-1]-chart.measures[-2]
+        interval = chart.duration(measure,chart.bpms[-1])
+        if .02 <= interval <= 30:
+            result['tail_bars'] = [start+i*interval for i in range(1+int(60/interval))]
     events = scoring_events(path)[0] if path else chain_events(chart, buttons)
     result['chain'] = [event[0] for event in events]
     result['play_end'] = max(play_end, result['chain'][-1] if result['chain'] else 0)

@@ -121,7 +121,7 @@ public sealed partial class MainWindow
         BmsChartPreview? preview = null;
         async Task PreviewChart(BmsChart chart) {
             if (loading || preview is not null) return;
-            preview = new BmsChartPreview { Height=Math.Clamp(Root.XamlRoot.Size.Height-290,180,440) };
+            preview = new BmsChartPreview(InitializePicker) { Height=Math.Clamp(Root.XamlRoot.Size.Height-290,180,440) };
             dialog.Title = new TextBlock { Text=chart.File, Tag="data", TextTrimming=TextTrimming.CharacterEllipsis };
             dialog.PrimaryButtonText=""; dialog.IsPrimaryButtonEnabled=false;
             dialog.CloseButtonText=Tr("返回");

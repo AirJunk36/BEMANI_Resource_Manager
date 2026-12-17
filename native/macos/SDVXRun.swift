@@ -128,6 +128,7 @@ struct SDVXRun: Decodable {
     private var key: Key?
     private var task: Task<Void,Never>?
     private(set) var run: SDVXRun?
+    func waitForLoad() async { await task?.value }
 
     func load(_ data: ChartTimeline, display:ChartTuning.Display, view:ChartCanvas) {
         guard let worker = data.skinCore, let path = data.stage?.chart ?? data.vox else { return }

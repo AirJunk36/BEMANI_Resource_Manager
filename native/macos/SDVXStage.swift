@@ -303,7 +303,7 @@ final class SDVXStagePlayer: ObservableObject {
         }
     }
 
-    func configure(_ surface: ChartCanvas, data: ChartTimeline, tuning: ChartTuning) {
+    func configure(_ surface: ChartCanvas, data: ChartTimeline, tuning: ChartTuning, offline: Bool = false) {
         guard let catalog = data.stage, let home = data.home else { return }
         let changed = self.catalog?.chart != catalog.chart
         if changed { stop() }
@@ -323,6 +323,8 @@ final class SDVXStagePlayer: ObservableObject {
         actorOffset = tuning.actorOffset/100
         wanted = surface.position
         updateDeck()
+        // Offline frames are produced at exact chart timestamps by the movie worker.
+        if offline { return }
         // A controller change never restarts a background or a Live2D model.
         if !changed && old?.scene == assets.scene && old?.actor == assets.actor { return }
         stopArt()
@@ -377,6 +379,37 @@ final class SDVXStagePlayer: ObservableObject {
             if loading { loading = false }
         } while !isStill && lastTick != Int(wanted*60)
         task = nil
+    }
+
+    func movieOptions(_ tuning: ChartTuning) async throws -> [String:Any] {
+        await skinTask?.value
+        await turnTask?.value
+        await deckTask?.value
+        try Task.checkCancellation()
+        guard let catalog, let selection else { return [:] }
+        let assets = selection.resolve(catalog)
+        var options = try await hud.movieOptions(tuning.display)
+        options["audio"] = catalog.audio
+        options["chart"] = catalog.chart
+        options["version"] = theme?.id ?? 0
+        options["background"] = assets.scene
+        options["model"] = assets.actor
+        options["visuals"] = effects
+        options["actor_scale"] = actorScale
+        options["actor_offset"] = actorOffset
+        return options
+    }
+
+    func movieFrame(_ time: Double, background: NSImage?) async {
+        if let background {
+            picture = background
+            hasArt = true
+        }
+        if catalog?.deck_events.isEmpty == false {
+            wanted = time
+            updateDeck()
+            await deckTask?.value
+        }
     }
 
     func reportHUD(_ error: Error) {

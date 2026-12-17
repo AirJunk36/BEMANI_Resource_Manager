@@ -474,24 +474,33 @@ def _judgements(package, append, layout):
                     layout[key] = [x-250,y-200,w,h,draw.multiply[3]]
 
 
+def _strip(image, end=.6):
+    """Crop along the direction of travel, preserving the entire cross-section."""
+    w,h = image.width(),image.height()
+    vertical = w >= h
+    length = h if vertical else w
+    first = round(length*.4)
+    size = max(1,round(length*end)-first)
+    return image.copy(0,first,w,size) if vertical else image.copy(first,0,size,h)
+
+
 def _laser_profile(image, state, idle=None):
-    """Apply the light gain once, before projecting the ribbon and folding turns."""
-    if state != 'lp' and (state != 'on' or idle is None or idle.size()!=image.size()):
+    """Use the atlas's own falloff for every colour, including the folded ends."""
+    if state != 'on' or idle is None or idle.size()!=image.size():
         return image
     import numpy as np
     from PySide6.QtGui import QImage
-    pixels = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    # The hit texture carries the bright shoulders over the base colour.
+    # Keep light premultiplied all the way to the additive compositor.
+    fmt = QImage.Format.Format_ARGB32_Premultiplied
+    pixels = image.convertToFormat(fmt)
+    base = idle.convertToFormat(fmt)
+    light = np.frombuffer(base.constBits(),np.uint8).reshape(-1,4)
     rgba = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)
-    if state == 'lp':
-        # The idle core over black is about 65% of its atlas intensity.
-        rgba[:,3] = (rgba[:,3].astype(np.uint16)*166+127)//255
-    else:
-        # ON carries the highlights. Keep the underlying LP light, or the
-        # centre actually darkens on contact, especially on green and blue.
-        # Add premultiplied light once, without doubling edge coverage.
-        base = idle.convertToFormat(QImage.Format.Format_RGBA8888_Premultiplied)
-        rgb = np.frombuffer(base.constBits(),np.uint8).reshape(-1,4)[:,:3]
-        rgba[:,:3] = np.minimum(255,rgba[:,:3].astype(np.uint16)+rgb)
+    # Retain part of the idle light beneath ON. Adding both at full
+    # intensity clips the colour channels before a crossing or an FX hold.
+    combined = (light[:,:3].astype(np.uint16)*166+127)//255 + rgba[:,:3]
+    rgba[:,:3] = np.minimum(combined,rgba[:,3:])
     return pixels
 
 
@@ -628,12 +637,21 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                             # It must not widen a BT cap or appear between adjacent FX holds.
                             if sprite.startswith('notes_') or sprite == 'lane':
                                 image = image.copy(1,1,image.width()-2,image.height()-2)
+                            if name == 'game_notes':
+                                if sprite == 'notes_BT_onFX' and image.width()==136:
+                                    # This sprite already contains wider transparent margins.
+                                    # Leave the orange border, but keep an adjacent BT readable.
+                                    image = image.copy(8,0,120,image.height())
+                                elif sprite.startswith('notes_AD_') and sprite.endswith(('_lp','_on','_miss')):
+                                    image = _strip(image)
+                                elif '_long_' in sprite and sprite.endswith('lp'):
+                                    image = _strip(image,.8)
                             beam = sprite.startswith('notes_AD_') and sprite.endswith(('_h_lp','_h_on','_h_miss'))
                             if beam or sprite.endswith(('_w_lp','_w_on')):
                                 prefix, state = sprite.rsplit('_',1)
-                                image = _laser_profile(image,state,idle.get(prefix))
                                 if state == 'lp':
                                     idle[prefix] = image
+                                image = _laser_profile(image,state,idle.get(prefix))
                             append(sprite, image)
                             if beam:
                                 _corners(image, sprite.replace('_h_', '_join_'), append)

@@ -567,6 +567,8 @@ class _Actor:
                 elif not (self.commands and anim and anim is self.commands[-1][1]
                           and anim.group.casefold().startswith(('idle','loop'))):
                     self.commands.append((when,anim))
+        # An unmatched OUT is a visibility cut, even if the last motion
+        # contains unused frames. A named exit keeps its own playback clock.
         self.times = [row[0] for row in self.commands]
         self.switch_times = [row[0] for row in self.switches]
 
@@ -784,7 +786,7 @@ class _Cast:
 
 class Stage:
     """One dedicated preview worker. Never writes to the game tree."""
-    def __init__(self, request):
+    def __init__(self, request, *, movie=False):
         from .sdvx_chart import song_source
         self.bg = self.gpu = self.cast = None
         self.actors, self.warnings = [], []
@@ -800,7 +802,7 @@ class Stage:
         root = _data_root(audio)/'graphics'
         vox = read_chart(chart)
         self.visuals = bool(request.get('visuals',True))
-        self.width = min(720,max(180,int(request.get('width',432))))
+        self.width = min(1080 if movie else 720,max(180,int(request.get('width',432))))
         self.height = round(self.width*16/9)
         bg, model = request.get('background',''), request.get('model','')
         if (bg or model) and request.get('renderer','gpu') == 'gpu':

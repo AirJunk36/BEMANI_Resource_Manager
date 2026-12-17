@@ -286,6 +286,20 @@ final class SongStudio: NSObject, ObservableObject {
         }
         return options()
     }
+    func chartMovieInput(_ display:ChartTuning.Display) async throws -> (Backend,[String:Any]) {
+        guard !busy else { throw BackendError(message:"正在准备预览…") }
+        let worker = try await connect()
+        var args = arguments()
+        args["context_path"] = worker.context["context_path"]
+        if isSDVX {
+            args["sdvx_run"] = sdvxEffects ? SDVXAudioRun(display)?.request : nil
+        } else if showsVisuals {
+            args["options"] = try await videoArguments(worker)
+            args["gauge"] = liveGauge
+        }
+        return (worker.backend,args)
+    }
+
     private func loadPreviewAudio(_ worker: BackgroundCore) async throws -> String? {
         let selection = audioSelection
         let result = try await worker.decoded(PreviewInfo.self,"prepare_song",arguments())

@@ -201,6 +201,7 @@ struct SDVXProfileOptions: View {
     @Published private(set) var version = 0
     private(set) var images: SDVXSkin?
     private(set) var activeCrew = 0
+    func waitForLoad() async { await job?.value }
     private var job: Task<Void,Never>?
     private struct Key: Equatable {
         let path: String, version, avatar, rank, title: Int

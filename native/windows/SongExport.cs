@@ -14,7 +14,7 @@ public sealed record SongInfo(List<SongBank> Banks, string Bank, List<SongChart>
     bool Sdvx = false, int? Default_chart = null);
 
 // Owns the native player and one cancellable media worker for this dialog.
-internal sealed class SongStudioPane : Grid, IDisposable
+internal sealed partial class SongStudioPane : Grid, IDisposable
 {
     private readonly string home, renderMode;
     private readonly bool previewOnly;
@@ -310,6 +310,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
         if (!previewOnly || chartPreview.IsChecked != true || charts.SelectedItem is not SongChart choice) return;
         if (chartPanel is null) {
             chartPanel=new(player,preferences:chartPreferences,home:home,audioFX:chartEffects,closePreview:()=>chartPreview.IsChecked=false);
+            chartPanel.EnableExport(initializePicker,ChartMovieName,ExportChart);
             chartPanel.LoopModeChanged+=ApplyLoopMode;
             chartPanel.JudgmentChanged+=UpdateChartAudio;
             stage.Children.Add(chartPanel);

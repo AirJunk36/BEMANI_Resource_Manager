@@ -282,7 +282,7 @@ internal sealed partial class SdvxStage
         lastSecond=-1;
     }
 
-    internal async void ConfigureProfile(SdvxCatalog data,SdvxTheme? next,SdvxProfile value,Backend? core) {
+    private async Task ConfigureProfile(SdvxCatalog data,SdvxTheme? next,SdvxProfile value,Backend? core) {
         if (next is null || core is null) { ClearProfile(); return; }
         var key=new ProfileKey(data.Audio,next.Id,value.Avatar,value.Rank,value.ShowId ? value.Id : "",
             value.ShowVF ? value.VF : -1,value.ChallengeFor(next.Id),value.RetryFor(next.Id),

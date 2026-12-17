@@ -69,7 +69,7 @@ briefly while it loads.
 
 ## Validation
 
-The core suite passed 309 tests on macOS using local IIDX and SDVX fixtures.
+The core suite passed 314 tests on macOS using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
 A rotation scan found 17,388 single spins and 34 triple spins. It counted

@@ -20,7 +20,7 @@ internal sealed partial class SdvxStage
     private readonly ScaleTransform pulse=new();
     private readonly Dictionary<string,WriteableBitmap> hudImages=[];
     private readonly Dictionary<string,Image> hudParts=[];
-    private readonly TranslateTransform pointShift=new(),gaugeShift=new(),timingShift=new();
+    private readonly TranslateTransform pointShift=new(),gaugeShift=new();
     private readonly Image[] gaugeDigits=Digits();
     private readonly Image[] scoreDigits=Digits(),tailDigits=Digits(),bestDigits=Digits(),extraDigits=Digits(),deltaDigits=Digits();
     private double[]? lastScore;
@@ -100,8 +100,6 @@ internal sealed partial class SdvxStage
                 hudParts[name]=piece;
                 hud.Children.Add(piece);
             }
-            earlyLate.RenderTransform=earlyGlow.RenderTransform=timingShift;
-            foreach (var digit in msDigits) digit.RenderTransform=timingShift;
             hud.Children.Add(earlyLate);
             hud.Children.Add(earlyGlow);
             foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
@@ -236,12 +234,12 @@ internal sealed partial class SdvxStage
 
     private void CueDigits(Image[] digits,string field,string text,string color) {
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
-        double right=x+w;
+        double right=x+w,advance=digits==msDigits ? w/4.5 : h;
         for (int i=0;i<digits.Length;i++) {
             var view=digits[i];
             if (i>=text.Length) { view.Source=null; continue; }
             char c=text[^(i+1)];
-            double width=h*(c=='.' ? .29 : c=='m' ? .86 : .67);
+            double width=advance*(c=='.' ? .29 : c=='m' ? .86 : .67);
             right-=width;
             view.Source=hudImages.GetValueOrDefault("cue_"+color+"_"+c);
             Place(view,right,y,width,h);
@@ -249,8 +247,6 @@ internal sealed partial class SdvxStage
     }
 
     private void ShowTiming(SdvxDisplay style,double time) {
-        double shift=(3-style.JudgmentPosition)*32;
-        if (timingShift.Y!=shift) timingShift.Y=shift;
         int threshold=style.Timing*style.Milliseconds==0 ? Math.Max(style.Timing,style.Milliseconds) : Math.Min(style.Timing,style.Milliseconds);
         var sample=layout?.Layout?.GetValueOrDefault("early_pulse");
         double duration=sample is { Length:>=4 } ? ((sample.Length-1)/3)/sample[0] : 1;
@@ -262,16 +258,18 @@ internal sealed partial class SdvxStage
             int grade=(int)(hit?[1] ?? -1);
             bool early=style.Judgment==0 ? !style.Late : hit?[2]<0;
             string label=early ? "early" : "late",color=early!=style.InvertTiming ? "red" : "blue";
-            if (style.Timing>0 && grade>=style.Timing &&
-                layout?.Layout?.GetValueOrDefault(label) is [double x,double y,double w,double h]) {
+            bool word=style.Timing>0 && grade>=style.Timing;
+            bool offset=style.Milliseconds>0 && grade>=style.Milliseconds;
+            if (word && layout?.Layout?.GetValueOrDefault(offset ? label+"_pair" : label)
+                is [double x,double y,double w,double h]) {
                 earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
                 Place(earlyLate,x,y,w,h);
                 earlyCurve=layout.Layout.GetValueOrDefault(label+"_pulse");
                 if (earlyCurve is { Length:>=4 }) earlyGlow.Source=earlyLate.Source;
             }
-            string ms=style.Milliseconds>0 && grade>=style.Milliseconds ?
+            string ms=offset ?
                 (early ? "-" : "+")+(Math.Abs(hit![2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms" : "";
-            CueDigits(msDigits,"timing_ms",ms,color);
+            CueDigits(msDigits,word ? "timing_ms_pair" : "timing_ms",ms,color);
         }
         if (hit is null) return;
         double age=time-hit[0],alpha=Math.Clamp((duration-age)*10,0,1);
@@ -287,7 +285,7 @@ internal sealed partial class SdvxStage
     internal void DrawHud(ChartTimeline data,double time,double duration,ChartTuning tuning,
                           double bpm,double scroll,ChartVisuals visual) {
         var style=tuning.Display;
-        if (!Transitioning && layout is not null && theme?.Id>=5) {
+        if (!Offline && !Transitioning && layout is not null && theme?.Id>=5) {
             double boundary=data.Play_end>0 ? data.Play_end : duration;
             if (style.Ending && time>0.5 && time<boundary && boundary-time<8)
                 PrepareTransition(EndingResult(data,tuning,boundary));
@@ -354,7 +352,7 @@ internal sealed partial class SdvxStage
         double elapsed=count>0 ? time-(frame?[0] ?? times![hits-1]) : double.PositiveInfinity;
         double scale=1+.06*Math.Max(0,1-elapsed/.085);
         if (pulse.ScaleX!=scale) pulse.ScaleX=pulse.ScaleY=scale;
-        ShowTiming(style,time);
+        ShowTiming(style,wanted);
     }
 
     private (string? Result,int Crew)? prepared;
@@ -460,10 +458,11 @@ internal sealed partial class SdvxStage
         public void Dispose() { clock.Stop(); CloseSound(); }
     }
 
+    internal double TransitionTime => transitionClock?.Seconds ?? 0;
     internal bool TransitionPaused => transitionClock?.Paused==true;
     internal void PauseTransition(bool pause) {
         transitionClock?.Pause(pause);
-        if (!Ending) redrawIntro();
+        redrawIntro();
     }
 
     internal void CancelTransition() {
@@ -538,7 +537,7 @@ internal sealed partial class SdvxStage
                     fps=Math.Clamp(frame.Clip_fps ?? 60,1,240);
                     await clock.Start(frame.Audio_path,player,token);
                     first=false;
-                    if (!Ending) redrawIntro();
+                    redrawIntro();
                 } else latency=latency*.75+Math.Min(.025,Stopwatch.GetElapsedTime(started).TotalSeconds)*.25;
                 double wait=(Math.Floor(time*fps)+1)/fps-latency-clock.Seconds;
                 if (wait>0) await Task.Delay(TimeSpan.FromSeconds(wait),token);

@@ -34,7 +34,7 @@ internal sealed class ChartTrack(double[][] events)
 
 // Only the chart follows the display refresh. Publishing the playback clock to
 // the whole window would invalidate the settings panel on every frame.
-internal sealed class ChartPanel : Grid, IDisposable
+internal sealed partial class ChartPanel : Grid, IDisposable
 {
     private static SolidColorBrush Brush(byte r, byte g, byte b, byte alpha=255) =>
         new(Color.FromArgb(alpha,r,g,b));
@@ -91,6 +91,7 @@ internal sealed class ChartPanel : Grid, IDisposable
     internal ComboBox? AudioRate { get; }
     internal Slider Seek => seek;
     internal double Position { get; private set; } = -1;
+    internal double ScenePosition { get; private set; } = -1;
     internal ChartTimeline? Timeline { get; private set; }
 
     internal ChartPanel(MediaPlayer player, bool playButton=false, Dictionary<string,ChartTuning>? preferences=null,string? home=null,CheckBox? audioFX=null,Action? closePreview=null) {
@@ -134,7 +135,9 @@ internal sealed class ChartPanel : Grid, IDisposable
             ChangeSettings(true);
         };
         header.Children.Add(side); SetColumn(bpm,1); header.Children.Add(bpm);
-        SetColumn(settings,2); header.Children.Add(settings); Children.Add(header);
+        SetColumn(settings,2); header.Children.Add(settings);
+        header.ColumnDefinitions.Add(new() { Width=GridLength.Auto });
+        SetColumn(movieButton,3); header.Children.Add(movieButton); Children.Add(header);
         plots.Children.Add(image);
         field.Children.Add(plots);
         labels.RenderTransform=labelOffset;
@@ -197,6 +200,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         AutomationProperties.SetName(settings,Tr("谱面设置")); ToolTipService.SetToolTip(settings,Tr("谱面设置"));
         AutomationProperties.SetName(side,Tr("侧别")); ToolTipService.SetToolTip(side,Tr("侧别"));
         AutomationProperties.SetName(seek,Tr("播放进度"));
+        AutomationProperties.SetName(movieButton,Tr("导出谱面预览…")); ToolTipService.SetToolTip(movieButton,Tr("导出谱面预览…"));
         if (AudioRate is not null) AudioRates.Localize(AudioRate);
         SetIcon(play,playing==true ? Symbol.Pause : Symbol.Play,Tr(playing==true ? "暂停" : "播放"));
         SetIcon(mute,muted==true ? Symbol.Mute : Symbol.Volume,Tr(muted==true ? "取消静音" : "静音"));
@@ -205,7 +209,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         button.Content=new SymbolIcon(icon);
         ToolTipService.SetToolTip(button,text); AutomationProperties.SetName(button,text);
     }
-    private bool CanDock => Timeline?.Sdvx==true && ActualWidth>=466;
+    private bool CanDock => !offline && Timeline?.Sdvx==true && ActualWidth>=466;
     internal void ShowSettings() {
         if (CanDock) { folded=false; SidebarLayout(); }
         else flyout.ShowAt(settings);
@@ -285,11 +289,13 @@ internal sealed class ChartPanel : Grid, IDisposable
     }
     internal void SetData(ChartTimeline? data, string? error = null,Backend? skinCore=null) {
         if (disposed) return;
+        exportJob?.Cancel();
+        movieButton.Visibility=data is not null && !offline ? Visibility.Visible : Visibility.Collapsed;
         skinWorker=skinCore;
         flyout.Hide(); Options=null;
         stage.Clear(); sidebar.Content=null; sidebar.Visibility=Visibility.Collapsed;
         resultClip=null; audioEnded=false;
-        StopClock(); Timeline=data; Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
+        StopClock(); Timeline=data; ScenePosition=Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
         image.Source=null; surface.Dispose();
         labels.Children.Clear(); labels.ColumnDefinitions.Clear();
         notes=lasers=null;
@@ -300,7 +306,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         SizePortrait();
         if (data is null) { SyncLoopMode(); return; }
         Tuning=preferences.GetValueOrDefault(data.Layout) ?? new(data.Layout);
-        Tuning.Anchor=null;
+        if (!offline) Tuning.Anchor=null;
         if (data.Sdvx) Tuning.MatchStage(data.Stage);
         SyncLoopMode();
         RefreshLanguage();
@@ -358,6 +364,7 @@ internal sealed class ChartPanel : Grid, IDisposable
     internal bool TransitionPaused => stage.TransitionPaused;
     private Task<bool>? resultClip;
     private bool audioEnded;
+    private double tailStart;
     internal void PauseTransition(bool value) {
         if (TransitionPaused==value) return;
         stage.PauseTransition(value);
@@ -371,6 +378,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         audioEnded=false;
     }
     internal Task<bool> ShowEnding() {
+        if (!audioEnded) tailStart=stage.Ending ? stage.TransitionTime : 0;
         audioEnded=true;
         if (resultClip!=null) return resultClip;
         if (disposed || Transitioning || Timeline is not { Sdvx:true } chart || !Tuning.Display.Ending)
@@ -401,7 +409,7 @@ internal sealed class ChartPanel : Grid, IDisposable
     }
 
     private void Draw(bool force) {
-        if (disposed || Timeline is not { } data || notes is null || lasers is null || !IsLoaded) return;
+        if (offline || disposed || Timeline is not { } data || notes is null || lasers is null || !IsLoaded) return;
         var session = player.PlaybackSession;
         double time = audioEnded && stage.Ending ? session.NaturalDuration.TotalSeconds : session.Position.TotalSeconds;
         if (data.Sdvx && data.Play_end>0 && !Transitioning && !audioEnded) {
@@ -413,7 +421,8 @@ internal sealed class ChartPanel : Grid, IDisposable
                 resultClip=stage.ShowTransition(player,data,Tuning,time);
         }
         double intro=stage.IntroRemaining;
-        bool active = session.PlaybackState == MediaPlaybackState.Playing || (intro>0 && !TransitionPaused);
+        bool scrolling = (intro>0 || stage.Ending) && !TransitionPaused;
+        bool active = session.PlaybackState == MediaPlaybackState.Playing || scrolling;
         if (rendering!=active) {
             StopClock();
             if (active) { CompositionTarget.Rendering+=OnRendering; rendering=true; }
@@ -425,7 +434,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         }
         double duration=session.NaturalDuration.TotalSeconds;
         bool changed = seek.IsEnabled != (duration>0) || (duration>0 && seek.Maximum!=duration);
-        if (!force && !changed && time == Position && (intro<=0 || TransitionPaused)) return;
+        if (!force && !changed && time == Position && !scrolling) return;
         syncing=true;
         try {
             if (changed) {
@@ -438,9 +447,16 @@ internal sealed class ChartPanel : Grid, IDisposable
                 timecode.Text=$"{session.Position:m\\:ss} / {session.NaturalDuration:m\\:ss}";
             }
         } finally { syncing=false; }
+        double sceneTime=audioEnded && stage.Ending
+            ? time+Math.Max(0,stage.TransitionTime-tailStart)*session.PlaybackRate : time;
+        DrawFrame(data,force,time,sceneTime,intro,duration,XamlRoot?.RasterizationScale ?? 1);
+    }
+
+    private void DrawFrame(ChartTimeline data,bool force,double time,double sceneTime,double intro,double duration,double scale) {
+        if (notes is null || lasers is null) return;
         double width=field.ActualWidth, height=field.ActualHeight;
         if (width < 20 || height < 8) return;
-        Position=time;
+        Position=time; ScenePosition=sceneTime;
         bool sdvx=data.Sdvx;
         var clock=data.Segment(time);
         double current=clock[2], scroll=clock[3]*60;
@@ -454,14 +470,13 @@ internal sealed class ChartPanel : Grid, IDisposable
             number.Text=scroll==0 ? "STOP" : sdvx ? $"LS {value:0.00}" : $"{value:0}";
             Options?.SetTempo(current);
         }
-        double scale=XamlRoot?.RasterizationScale ?? 1;
         surface.Resize(width,height,scale);
         if (image.Source!=surface.Bitmap) {
             image.Source=surface.Bitmap;
             image.Width=width; image.Height=height;
         }
         double mediaTime=time;
-        if (sdvx && intro>0) time=-intro;
+        if (sdvx) time=intro>0 ? -intro : sceneTime;
         var visual=data.Effects(time,Tuning.ChartVisuals);
         if (sdvx) {
             double brightness=Tuning.Display.Immersive ? 1 : 1-.4*Math.Clamp(-visual.Hud,0,1);
@@ -473,7 +488,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
         var view=data.View(time,Tuning.TrackMotion,stage.Run);
         if (sdvx) {
-            stage.Update(mediaTime,duration,Tuning);
+            stage.Update(sceneTime,duration,Tuning);
             stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
             // Zoom about the judgement line, then spin the playable field.
             // Fitting the axis-aligned bounding box made spins shrink the lane.
@@ -498,13 +513,13 @@ internal sealed class ChartPanel : Grid, IDisposable
 
     public void Dispose() {
         if (disposed) return;
-        disposed=true; StopClock(); flyout.Hide(); Options=null;
+        disposed=true; exportJob?.Cancel(); StopClock(); flyout.Hide(); Options=null;
         stage.Dispose(); sidebar.Content=null;
         image.Source=null; surface.Dispose();
     }
 }
 
-internal sealed class BmsChartPreview : Grid, IDisposable
+internal sealed partial class BmsChartPreview : Grid, IDisposable
 {
     private readonly MediaPlayer player = new() { AutoPlay=false };
     private readonly TextBlock status = new() { Text=Tr("正在准备音频…"), TextWrapping=TextWrapping.Wrap, VerticalAlignment=VerticalAlignment.Center };
@@ -513,10 +528,12 @@ internal sealed class BmsChartPreview : Grid, IDisposable
     internal ChartPanel Chart { get; }
     internal MediaPlayer Player => player;
 
-    public BmsChartPreview() {
+    public BmsChartPreview(Action<object>? initializePicker=null) {
         RowDefinitions.Add(new());
         RowDefinitions.Add(new() { Height=GridLength.Auto });
         Chart = new(player,playButton:true); Children.Add(Chart);
+        if (initializePicker is not null)
+            Chart.EnableExport(initializePicker,()=>ExportName(System.IO.Path.GetFileNameWithoutExtension(source)+"_chart","chart"),ExportChart);
         player.MediaOpened += (_,_) => DispatcherQueue.TryEnqueue(() => {
             if (!disposed) player.PlaybackSession.PlaybackRate=AudioRates.Selected(Chart.AudioRate!);
         });
@@ -524,6 +541,7 @@ internal sealed class BmsChartPreview : Grid, IDisposable
     }
     internal async Task Load(string home, string path) {
         if (disposed || worker is not null) return;
+        source=path;
         var args=new Dictionary<string,object> { ["path"]=path };
         try {
             worker = new Backend(home,background:true);

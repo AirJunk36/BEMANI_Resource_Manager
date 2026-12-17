@@ -110,6 +110,12 @@ class HudTests(unittest.TestCase):
             self.assertTrue(samples[3*rate//4].any())
             self.assertFalse(samples[rate:rate+rate//4].any())
             self.assertTrue(samples[3*rate//2].any())
+            for outcome in ('complete','crash'):
+                path=transition_sound(self.data,7,outcome,self.tmp,2,1,cue_delay=.75)
+                with wave.open(str(path)) as wav:
+                    samples=np.frombuffer(wav.readframes(2*rate),dtype='<i2').reshape(-1,2)
+                self.assertFalse(samples[:rate].any())
+                self.assertTrue(samples[round(rate*1.1)].any())
 
     def test_missing_or_silent_navigator_uses_next_candidate(self):
         from iidxviewer.sdvx import _audible
@@ -311,6 +317,24 @@ class HudTests(unittest.TestCase):
                              'gauge_fill_effective','gauge_tag','gauge_permissive','score','score_ex',
                              'score_only_ex','score_0','score_9','score_small_0','score_small_9'):
                     self.assertIn(name, sprites)
+                x,y,w,h = layout['chain']
+                cx = x+w/2
+                offset,top,width,height = layout['timing_ms']
+                self.assertAlmostEqual(offset+width/2-cx,93)
+                self.assertAlmostEqual(y+h/2-top-height/2,32)
+                self.assertLess(top+height,y)
+                right = layout['timing_ms_pair']
+                for word in ('early','late'):
+                    solo = layout[word]
+                    pair = layout[word+'_pair']
+                    self.assertAlmostEqual(solo[0]+solo[2]/2,cx,delta=5)
+                    peak = max(layout[word+'_pulse'][3::3])
+                    for _,ty,_,th in (solo,pair):
+                        self.assertLessEqual(ty+th*(1+peak)/2,y-7.99)
+                    self.assertLessEqual(pair[0]+pair[2],cx)
+                    self.assertGreater(right[0],cx)
+                    self.assertLess(right[0],offset)
+                    self.assertAlmostEqual(pair[1]+pair[3]/2,right[1]+right[3]/2,delta=3)
                 for key in ('score_number','score_extra','score_chain'):
                     x,y,w,h = layout[key]
                     left,top,width,height = layout['score_ex']
@@ -372,17 +396,27 @@ class HudTests(unittest.TestCase):
                         good = self.check_seek(Ending(audio, version), durations['complete'])
                         bad = self.check_seek(Ending(audio, version, 'crash'), durations['crash'])
                         self.assertNotEqual(good, bad)
+                        for outcome in ('complete','crash'):
+                            with closing(TransitionSequence(audio,version,outcome)) as seq:
+                                self.assertAlmostEqual(seq.duration,.75+durations[outcome])
+                                seq.prepare(self.tmp,0)
+                                self.assertFalse(any(seq.render(0).constBits()))
+                                self.assertIsNone(seq.render(.6))
+                                self.assertFalse(any(seq.render(0).constBits()))
+                                self.assertIsNotNone(seq.render(.75))
+                                self.assertTrue(any(seq.render(1.35).constBits()))
                         if 'ultimate' in durations:
-                            with closing(TransitionSequence(audio,version,'ultimate')) as seq:
+                            with closing(TransitionSequence(audio,version,'ultimate',size=(480,854))) as seq:
                                 self.assertEqual(seq.fps,120 if version >= 6 else 60)
                                 self.assertAlmostEqual(seq.duration,durations['ultimate']+1/3+durations['complete'])
                                 seq.prepare(self.tmp,0)
                                 opening=seq.render(0)
-                                self.assertIsNotNone(opening)
+                                self.assertEqual((opening.width(),opening.height()),(480,854))
                                 spacer = seq.render(seq.award_end+.05)
+                                self.assertEqual(spacer.size(),opening.size())
                                 self.assertFalse(any(spacer.constBits()))
                                 self.assertIsNone(seq.render(seq.split-.01))
-                                self.assertIsNotNone(seq.render(seq.split))
+                                self.assertEqual(seq.render(seq.split).size(),opening.size())
                                 self.assertEqual(seq.render(0),opening)
                                 self.assertIsNotNone(seq.render(seq.split))
                         if version==5:

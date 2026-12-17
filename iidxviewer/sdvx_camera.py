@@ -91,7 +91,11 @@ def _roll(modes, manual, left, right, end):
     epsilon = 1/127
     mode = direction = index = 0
     returning = False
-    smoothed = angle = 0.
+    smoothed = angle = tilt = velocity = 0.
+    # A damped response keeps the authored slew speed on ramps without
+    # changing velocity discontinuously when reaching a stop or reversing.
+    frequency, damping = 64., .48
+    stiffness, drag = frequency*frequency, 2*damping*frequency
     for frame in range(math.ceil(end * hz) + 1):
         t = frame / hz
         while index < len(modes) and modes[index][0] <= t:
@@ -101,17 +105,11 @@ def _roll(modes, manual, left, right, end):
             index += 1
         cue = manual.at(t, None)
         if cue is None:
-            # Only the automatic follower is amplified. Authored tilt, locked
-            # rotation and the stronger tilt modes retain their own magnitudes.
-            target = (left.at(t) + right.at(t, 1.) - 1.) * (1 if mode else 1.50)
+            target = left.at(t) + right.at(t, 1.) - 1.
         else:
             target = -cue * (1. if mode or returning else 2.375)
         easing = abs(target) < epsilon
-        if cue is None and mode == 0 and not returning:
-            # Fast response to a lane change, gentler recovery after release.
-            rate = 1.8 if easing else 5.25
-        else:
-            rate = .9375 if easing else 3.75
+        rate = .9375 if easing else 3.75
         smoothed = _follow(smoothed, target, rate * (2 if cue is not None else 1) / hz)
         if easing and abs(smoothed) < epsilon:
             smoothed = 0.
@@ -128,7 +126,14 @@ def _roll(modes, manual, left, right, end):
                 returning = False
         else:
             angle = degrees
-        yield t, angle
+        if cue is not None or mode or returning:
+            tilt, velocity = angle, 0.
+        elif velocity or angle != tilt:
+            velocity += (stiffness*(angle-tilt) - drag*velocity) / hz
+            tilt += velocity/hz
+            if abs(angle-tilt) < .0001 and abs(velocity) < .005:
+                tilt, velocity = angle, 0.
+        yield t, tilt
 
 
 def spin_events(chart):
@@ -197,10 +202,11 @@ def camera_path(chart, lasers, end):
     left, right = (_Curve([(a, b, x, y) for a, b, lane, x, y in lasers if lane == side and b > a])
                    for side in range(2))
     manual, spin, top, bottom = (_Curve(graphs[key]) for key in ('Tilt', 'BIL_RotZ', 'CAM_RotX', 'CAM_Radi'))
-    # Keep only slope changes. This makes ordinary sustained turns cost two
-    # anchors even though the motion model runs faster than either display.
+    # Bound linear interpolation error in the spring to a fraction of a
+    # screen pixel. Preserve authored zoom, projection and spin breakpoints.
     points = []
     prior = slope = None
+    lower, upper = -math.inf, math.inf
     for t, angle in _roll(modes, manual, left, right, end):
         base = angle
         if spin.rows:
@@ -209,10 +215,19 @@ def camera_path(chart, lasers, end):
         scale = max(.68, min(1.12, 1 - .15*bottom.at(t, hold=True))) if bottom.rows else 1.
         row = (t,angle,far,scale,base) if spin.rows else (t,angle,far,scale)
         if prior is not None:
-            delta = (angle-prior[1], far-prior[2], scale-prior[3], base-prior[4] if spin.rows else 0.)
-            if slope is not None and (abs(delta[0]-slope[0]) > 1e-7 or abs(delta[3]-slope[3]) > 1e-7 or
-                                      abs(delta[1]-slope[1]) > 1e-8 or abs(delta[2]-slope[2]) > 1e-8):
+            delta = (angle-base-(prior[1]-prior[4]) if spin.rows else 0., far-prior[2], scale-prior[3],
+                     angle == prior[1])
+            span = t-points[-1][0]
+            rate = (angle-points[-1][1])/span
+            changed = slope is not None and (delta[3] != slope[3] or abs(delta[0]-slope[0]) > 1e-7 or
+                                             abs(delta[1]-slope[1]) > 1e-8 or abs(delta[2]-slope[2]) > 1e-8)
+            if changed or not lower <= rate <= upper:
                 points.append(prior)
+                lower, upper = -math.inf, math.inf
+                span = t-prior[0]
+                rate = (angle-prior[1])/span
+            tolerance = .006/span
+            lower, upper = max(lower,rate-tolerance), min(upper,rate+tolerance)
             slope = delta
         else:
             points.append(row)

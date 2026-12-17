@@ -212,6 +212,11 @@ struct MacChartPreviewSmoke {
             let still = roll.view(at:time,motion:false)
             precondition(still.angle==0 && still.deck==0)
         }
+        for time in [1.001,3.999,4.001] {
+            let pose = roll.view(at:time,motion:true)
+            precondition(abs((pose.angle*180 / .pi-2).remainder(dividingBy:360))<0.001)
+            precondition(abs(pose.deck*180 / .pi-2)<0.001)
+        }
         let miss = SDVXRun(frames:[],result:"crash",max_ex:0,misses:[[],[],[],[],[],[],[1,2]],timing:nil)
         let missed = roll.view(at:2.5,motion:true,run:miss)
         let swing = roll.view(at:14.05,motion:true)
@@ -236,8 +241,29 @@ struct MacChartPreviewSmoke {
         precondition(AudioRatePicker.rates == [0.5,0.75,1,1.25,2])
     }
 
+    static func checkResultClock() async throws {
+        let clip = SDVXClipTransport(), player = AVPlayer()
+        clip.begin(ending:true,tail:player)
+        try await clip.start(nil,duration:2,player:player)
+        try await Task.sleep(for:.milliseconds(40))
+        precondition(clip.sceneTime(120,rate:2) == 120)
+        clip.songFinished()
+        try await Task.sleep(for:.milliseconds(60))
+        clip.setPaused(true)
+        let frozen = clip.sceneTime(120,rate:2)
+        precondition(frozen > 120.08)
+        try await Task.sleep(for:.milliseconds(50))
+        precondition(clip.sceneTime(120,rate:2) == frozen)
+        clip.setPaused(false)
+        try await Task.sleep(for:.milliseconds(40))
+        precondition(clip.sceneTime(120,rate:2) > frozen+0.04)
+        clip.stop()
+        precondition(clip.sceneTime(0,rate:1) == 0)
+    }
+
     static func main() async throws {
         try checkScroll()
+        try await checkResultClock()
         for mode in ["excessive", "maxxive"] {
             var gauge = SDVXGauge(mode:mode,ars:true,automatic:false,percent:1)
             gauge.update()
@@ -544,6 +570,28 @@ struct MacChartPreviewSmoke {
         await session.load(home:model.home,path:path.path)
         guard session.ready, let track = session.timeline?.notes else { fatalError(session.error) }
         precondition(track.visible(from:0.5,to:0.9).first == [0,1,1])
+        if let data=session.timeline {
+            let source = ChartMovieSource.bms(session,path.path)
+            let tuning = ChartTuning(layout:data.layout)
+            let (worker,args) = try await source.input(tuning.display)
+            let target = folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent+".mp4")
+            defer { try? FileManager.default.removeItem(at:target) }
+            let position = session.player.currentTime().seconds
+            var fraction = 0.0
+            try await ChartMovie.render(data,tuning:tuning,backend:worker,options:args,target:target,size:480,fps:60,rate:2) {
+                precondition($0 >= fraction && $0 <= 1)
+                fraction = $0
+            }
+            let movie = AVURLAsset(url:target)
+            let tracks = try await movie.loadTracks(withMediaType:.video)
+            let sound = try await movie.loadTracks(withMediaType:.audio)
+            precondition(tracks.count == 1 && sound.count == 1 && fraction == 1)
+            let size = try await tracks[0].load(.naturalSize)
+            let length = try await movie.load(.duration).seconds
+            precondition(size == CGSize(width:854,height:480) && length > 1 && length < 3)
+            precondition(abs(session.player.currentTime().seconds-position)<0.01)
+            print("PASS BMS chart movie \(size), \(length)s with audio")
+        }
         session.stop()
         precondition(session.player.currentItem == nil)
         host.rootView = AnyView(BmsChartPreview(home:model.home,path:path.path))

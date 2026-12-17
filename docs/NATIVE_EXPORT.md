@@ -1,10 +1,11 @@
-# Native material export · Beta2
+# Native material export
 
 - Images and atlases retain their source dimensions.
 - A frame PNG trims transparent outer margins without resizing its pixels.
 - PNG sequences, WebP, GIF and animation MP4 use one rectangle covering the animation's content and movement. Frames keep the same dimensions and origin throughout the animation.
 - Standalone animation and video GIF exports use native dimensions. The preview resolution selector does not enlarge these files.
-- Full-song BGA + Layer exports continue to use the selected video resolution.
+- Full-song BGA + Layer exports use the selected video resolution.
+- [Chart videos](CHART_PREVIEW.md) have their own resolution and frame rate. SDVX uses portrait orientation. IIDX and BMS use landscape.
 
 Odd-sized animation MP4 files use software H.264 4:4:4 to preserve their exact width and height. Playback requires a player supporting this H.264 format. Even-sized exports retain the existing encoder path.
 

@@ -170,7 +170,13 @@ final class SDVXClipTransport: ObservableObject {
     private weak var scheduledItem: AVPlayerItem?
     private var previousWaits = true
     var scheduled: Bool { scheduledPlayer != nil }
-    var scrolling: Bool { !ending && origin != nil }
+    var scrolling: Bool { origin != nil }
+    private var audioEnd: Double?
+
+    func sceneTime(_ media: Double, rate: Double) -> Double {
+        guard active, ending, let audioEnd else { return media }
+        return media + max(0,elapsed-audioEnd)*rate
+    }
     var elapsed: Double {
         guard let origin else { return offset }
         return max(offset,CACurrentMediaTime()-origin)
@@ -183,10 +189,12 @@ final class SDVXClipTransport: ObservableObject {
     func begin(ending: Bool, tail: AVPlayer? = nil) {
         self.ending = ending
         self.tail = tail
+        audioEnd = ending && tail == nil ? 0 : nil
         active = true
     }
 
     func songFinished() {
+        if ending && audioEnd == nil { audioEnd = elapsed }
         tail = nil
         resumeTail = false
     }
@@ -451,6 +459,20 @@ final class SDVXHUD {
         return result
     }
 
+    func movieOptions(_ display:ChartTuning.Display) async throws -> [String:Any] {
+        await job?.value
+        await performance.waitForLoad()
+        await profile.waitForLoad()
+        try Task.checkCancellation()
+        guard let atlas else { return [:] }
+        var options:[String:Any] = ["ready":display.ready && atlas.readySeconds > 0,
+                                    "crew":profile.activeCrew]
+        if display.ending && atlas.endSeconds > 0 {
+            options["result"] = outcome(display)
+        }
+        return options
+    }
+
     private func prepare(_ result:String?) {
         guard let worker, let atlas, version >= 5 else { return }
         let crew = result == nil ? 0 : profile.activeCrew
@@ -655,8 +677,9 @@ final class SDVXHUD {
         func coloredNumber(_ text:String, _ name:String, _ color:String, alpha:Double = 1) {
             guard let r = box(name) else { return }
             var x = r.maxX
+            let advance = name.hasPrefix("timing_ms") ? r.width/4.5 : r.height
             for c in text.reversed() {
-                let w = r.height*(c == "." ? 0.29 : c == "m" ? 0.86 : 0.67)
+                let w = advance*(c == "." ? 0.29 : c == "m" ? 0.86 : 0.67)
                 x -= w
                 draw("cue_"+color+"_"+String(c),CGRect(x:x,y:r.minY,width:w,height:r.height),alpha:alpha)
             }
@@ -668,16 +691,15 @@ final class SDVXHUD {
             let duration = pulse.map { Double(($0.count-1)/3)/$0[0] } ?? 1
             if style.showJudgement, style.judgementPosition > 1,
                let hit = run?.feedback(time,threshold:threshold,duration:duration) {
-                ctx.saveGState()
-                ctx.translateBy(x:0,y:Double(3-style.judgementPosition)*32)
-                defer { ctx.restoreGState() }
                 let grade = Int(hit[1])
+                let word = style.timing > 0 && grade >= style.timing
+                let offset = style.milliseconds > 0 && grade >= style.milliseconds
                 let early = style.judgement == "near" ? style.nearEarly : hit[2] < 0
                 let color = early != style.invertTiming ? "red" : "blue"
                 let age = time-hit[0], alpha = min(1,(duration-age)*10)
-                if style.timing > 0 && grade >= style.timing {
+                if word {
                     let key = early ? "early" : "late"
-                    if let rect = box(key) {
+                    if let rect = box(offset ? key+"_pair" : key) {
                         let label = key+"_"+color
                         if let curve = hud.layout[key+"_pulse"], curve.count >= 4 {
                             let f = min(curve.count-3,1+3*Int(age*curve[0]))
@@ -689,9 +711,9 @@ final class SDVXHUD {
                         } else { draw(label,rect,alpha:alpha) }
                     }
                 }
-                if style.milliseconds > 0 && grade >= style.milliseconds {
+                if offset {
                     let ms = Int(abs(hit[2]))
-                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms","timing_ms",color,alpha:alpha)
+                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms",word ? "timing_ms_pair" : "timing_ms",color,alpha:alpha)
                 }
             }
             guard tuning.display.combo, count > 0 || version >= 5, let slot = box("count") else { return }
