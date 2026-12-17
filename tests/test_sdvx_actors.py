@@ -118,6 +118,41 @@ class BackgroundTests(unittest.TestCase):
         bg.draw(None,None,89,False)
         self.assertEqual(seen,[('bg_top',89,'in')])
 
+    def test_0404_beams_are_independent_of_the_dark_sky(self):
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.main = 'bg_all'
+        bg.roots = {'bg_all','beam_bg','beam_bg_moto'}
+        bg.events = bg.labels = []
+        seen = []
+        bg._draw = lambda p,r,key,t,cue: seen.append((key,t,cue))
+        bg.draw(None,None,4,True)
+        self.assertEqual(seen,[('bg_all',4,'normal'),('beam_bg',4,'normal')])
+
+    def test_slash_plays_once_above_lane_and_seeks_independently(self):
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.main = 'bg_all'
+        bg.roots = dict.fromkeys(('bg_all','bg_top','bg_kureha_eff'))
+        bg.roots['cutline'] = SimpleNamespace(movie=SimpleNamespace(fps=60),
+                                             timeline=SimpleNamespace(frames=range(300)))
+        bg.marks = {'cutline':{'non':0,'in':60,'in_end':130,'in1':163,'in1_end':239}}
+        bg.clips = {'cutline':SimpleNamespace(render=lambda frame,size,extra:frame)}
+        bg.events = [(2,'EX3_IN',''), (5,'EX3_IN1',''), (5.25,'IN1',''), (5.25,'EX2_IN2','')]
+        bg.labels = []
+        seen = []
+        bg._draw = lambda p,r,key,t,cue: seen.append((key,t,cue))
+        rect = SimpleNamespace(width=lambda:180,height=lambda:320)
+        for t,frame in [(1,None),(2,60),(2.5,90),(4,None),(5.5,193),(8,None),(5,163)]:
+            seen.clear()
+            bg.draw(None,rect,t,True)
+            self.assertEqual(bg.foreground,frame)
+            if t==5.5:
+                self.assertIn(('bg_top',.25,'in1'),seen)
+                self.assertIn(('bg_kureha_eff',.25,'in2'),seen)
+            if t==2.5:
+                self.assertIn(('bg_top',2.5,'in'),seen)
+        bg.draw(None,rect,5.5,False)
+        self.assertIsNone(bg.foreground)
+
     def test_root_wraps_independently_of_longer_sprites(self):
         bg = _Backdrop.__new__(_Backdrop)
         bg.roots = {'fx':SimpleNamespace(movie=SimpleNamespace(fps=120), length=7200,

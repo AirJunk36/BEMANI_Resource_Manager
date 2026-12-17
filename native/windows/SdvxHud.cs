@@ -20,7 +20,9 @@ internal sealed partial class SdvxStage
     private readonly ScaleTransform pulse=new();
     private readonly Dictionary<string,WriteableBitmap> hudImages=[];
     private readonly Dictionary<string,Image> hudParts=[];
-    private readonly TranslateTransform pointShift=new(),gaugeShift=new();
+    private readonly TranslateTransform pointShift=new(),gaugeShift=new(),songShift=new();
+    private Canvas? songWindow;
+    private double songSpeed,songHold,songTravel;
     private readonly Image[] gaugeDigits=Digits();
     private readonly Image[] scoreDigits=Digits(),tailDigits=Digits(),bestDigits=Digits(),extraDigits=Digits(),deltaDigits=Digits();
     private double[]? lastScore;
@@ -100,6 +102,22 @@ internal sealed partial class SdvxStage
                 hudParts[name]=piece;
                 hud.Children.Add(piece);
             }
+            if (atlas.Layout.GetValueOrDefault("song_window") is [double sx,double sy,double sw,double sh] &&
+                atlas.Layout.GetValueOrDefault("song_scroll") is [double speed,double hold,double gap] &&
+                hudImages.TryGetValue("song_text",out var label)) {
+                songSpeed=speed; songHold=hold; songTravel=label.PixelWidth+gap;
+                songWindow=new Canvas { Clip=new RectangleGeometry { Rect=new(0,0,sw,sh) } };
+                Place(songWindow,sx,sy,sw,sh);
+                var strip=new Canvas { RenderTransform=songShift };
+                foreach (var x in new[]{0d,songTravel}) {
+                    var line=Layer();
+                    line.Source=label;
+                    Place(line,x,0,label.PixelWidth,label.PixelHeight);
+                    strip.Children.Add(line);
+                }
+                songWindow.Children.Add(strip);
+                hud.Children.Add(songWindow);
+            }
             hud.Children.Add(earlyLate);
             hud.Children.Add(earlyGlow);
             foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
@@ -128,7 +146,7 @@ internal sealed partial class SdvxStage
         prepared=null;
         hudToken++; hudCore=null; hudRequest=null; lastStyle=null;
         loadHud=Task.CompletedTask;
-        layout=null; Overlay.Visibility=Visibility.Visible;
+        layout=null; songWindow=null; Overlay.Visibility=Visibility.Visible;
         hud.Children.Clear(); counter.Children.Clear(); hudParts.Clear(); hudImages.Clear();
         Rates=[];
         lastRate=lastFill=lastFrame=""; lastGauge=-1;
@@ -301,6 +319,7 @@ internal sealed partial class SdvxStage
         DrawProfile(tuning,time);
         if (lastStyle!=style) {
             foreach (string name in new[]{"bed","progress","point","title"}) ShowPart(name,style.ShowInfo);
+            if (songWindow!=null) songWindow.Visibility=style.ShowInfo ? Visibility.Visible : Visibility.Collapsed;
             ShowPart("jacket",style.ShowJacket);
             ShowPart("speed",style.ShowSpeed);
             foreach (var image in bpmDigits.Concat(laneDigits))
@@ -312,6 +331,10 @@ internal sealed partial class SdvxStage
             double distance=duration>0 ? width*Math.Clamp(time/duration,0,1) : 0;
             if (hudParts.TryGetValue("progress",out var bar)) bar.Clip.Rect=new(0,0,distance,height);
             pointShift.X=distance;
+            if (songWindow!=null) {
+                double titleTime=time%(songHold+songTravel/songSpeed);
+                songShift.X=-Math.Max(0,titleTime-songHold)*songSpeed;
+            }
         }
         if (style.ShowSpeed) {
             double lane=Math.Round(tuning.Readout(data,scroll),2);

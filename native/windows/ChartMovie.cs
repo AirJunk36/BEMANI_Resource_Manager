@@ -13,7 +13,7 @@ namespace IIDXResourceViewer;
 internal sealed partial class ChartPanel
 {
     private sealed record MovieFrame(int Index, double Time, double Scene_time, double Lead, PreviewReply? Background,
-        string? Token, string? Path, int Width, int Height, double Duration, int Frames);
+        string? Token, string? Path, int Width, int Height, double Duration, int Frames, MovieFrame? Next);
 
     private readonly Button movieButton=new() {
         Content=new FontIcon { Glyph="\uE74E",FontSize=14 }, MinHeight=25,MinWidth=0,Padding=new(6,3,6,3)
@@ -142,13 +142,11 @@ internal sealed partial class ChartPanel
         var target=new RenderTargetBitmap();
         byte[] pixels=new byte[w*h*4];
         using var stream=new FileStream(start.Path,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete);
-        if (stream.Length!=pixels.Length) throw new IOException("预览帧缓存大小无效");
+        if (stream.Length!=2L*pixels.Length) throw new IOException("预览帧缓存大小无效");
         using var file=MemoryMappedFile.CreateFromFile(stream,null,0,MemoryMappedFileAccess.ReadWrite,
             HandleInheritability.None,true);
         using var buffer=file.CreateViewAccessor();
-        var frame=start;
-        var args=new Dictionary<string,object> { ["token"]=id };
-        for (int index=0;index<start.Frames;index++) {
+        async Task Paint(MovieFrame frame,int index) {
             token.ThrowIfCancellationRequested();
             if (frame.Index!=index) throw new IOException("预览帧顺序错误");
             if (data.Sdvx) await stage.MovieFrame(frame.Scene_time,frame.Background,token);
@@ -175,11 +173,25 @@ internal sealed partial class ChartPanel
                     src.ReadExactly(pixels,y*w*4,w*4);
                 }
             }
-            buffer.WriteArray(0,pixels,0,pixels.Length);
-            args["index"]=index;
-            frame=await core.Request<MovieFrame>("chart_movie_frame",args);
-            if (index%10==0 || index==start.Frames-1) progress((index+1d)/start.Frames);
+            buffer.WriteArray((index%2)*pixels.Length,pixels,0,pixels.Length);
         }
+
+        await Paint(start,0);
+        var frame=start.Next;
+        var args=new Dictionary<string,object> { ["token"]=id };
+        for (int index=1;index<start.Frames;index++) {
+            token.ThrowIfCancellationRequested();
+            if (frame is null) throw new IOException("预览帧顺序错误");
+            // Prepare the next background while WinUI draws in the other slot.
+            args["index"]=index-1;
+            var pending=core.Request<MovieFrame>("chart_movie_frame",args);
+            await Task.WhenAll(pending,Paint(frame,index));
+            frame=await pending;
+            if (index%10==0) progress((double)index/start.Frames);
+        }
+        args["index"]=start.Frames-1;
+        await core.Request<MovieFrame>("chart_movie_frame",args);
+        progress(1);
     }
 }
 
@@ -212,8 +224,7 @@ internal sealed partial class SdvxStage
 
     internal async Task MovieFrame(double time,PreviewReply? art,CancellationToken token) {
         if (art is not null) {
-            var image=frames.Read(art);
-            if (Picture.Source!=image) Picture.Source=image;
+            SetArt(art);
             HasArt=true;
         }
         if (catalog?.Deck_events.Length>0) {

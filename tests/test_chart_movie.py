@@ -53,7 +53,7 @@ class ChartMovieTests(unittest.TestCase):
     def send(self, action, token, **options):
         return self.backend.dispatch(dict(method='chart_movie_'+action,token=token,**options))
 
-    def movie(self):
+    def movie(self, colors=None):
         info = self.backend.dispatch(self.request)
         token = info['token']
         times = []
@@ -62,14 +62,18 @@ class ChartMovieTests(unittest.TestCase):
                 self.assertEqual(clip.size,(info['width'],info['height']))
         self.scene_times = []
         with open(info['path'],'r+b') as handle, mmap.mmap(handle.fileno(),0) as shared:
+            size = info['width']*info['height']
+            self.assertEqual(len(shared),size*8)
             frame = info
-            pixels = b'\xff\x00\x00\xff'*(info['width']*info['height'])
             for i in range(info['frames']):
                 self.assertEqual(frame['index'],i)
                 times.append((frame['time'],frame['lead']))
                 self.scene_times.append(frame['scene_time'])
-                shared[:] = pixels
-                frame = self.send('frame',token,index=i)
+                start = (i%2)*size*4
+                pixel = colors[i] if colors else b'\xff\x00\x00\xff'
+                shared[start:start+size*4] = pixel*size
+                frame = info['next'] if not i else self.send('frame',token,index=i-1)
+            self.send('frame',token,index=i)
         self.assertFalse(self.target.exists())
         result = self.send('finish',token)
         self.assertFalse(Path(info['path']).exists())
@@ -99,6 +103,23 @@ class ChartMovieTests(unittest.TestCase):
         samples = self.decode('-ar','48000','-ac','1','-f','s16le')
         self.assertAlmostEqual(len(samples)/96000,.35,delta=.022)
         self.assertTrue(any(samples[:3000]) and any(samples[-4000:]))
+
+    def test_adjacent_frames_in_flight_keep_their_order(self):
+        for count in (1,2,7,10):
+            with self.subTest(count=count):
+                self.target = self.folder/f'{count}.mp4'
+                self.request.update(target=str(self.target))
+                with wave.open(str(self.song),'wb') as file:
+                    file.setparams((1,2,48000,0,'NONE',''))
+                    file.writeframes(b'\0\0'*(1600*count))
+                colors = [bytes((n,n,n,255)) for n in range(20,20+20*count,20)]
+                self.assertEqual(len(self.movie(colors)),count)
+                pixels = self.decode('-vf','crop=2:2:120:120','-pix_fmt','rgb24','-f','rawvideo')
+                self.assertEqual(len(pixels),count*12)
+                # Color-range tags differ across hardware and software encoders.
+                self.assertLess(pixels[0],40)
+                for previous,current in zip(pixels[::12],pixels[12::12]):
+                    self.assertGreater(current,previous+10)
 
     def test_order_cancellation_and_output_protection(self):
         self.backend.protected_roots.add(self.folder/'game')

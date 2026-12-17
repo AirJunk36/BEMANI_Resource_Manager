@@ -224,5 +224,5 @@ def vox_timeline(chart, *, static=False, path=None):
     if turns := spin_events(chart):
         result['spins'] = turns
     result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + 1.5))
-    result.update(visual_controls(chart, result['bars'], MAX_SECONDS))
+    result.update(visual_controls(chart, result['bars'], MAX_SECONDS, result['play_end']))
     return result

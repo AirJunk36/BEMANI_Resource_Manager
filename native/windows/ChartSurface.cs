@@ -124,7 +124,7 @@ internal sealed class ChartSurface : IDisposable
     private void LaserHead(SdvxSkin.Sprite tag,double x,double y,double radius) {
         double half=radius*Depth(y);
         y-=.14*half+.3;
-        double end=y+2.2*half;
+        double end=y+1.98*half;
         Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end);
     }
 
@@ -255,7 +255,7 @@ internal sealed class ChartSurface : IDisposable
             double laneAlpha=1-Math.Min(1,Math.Abs(visual.Lane));
             if (laneImage is not null) {
                 double opacity=laneAlpha*(visual.Tint>>24)/255d;
-                Texture(laneImage,0,width,0,width,cursor-cursor*.9/(1-ratio),cursor,opacity,visual.Split);
+                Texture(laneImage,0,width,0,width,cursor-cursor*.95/(1-ratio),cursor,opacity,visual.Split);
                 if ((visual.Tint&0xffffff)!=0xffffff) {
                     for (int i=0;i<tones.Length;i++) Band(Edge(i),Edge(i+1,true),0,cursor,visual.Tint|0xff000000u,opacity*.4);
                 }
@@ -367,8 +367,8 @@ internal sealed class ChartSurface : IDisposable
                 int tone=tuning.Lasers[side];
                 uint color=LaserPalette.Colors[tone];
                 var straight=skin?[ribbons[tone]];
-                bool miss=run?.Missed(side+6,time)==true;
-                var illuminated=skin?[(miss ? ribbonsMiss : ribbonsOn)[tone]] ?? straight;
+                int state=ChartTimeline.HeldLaser(time,run?.Missed(side+6,time)==true);
+                var illuminated=state==0 ? straight : skin?[(state==2 ? ribbonsMiss : ribbonsOn)[tone]] ?? straight;
                 var tag=skin?[starts[side][tone]];
                 double[] heads=data.Laser_starts is {} chains && side<chains.Length ? chains[side] : [];
                 double[][] ends=data.Laser_ends is {} tails && side<tails.Length ? tails[side] : [];
@@ -407,7 +407,7 @@ internal sealed class ChartSurface : IDisposable
                                 Texture(tipTexture,X(x1-radius,a-tip),X(x1+radius,a-tip),
                                     X(x1-radius,a-half),X(x1+radius,a-half),a-tip,a-half);
                         }
-                        Slam(x0,x1,a,radius,half,tone,skin,!lit ? 0 : miss ? 2 : 1);
+                        Slam(x0,x1,a,radius,half,tone,skin,lit ? state : 0);
                         if (tag is not null && head) LaserHead(tag,x0,a+tip,radius);
                         continue;
                     }

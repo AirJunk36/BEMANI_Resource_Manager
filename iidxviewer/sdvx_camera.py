@@ -237,7 +237,32 @@ def camera_path(chart, lasers, end):
     return [tuple(round(x, 6) for x in point) for point in points]
 
 
-def visual_controls(chart, bars, limit):
+VN_EXIT = frozenset(('LIVE2D_V2026_USAGI_OUT_FRONT','LIVE2D_V2026_USAGI_OUT_BACK',
+                     'LIVE2D_V2026_PILICA_OUT'))
+
+
+def exit_window(chart, commands, play_end=None):
+    # The three OUT commands cue the finale before the playable notes end.
+    # Only EXH/MXM write the closing camera move. Use the same sixteenth
+    # note on charts with no camera move, independently of camera zoom.
+    groups = defaultdict(set)
+    for t, value in commands:
+        if value in VN_EXIT:
+            groups[t].add(value)
+    begin = min((t for t, group in groups.items() if group == VN_EXIT), default=None)
+    if begin is None:
+        return None
+    if play_end is None:
+        from .sdvx_run import chart_buttons
+        last = max((tick+length for tick,length,_ in chart_buttons(chart)),default=0)
+        play_end = chart.seconds(max([last]+[points[-1].tick for points in chart.lasers if points]))
+    if begin <= play_end:
+        bpm = chart.bpms[bisect_right(chart.elapsed,play_end)-1]
+        return play_end,play_end+15/bpm
+    return None
+
+
+def visual_controls(chart, bars, limit, play_end=0.):
     """Compile one difficulty's visual tracks independently from audio and camera motion.
 
     Interpolate positions and lane split. Colors and bar switches are discrete.
@@ -290,7 +315,12 @@ def visual_controls(chart, bars, limit):
 
     result = {}
     if cues:
-        if windows := list(_blackouts(cues)):
+        windows = list(_blackouts(cues))
+        commands = ((t,value) for t,kind,value in cues if kind == 'LIVE2D')
+        if play_end and (fade := exit_window(chart,commands,play_end)):
+            # Stay transparent throughout the award, including the extra bars.
+            windows.append((*fade,limit+60.,limit+61.))
+        if windows:
             result['blackouts'] = windows
         result['cues'] = [dict(time=t, name=name, value=v) for t, name, v in sorted(cues, key=lambda row: row[0])]
     if manual_bars or bar_modes:

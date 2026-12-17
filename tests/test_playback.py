@@ -239,6 +239,21 @@ class SharedAndGpuTests(unittest.TestCase):
             finally:ring.close()
             self.assertFalse((Path(folder)/'preview.frames').exists())
 
+    def test_prefetch_keeps_two_background_foreground_pairs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ring = SharedFrames(folder,paired=True)
+            try:
+                def pic(n):
+                    image=QImage(2,2,QImage.Format.Format_ARGB32_Premultiplied)
+                    image.fill(0xff000000+n)
+                    return image
+                a,b = ring.write(pic(1),pic(2)),ring.write(pic(3),pic(4))
+                self.assertEqual([ring.memory[item['offset']] for item in
+                                  (a,a['foreground'],b,b['foreground'])],[1,2,3,4])
+                self.assertNotIn('foreground',ring.write(pic(5)))
+            finally:
+                ring.close()
+
     def test_preview_resolution_renderer_switch_and_cache_isolation(self):
         from iidxviewer.service import ResourceService
         p,a=fixture(timeline([[place(2)]]));a.movie.rect=(0,1920,0,1080);p.animations=[a]

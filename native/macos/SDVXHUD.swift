@@ -332,16 +332,25 @@ final class SDVXClipTransport: ObservableObject {
 
 struct SDVXPlaybackBar: View {
     let player: AVPlayer
+    let clip: SDVXClipTransport
+    let skip: () -> Void
+
+    var body: some View {
+        // Keep AVPlayerView outside the clip's update scope. Reconfiguring
+        // its native controls on the last note can stall several frames.
+        NativeMediaPlayer(player:player)
+            .overlay { SDVXClipControls(clip:clip,skip:skip) }
+    }
+}
+
+private struct SDVXClipControls: View {
     @ObservedObject var clip: SDVXClipTransport
     let skip: () -> Void
 
     var body: some View {
-        // Preserve AVPlayerView and its media pipeline across the hand-off.
-        NativeMediaPlayer(player:player)
-            .opacity(clip.active ? 0 : 1)
-            .allowsHitTesting(!clip.active)
-            .accessibilityHidden(clip.active)
-            .overlay { if clip.active { controls } }
+        controls.opacity(clip.active ? 1 : 0)
+            .allowsHitTesting(clip.active)
+            .accessibilityHidden(!clip.active)
     }
 
     private var controls: some View {
@@ -352,14 +361,14 @@ struct SDVXPlaybackBar: View {
             .accessibilityLabel(tr(clip.paused ? "播放" : "暂停"))
             .accessibilityIdentifier("sdvx.clip.playPause")
             Text(tr(clip.ending ? "结束动画" : "准备动画")).font(.callout).fixedSize()
-            TimelineView(.periodic(from:.now,by:0.1)) { _ in
+            TimelineView(.animation(minimumInterval:0.1,paused:!clip.active || clip.paused)) { _ in
                 ProgressView(value:min(clip.elapsed,clip.duration),total:max(0.1,clip.duration))
                     .tint(.white).frame(maxWidth:.infinity)
             }
             Button(tr("跳过"),action:skip).accessibilityIdentifier("sdvx.clip.skip")
         }
         .padding(.horizontal,16).frame(maxWidth:.infinity,maxHeight:.infinity)
-        .foregroundStyle(.white).buttonStyle(.borderless).background(.ultraThinMaterial)
+        .foregroundStyle(.white).buttonStyle(.borderless).background(Color(white:0.12))
     }
 }
 
@@ -379,7 +388,12 @@ final class SDVXHUD {
     private(set) var atlas: SDVXSkin?
     private(set) var readyImage: NSImage?
     private var played = false
-    private var prepared: (result:String,crew:Int)?
+    private struct PrimedClip {
+        let name: String, crew: Int
+        var frame: [String:Any]?
+        var image: NSImage?
+    }
+    private var prepared: PrimedClip?
     private weak var pausedPlayer: AVPlayer?
     private var bpmText = "", speedText = ""
     private var lastBPM = -1.0, lastSpeed = -1.0
@@ -477,17 +491,24 @@ final class SDVXHUD {
         guard let worker, let atlas, version >= 5 else { return }
         let crew = result == nil ? 0 : profile.activeCrew
         let name = result ?? "ready"
-        if prepared?.result == name && prepared?.crew == crew { return }
+        if prepared?.name == name && prepared?.crew == crew { return }
         guard (result == nil ? atlas.readySeconds : atlas.endSeconds) > 0 else { return }
-        prepared = (name,crew)
-        var request: [String:Any] = ["audio":audio,"version":version,"crew":crew,"prepare":true]
+        prepared = PrimedClip(name:name,crew:crew)
+        var request: [String:Any] = ["audio":audio,"version":version,"crew":crew,"prepare":true,"seconds":0]
         if let result { request["result"] = result }
         Task { [weak self, key] in
             guard self?.key == key else { return }
             let response = try? await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
-            guard let self, self.key == key, self.prepared?.result == name, self.prepared?.crew == crew,
+            guard let self, self.key == key, self.prepared?.name == name, self.prepared?.crew == crew,
                   self.transport.duration == 0 else { return }
             self.transport.prime(response?["audio_path"] as? String)
+            // Copy the shared ring slot now. It can be reused long before
+            // the last note, when we need the first frame and cue together.
+            if let response, let frame = try? decode(PreviewInfo.self,response),
+               let image = try? RawFrameReader().image(frame) {
+                self.prepared?.frame = response
+                self.prepared?.image = image
+            }
         }
     }
 
@@ -558,7 +579,8 @@ final class SDVXHUD {
             guard !Task.isCancelled else { return }
             defer { if !Task.isCancelled { cancelClip(resume:player.currentItem === item) } }
             guard let atlas else { return }
-            var request: [String:Any] = ["audio":audio,"version":version,"crew":profile.activeCrew]
+            let crew = result == nil ? 0 : profile.activeCrew
+            var request: [String:Any] = ["audio":audio,"version":version,"crew":crew]
             var duration: Double
             var rate = 60.0, latency = 0.0, pictureEnd = Double.infinity
             if var outcome = result {
@@ -604,12 +626,22 @@ final class SDVXHUD {
                     let instant = first ? 0 : max(0.000001,elapsed+latency)
                     request["seconds"] = instant
                     let issued = CACurrentMediaTime()
-                    let frame = try await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
+                    let frame: [String:Any]
+                    let cached = first ? prepared : nil
+                    if first { prepared = nil }
+                    var primed: NSImage?
+                    if let cached, cached.crew == crew, cached.name == (request["result"] as? String ?? "ready"),
+                       let packet = cached.frame {
+                        frame = packet
+                        primed = cached.image
+                    } else {
+                        frame = try await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
+                    }
                     try Task.checkCancellation()
                     guard player.currentItem === item, result != nil || player.rate == 0 else { return }
                     if transport.paused && !first { continue }
                     if frame["kind"] as? String == "raw" {
-                        readyImage = try reader.image(decode(PreviewInfo.self,frame))
+                        readyImage = try primed ?? reader.image(decode(PreviewInfo.self,frame))
                         if surface?.isAdvancing != true { surface?.needsDisplay = true }
                     }
                     if first {
@@ -744,6 +776,19 @@ final class SDVXHUD {
                 if let point = box("point") { draw("point",point.offsetBy(dx:distance,dy:0)) }
             }
             draw("title")
+            if let window = box("song_window"), let text = box("song_text"),
+               let scroll = hud.layout["song_scroll"], scroll.count == 3 {
+                let speed = scroll[0], hold = scroll[1], travel = text.width+scroll[2]
+                let elapsed = time.truncatingRemainder(dividingBy:hold+travel/speed)
+                let offset = max(0,elapsed-hold)*speed
+                ctx.saveGState()
+                ctx.clip(to:window)
+                draw("song_text",text.offsetBy(dx:-offset,dy:0))
+                if travel-offset < window.width {
+                    draw("song_text",text.offsetBy(dx:travel-offset,dy:0))
+                }
+                ctx.restoreGState()
+            }
         }
         func number(_ text:String,_ name:String, offset:Double = 0) {
             guard let r = box(name) else { return }

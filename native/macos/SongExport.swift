@@ -326,5 +326,7 @@ struct NativeMediaPlayer: NSViewRepresentable {
         view.updatesNowPlayingInfoCenter = false
         return view
     }
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
 }

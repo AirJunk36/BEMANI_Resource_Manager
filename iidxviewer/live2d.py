@@ -487,26 +487,44 @@ class LiveScene:
     def close(self):self.package=self.animation=self.controls=None;self.masks.clear()
     def texture(self,name):return self.package.texture(name)
     def draws(self,frame,*,continuous=False):
-        doc=self.package.archive;doc.evaluate(self.animation,frame,continuous=continuous);core=doc.core
-        width,height=core.canvas;ox,oy=core.origin;ppu=core.ppu
-        draws=[]
-        for i in range(core.count):
-            positions=core.positions[i]
-            vertices=np.concatenate((positions,core.uvs[i]),axis=1)[core.indices[i]]
-            color=core.multiply[i];screen=core.screen[i]
-            # Cubism screen tint is c + screen - c*screen.
-            multiply=(float(color[0]*(1-screen[0])),float(color[1]*(1-screen[1])),float(color[2]*(1-screen[2])),float(core.opacity[i]*doc.opacity))
-            draw=Draw(f'live2d/{int(core.textures[i])}',vertices,(ppu,0,0,-ppu,ox,height-oy),multiply,(float(screen[0]),float(screen[1]),float(screen[2]),0),
-                      {0:0,1:6,2:5}.get(int(core.flags[i])&3,0),(),f'root/mesh:{i}',bool(core.flags[i]&8))
-            draws.append(draw)
+        doc=self.package.archive
+        doc.evaluate(self.animation,frame,continuous=continuous)
+        core=doc.core
+        ox,oy=core.origin
+        matrix=(core.ppu,0,0,-core.ppu,ox,core.canvas[1]-oy)
         self.masks={}
+        # Cubism animates visibility as well as opacity. Filter before expanding
+        # triangles, but keep hidden meshes that supply an active clipping mask.
+        visible=(core.opacity>0) & (core.visible!=0) & ((core.dynamic&1)!=0)
+        if not visible.any():
+            return []
+        order=np.argsort(core.orders,kind='stable')
+        rgb=core.multiply[:,:3]*(1-core.screen[:,:3])
+        alpha=core.opacity*doc.opacity
+        geometry={}
+        def mesh(i,mask=False):
+            if i not in geometry:
+                source=np.concatenate((core.positions[i],core.uvs[i]),axis=1)
+                geometry[i]=np.take(source,core.indices[i],axis=0)
+            flags=int(core.flags[i])
+            draw=Draw(f'live2d/{int(core.textures[i])}',geometry[i],matrix,
+                      layer=f'root/mesh:{i}',inverted_mask=bool(flags&8))
+            if not mask:
+                # Cubism screen tint is c + screen - c*screen.
+                draw.multiply=(*rgb[i].tolist(),float(alpha[i]))
+                draw.add=(*core.screen[i,:3].tolist(),0)
+                draw.blend=(0,6,5,0)[flags&3]
+            return draw
+
         result=[]
-        for i in np.argsort(core.orders,kind='stable'):
-            i=int(i);draw=draws[i]
-            if core.masks[i]:
-                from dataclasses import replace
-                group=tuple(core.masks[i]);self.masks[group]=[replace(draws[j],masks=(),multiply=(1,1,1,1),add=(0,0,0,0),blend=0) for j in group]
+        for i in order[visible[order]].tolist():
+            if self.controls is not None and not self.controls.visible(f'root/mesh:{i}'):
+                continue
+            draw=mesh(i)
+            group=core.masks[i]
+            if group:
+                if group not in self.masks:
+                    self.masks[group]=[mesh(j,mask=True) for j in group]
                 draw.masks=(group,)
-            if core.opacity[i]>0 and core.visible[i] and (core.dynamic[i]&1) and (self.controls is None or self.controls.visible(draw.layer)):
-                result.append(draw)
+            result.append(draw)
         return result

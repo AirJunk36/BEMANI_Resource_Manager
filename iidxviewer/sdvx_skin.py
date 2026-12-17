@@ -3,6 +3,7 @@ from contextlib import closing
 from hashlib import blake2s
 from pathlib import Path
 import re
+import sys
 
 
 def _data_root(audio):
@@ -252,8 +253,10 @@ def _project_lane(image, *, origin=.5):
     painter = QPainter(result)
     try:
         painter.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
-        shift = .9*w*origin
-        painter.setTransform(QTransform(.1, 0, 0, -shift/h, .1, -.9/h, shift, 0, 1))
+        # Leave room above the visible horizon, even when the lane extends
+        # behind the controller. Both native projections crop the same 95%.
+        shift = .95*w*origin
+        painter.setTransform(QTransform(.05, 0, 0, -shift/h, .05, -.95/h, shift, 0, 1))
         painter.drawImage(0, 0, image)
     finally:
         painter.end()
@@ -484,23 +487,17 @@ def _strip(image, end=.6):
     return image.copy(0,first,w,size) if vertical else image.copy(first,0,size,h)
 
 
-def _laser_profile(image, state, idle=None):
-    """Use the atlas's own falloff for every colour, including the folded ends."""
-    if state != 'on' or idle is None or idle.size()!=image.size():
-        return image
+def _laser_profile(image):
+    """Apply the same light transfer to the idle, contact and miss atlases."""
     import numpy as np
     from PySide6.QtGui import QImage
-    # The hit texture carries the bright shoulders over the base colour.
-    # Keep light premultiplied all the way to the additive compositor.
-    fmt = QImage.Format.Format_ARGB32_Premultiplied
-    pixels = image.convertToFormat(fmt)
-    base = idle.convertToFormat(fmt)
-    light = np.frombuffer(base.constBits(),np.uint8).reshape(-1,4)
-    rgba = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)
-    # Retain part of the idle light beneath ON. Adding both at full
-    # intensity clips the colour channels before a crossing or an FX hold.
-    combined = (light[:,:3].astype(np.uint16)*166+127)//255 + rgba[:,:3]
-    rgba[:,:3] = np.minimum(combined,rgba[:,3:])
+    # The regular material tints green by 0.95, independently of opacity.
+    # The 2/3 display gain is measured on dark lanes in the reference frames.
+    # Apply it once before interpolation and additive composition, preserving
+    # atlas alpha and the relative brightness of the two held phases.
+    pixels = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    rgb = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)[:,:3]
+    rgb[:] = (rgb.astype(np.uint16)*np.array((20,19,20),dtype=np.uint16)+15)//30
     return pixels
 
 
@@ -584,7 +581,8 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                 return
             if name == 'lane':
                 image = _project_lane(image)
-            elif name.startswith('notes_') and name.endswith(('_long_lp','_long_onlp','_long_offlp','_h_lp','_h_on','_h_miss')):
+            elif (sys.platform != 'win32' and name.startswith('notes_') and
+                  name.endswith(('_long_lp','_long_onlp','_long_offlp','_h_lp','_h_on','_h_miss'))):
                 # All vertical ribbons share the same vanishing point. Put
                 # the perspective in a reusable texture once for native CG.
                 from PySide6.QtCore import Qt
@@ -628,7 +626,6 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                         continue
                     textures = {item: item for item in wanted.get(name, ())}
                     textures.update(aliases.get(name, {}))
-                    idle = {}
                     for sprite, source in textures.items():
                         texture = package.texture(source)
                         if texture is not None:
@@ -644,14 +641,15 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                                     image = image.copy(8,0,120,image.height())
                                 elif sprite.startswith('notes_AD_') and sprite.endswith(('_lp','_on','_miss')):
                                     image = _strip(image)
+                                elif sprite.startswith('notes_AD_') and sprite.endswith(('_stL','_stR')):
+                                    # The marker starts at V=0.1 in bottom-origin UVs. Keep the leading stripe.
+                                    inset = round(image.height() * .1)
+                                    image = image.copy(0,0,image.width(),image.height()-inset)
                                 elif '_long_' in sprite and sprite.endswith('lp'):
                                     image = _strip(image,.8)
                             beam = sprite.startswith('notes_AD_') and sprite.endswith(('_h_lp','_h_on','_h_miss'))
                             if beam or sprite.endswith(('_w_lp','_w_on')):
-                                prefix, state = sprite.rsplit('_',1)
-                                if state == 'lp':
-                                    idle[prefix] = image
-                                image = _laser_profile(image,state,idle.get(prefix))
+                                image = _laser_profile(image)
                             append(sprite, image)
                             if beam:
                                 _corners(image, sprite.replace('_h_', '_join_'), append)

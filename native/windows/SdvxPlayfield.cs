@@ -9,6 +9,7 @@ internal sealed partial class SdvxStage
 {
     // The lane extension spins behind the rail, controller and lights.
     // Song information and the two VOL notices are in screen coordinates.
+    internal readonly Canvas Impacts=new() { IsHitTestVisible=false };
     internal readonly Canvas Front=new() { IsHitTestVisible=false }, Hints=new() { IsHitTestVisible=false };
     private readonly Image shade=Layer(), tailLeft=Layer(), tailRight=Layer();
     private readonly RectangleGeometry progressClip=new(),leftClip=new(),rightClip=new();
@@ -64,11 +65,13 @@ internal sealed partial class SdvxStage
             progress.Clip=progressClip;
             tailLeft.Clip=leftClip; tailRight.Clip=rightClip;
             foreach (var item in new FrameworkElement[]{monitor,logo,bed,progress,title,track}) Overlay.Children.Add(item);
-            foreach (var item in new[]{tailLeft,tailRight,shade}) Controller.Children.Add(item);
+            Controller.Children.Add(tailLeft); Controller.Children.Add(tailRight);
+            Front.Children.Add(shade);
             Front.Children.Add(console);
             foreach (var key in deckLights) Front.Children.Add(key);
-            foreach (var flash in flashes) Front.Children.Add(flash);
-            foreach (var group in new[]{words,releases,slams})
+            foreach (var group in new[]{flashes,words})
+                foreach (var image in group) Impacts.Children.Add(image);
+            foreach (var group in new[]{releases,slams})
                 foreach (var image in group) Front.Children.Add(image);
             Front.Children.Add(judgement);
             Front.Children.Add(railLights);
@@ -78,6 +81,7 @@ internal sealed partial class SdvxStage
             Hints.Children.Add(hud);
             Hints.Children.Add(profileLayer);
             Controller.RenderTransform=laneCamera;
+            Impacts.RenderTransform=impactCamera;
             Front.RenderTransform=deckCamera;
         }
         unit=w/1080; center=w/2;
@@ -86,8 +90,7 @@ internal sealed partial class SdvxStage
         double anchor=HasDeck ? tuning.TrackPosition/100 : .75;
         double top=Math.Max(0,h*(anchor-tuning.TrackLength/100));
         lineY=HasDeck ? h*anchor : h-24;
-        laneCamera.CenterX=deckCamera.CenterX=center;
-        laneCamera.CenterY=deckCamera.CenterY=(top+(HasDeck ? lineY : h))/2;
+        laneCamera.CenterX=impactCamera.CenterX=deckCamera.CenterX=center;
         double banner=Math.Min(top,Skin?["gamehud_top"] is {} cap ? w*cap.Height/cap.Width : h*.166);
         Place(monitor,0,0,w,banner);
         double logoWidth=banner>45 ? Math.Min(w,(banner-26)*5.36) : 0;
@@ -136,13 +139,15 @@ internal sealed partial class SdvxStage
     private void LaneTail(double width,double height,double far,ChartVisuals visual,double laneAlpha) {
         if (!HasDeck || tailLeft.Source is null) return;
         double opacity=(visual.Tint>>24)/255d*laneAlpha*(1-Math.Min(1,Math.Abs(visual.Lane)));
-        if (tailLeft.Opacity!=opacity) tailLeft.Opacity=tailRight.Opacity=shade.Opacity=opacity;
+        if (tailLeft.Opacity!=opacity) tailLeft.Opacity=tailRight.Opacity=opacity;
+        double mask=opacity*Math.Max(0,Math.Cos((laneCamera.Rotation-deckCamera.Rotation)*Math.PI/180));
+        if (shade.Opacity!=mask) shade.Opacity=mask;
         var state=(width,height,far,visual.Split,visual.Tint);
         if (state==previousTail) return;
         previousTail=state;
         double extra=(Skin?["lane_mask"]?.Height ?? 300)*unit;
         double depth=1+(1-far)*extra/height;
-        double wide=width*depth,full=height*.9*depth/(1-far);
+        double wide=width*depth,full=height*.95*depth/(1-far);
         double half=wide*(1-visual.Split)/2;
         double gap=width*(272d/768)*visual.Split;
         Place(tailLeft,center-half-gap,lineY+extra-full,2*half,full);
@@ -154,9 +159,18 @@ internal sealed partial class SdvxStage
         rightClip.Rect=new(half,full-extra,half,extra);
     }
 
-    internal void Transform(double lane,double deck) {
-        if (laneCamera.Rotation!=lane) laneCamera.Rotation=lane;
-        if (deckCamera.Rotation!=deck) deckCamera.Rotation=deck;
+    // The two ends of the unrolled lane move equally and oppositely
+    // under automatic tilt. The lane spins about the top, the deck about the rail.
+    internal void Transform(double lane,double deck,double height,double dx,double dy) {
+        static void SetPose(CompositeTransform camera,double pivot,double x,double y,double angle) {
+            if (camera.CenterY!=pivot) camera.CenterY=pivot;
+            if (camera.TranslateX!=x) camera.TranslateX=x;
+            if (camera.TranslateY!=y) camera.TranslateY=y;
+            if (camera.Rotation!=angle) camera.Rotation=angle;
+        }
+        SetPose(laneCamera,lineY-height,dx,dy,lane);
+        SetPose(impactCamera,lineY-height,dx,dy,lane);
+        SetPose(deckCamera,lineY,-dx,-dy,deck);
     }
 
     // Bind a reusable bitmap per light. The atlas may contain hundreds of

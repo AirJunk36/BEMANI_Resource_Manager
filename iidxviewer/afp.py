@@ -30,6 +30,46 @@ class Reader:
     def u32(self, off): return self.values("I", off)[0]
 
 
+def _restore_bsi(data, script):
+    """Decode disjoint runs of 2, 4 and 8 byte swaps, with bounded scratch space."""
+    import numpy as np
+
+    cursor = 0
+    words = np.frombuffer(script, '<u2')
+    for i in range(0,len(words),16384):
+        block = words[i:i+16384]
+        stop = np.flatnonzero(block == 0)
+        if stop.size:
+            block = block[:stop[0]]
+            if not block.size:
+                break
+        kind = block >> 13
+        if kind.max() > 3:
+            raise ValueError("未知 BSI 操作")
+        loops = (block >> 7) & 63
+        # Each skip is measured in pairs of bytes. Type zero only extends it.
+        span = np.where(kind == 0,loops * 256,(loops + 1) << kind)
+        ends = cursor + np.cumsum((block & 127) * 2 + span, dtype=np.int64)
+        cursor = int(ends[-1])
+        if cursor > len(data) and np.any((kind != 0) & (ends > len(data))):
+            raise ValueError("BSI 超出动画范围")
+        for op in (1,2,3):
+            selected = kind == op
+            if not selected.any():
+                continue
+            width = 1 << op
+            counts = loops[selected] + 1
+            cumulative = np.cumsum(counts,dtype=np.int64)
+            # Run ends minus the packed lengths give the gaps before each run.
+            gaps = ends[selected] - cumulative * width
+            offsets = np.repeat(gaps,counts) + np.arange(cumulative[-1]) * width
+            # A four-byte field may start two bytes into a record.
+            view = np.ndarray((len(data)-width+1,), dtype=f'u{width}', buffer=data, strides=(1,))
+            view[offsets] = view[offsets].byteswap()
+        if stop.size:
+            break
+
+
 def restore(data: bytes, script: bytes = b"") -> bytes:
     data = bytearray(data)
     r = Reader(data)
@@ -38,23 +78,7 @@ def restore(data: bytes, script: bytes = b"") -> bytes:
     if (r.u32(0) ^ 0xC1D0B2FF) & 0x7F7F7F00:
         if not script or len(script) % 2:
             raise ValueError("此 AFP 缺少有效的 BSI 字节序信息")
-        cursor = 0
-        for (word,) in struct.iter_unpack("<H", script):
-            if not word:
-                break
-            kind, loops, skip = word >> 13, (word >> 7) & 63, word & 127
-            cursor += skip * 2
-            if kind == 0:
-                cursor += loops * 256
-                continue
-            if kind > 3:
-                raise ValueError("未知 BSI 操作")
-            width = 1 << kind
-            for _ in range(loops + 1):
-                if cursor + width > len(data):
-                    raise ValueError("BSI 超出动画范围")
-                data[cursor:cursor + width] = reversed(data[cursor:cursor + width])
-                cursor += width
+        _restore_bsi(data, script)
     if (r.u32(0) ^ 0xC1D0B2FF) & 0x7F7F7F00:
         raise ValueError("此 AFP 版本尚不支持")
     off, size = r.values("II", 48)

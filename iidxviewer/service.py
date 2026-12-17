@@ -164,7 +164,7 @@ class ResourceService:
             return {'kind': 'unchanged'}
         if self.shared is None:
             self.shared = SharedFrames(self.cache)
-        return self.shared.write(image)
+        return self.shared.write(image, getattr(self.song_visual, 'foreground', None))
 
     def song_keysound(self, request):
         from .song import keysounds, note_keysound, source
@@ -735,7 +735,8 @@ class ResourceService:
             crew = int(request.get('crew',0)) if ending else 0
             if request.get('prepare'):
                 sound = self.ready.prepare(self.cache,crew)
-                return {'kind':'prepared', 'audio_path':str(sound) if sound else None}
+                if 'seconds' not in request:
+                    return {'kind':'prepared', 'audio_path':str(sound) if sound else None}
             seconds = float(request['seconds'])
             image = self.ready.render(seconds)
             if image is None:

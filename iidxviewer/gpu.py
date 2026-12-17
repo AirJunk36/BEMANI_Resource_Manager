@@ -17,6 +17,45 @@ from .render import SceneRenderer, qimage
 from .scene import Scene
 
 
+_CLEAR = array('f', (value for x,y in ((-1,1),(1,1),(-1,-1),(-1,-1),(1,1),(1,-1))
+                     for value in (x,y,.5,.5,0,0,0,0,0,0,0,0,0)))
+
+
+def _vertex_data(batch, count, x0, y0, width, height):
+    """Pack a frame in command order. Meshes from one actor share a transform."""
+    if not batch or not hasattr(batch[0][0].vertices,'dtype'):
+        vertices = _CLEAR[:]
+        for draw,bits in batch:
+            a,b,c,d,tx,ty = draw.matrix
+            for x,y,u,v in draw.vertices:
+                px,py = a*x+c*y+tx,b*x+d*y+ty
+                vertices.extend(((px-x0)*2/width-1,1-(py-y0)*2/height,u,v,*draw.multiply,*draw.add,bits))
+        return vertices.tobytes()
+
+    import numpy as np
+    from itertools import groupby
+    data = np.empty((count,13),dtype=np.float32)
+    data[:6] = np.frombuffer(_CLEAR,np.float32).reshape(6,13)
+    first = 6
+    for matrix,items in groupby(batch,key=lambda row:row[0].matrix):
+        meshes,attrs = [],[]
+        for draw,bits in items:
+            meshes.append(draw.vertices)
+            attrs.append((*draw.multiply,*draw.add,bits))
+        counts = [len(mesh) for mesh in meshes]
+        end = first+sum(counts)
+        out = data[first:end]
+        xyuv = np.concatenate(meshes)
+        a,b,c,d,tx,ty = matrix
+        x,y = xyuv[:,0],xyuv[:,1]
+        out[:,0] = (a*x+c*y+tx-x0)*2/width-1
+        out[:,1] = 1-(b*x+d*y+ty-y0)*2/height
+        out[:,2:4] = xyuv[:,2:4]
+        out[:,4:] = np.repeat(np.asarray(attrs,np.float32),counts,axis=0)
+        first = end
+    return data.tobytes()
+
+
 class GpuUnavailable(RuntimeError):
     pass
 
@@ -251,17 +290,16 @@ class GpuDevice:
             return self._image(result, size)
         return None
 
-    def render(self, package, scene, frame, size=None):
+    def render(self, package, scene, frame, size=None, *, draws=None):
         x0,x1,y0,y1 = getattr(scene,'export_rect',getattr(scene,'rect',scene.animation.movie.rect))
         width,height=max(1,x1-x0),max(1,y1-y0)
         size=tuple(size or (width,height))
         if size[0]*size[1]>32*1024*1024: raise ValueError("动画画布过大")
-        draws=scene.draws(frame)
+        if draws is None: draws=scene.draws(frame)
         if self.readback_failed and self.rhi.isDeviceLost():
             return SceneRenderer(package, scene.animation, scene).render(frame, size, draws=draws)
-        vertices=array('f')
-        clear=((-1,1), (1,1), (-1,-1), (-1,-1), (1,1), (1,-1))
-        for x,y in clear: vertices.extend((x,y,.5,.5,0,0,0,0,0,0,0,0,0))
+        batch=[]
+        vertex_count=6
         used=set()
         chains={}; visiting=set()
         def need_chain(chain):
@@ -271,6 +309,7 @@ class GpuDevice:
             entries=compile_draws(scene.masks.get(chain[-1],[]),chain[:-1],True)
             visiting.remove(chain);chains[chain]=entries
         def compile_draws(draws,prefix=(),is_mask=False):
+            nonlocal vertex_count
             commands=[]
             for draw in draws:
                 owner=draw.package or package
@@ -281,27 +320,18 @@ class GpuDevice:
                 if mode not in {0,1,2,3,4,5,6,8,9,10,11}:
                     scene.issues.add(f'未还原的混合模式：{mode}');mode=0
                 chain=prefix+draw.masks;need_chain(chain)
-                first=len(vertices)//13
-                a,b,c,d,tx,ty=draw.matrix
+                first=vertex_count
                 bits=float(mode+(16 if chain else 0)+(32 if draw.inverted_mask and chain else 0))
-                if hasattr(draw.vertices,'dtype'):
-                    import numpy as np
-                    source=draw.vertices;packed=np.empty((len(source),13),dtype=np.float32)
-                    packed[:,0]=(a*source[:,0]+c*source[:,1]+tx-x0)*2/width-1
-                    packed[:,1]=1-(b*source[:,0]+d*source[:,1]+ty-y0)*2/height
-                    packed[:,2:4]=source[:,2:4];packed[:,4:8]=draw.multiply;packed[:,8:12]=draw.add;packed[:,12]=bits
-                    vertices.frombytes(packed.tobytes())
-                else:
-                    for x,y,u,v in draw.vertices:
-                        px,py=a*x+c*y+tx,b*x+d*y+ty
-                        vertices.extend(((px-x0)*2/width-1,1-(py-y0)*2/height,u,v,*draw.multiply,*draw.add,bits))
-                count=len(vertices)//13-first
+                batch.append((draw,bits))
+                count=len(draw.vertices)
+                vertex_count+=count
                 if commands and commands[-1][0] is texture and commands[-1][1]==mode and commands[-1][4]==chain and mode!=3:
                     old=commands[-1];commands[-1]=(texture,mode,old[2],old[3]+count,chain)
                 else:commands.append((texture,mode,first,count,chain))
             return commands
         commands=compile_draws(draws)
-        data=vertices.tobytes(); self.prepare(size,len(data))
+        data=_vertex_data(batch,vertex_count,x0,y0,width,height)
+        self.prepare(size,len(data))
         self.prepare_masks(len(chains),size)
         mask_lookup={chain:self.mask_textures[index] for index,chain in enumerate(chains)}
         for _,mode,_,_,_ in commands: self.pipeline(mode)
@@ -395,5 +425,5 @@ class GpuSceneRenderer:
         self.scene = Scene(package, animation) if scene is None else scene
         self.issues=self.scene.issues
 
-    def render(self, frame, size=None):
-        return self.device.render(self.package,self.scene,frame,size)
+    def render(self, frame, size=None, *, draws=None):
+        return self.device.render(self.package,self.scene,frame,size,draws=draws)

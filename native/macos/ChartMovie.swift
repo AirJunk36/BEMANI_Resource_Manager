@@ -67,6 +67,24 @@ enum ChartMovie {
         }
     }
 
+    private struct Frame: Sendable {
+        let index: Int
+        let time, sceneTime, lead: Double
+        let background, foreground: PreviewInfo?
+
+        init(_ packet: [String:Any], index: Int) throws {
+            guard packet["index"] as? Int == index, let time = packet["time"] as? Double,
+                  let lead = packet["lead"] as? Double else { throw BackendError(message:"预览帧顺序错误") }
+            self.index = index
+            self.time = time
+            self.lead = lead
+            sceneTime = packet["scene_time"] as? Double ?? time
+            let art = packet["background"] as? [String:Any]
+            background = try art.map { try decode(PreviewInfo.self,$0) }
+            foreground = try (art?["foreground"] as? [String:Any]).map { try decode(PreviewInfo.self,$0) }
+        }
+    }
+
     private static func draw(_ start:[String:Any],token:String,canvas:ChartCanvas,backend:Backend,
                              progress:(Double)->Void) async throws {
         guard let path = start["path"] as? String, let count = start["frames"] as? Int,
@@ -76,33 +94,31 @@ enum ChartMovie {
         let file = try FileHandle(forUpdating:URL(fileURLWithPath:path))
         defer { try? file.close() }
         let bytes = width*height*4
-        guard try file.seekToEnd() == UInt64(bytes),
-              let address = mmap(nil,bytes,PROT_READ | PROT_WRITE,MAP_SHARED,file.fileDescriptor,0),
+        guard try file.seekToEnd() == UInt64(2*bytes),
+              let address = mmap(nil,2*bytes,PROT_READ | PROT_WRITE,MAP_SHARED,file.fileDescriptor,0),
               address != MAP_FAILED else { throw BackendError(message:"预览帧缓存大小无效") }
-        defer { munmap(address,bytes) }
+        defer { munmap(address,2*bytes) }
         let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let context = CGContext(data:address,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,
-                                      space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:format)
-        else { throw BackendError(message:"预览帧格式无效") }
         let scale = Double(height)/(canvas.stage == nil ? 540 : 768)
         canvas.frame = NSRect(x:0,y:0,width:Double(width)/scale,height:Double(height)/scale)
-        context.translateBy(x:0,y:CGFloat(height))
-        context.scaleBy(x:scale,y:-scale)
-        let graphics = NSGraphicsContext(cgContext:context,flipped:true)
+        let surfaces = try (0..<2).map { slot -> NSGraphicsContext in
+            guard let context = CGContext(data:address.advanced(by:slot*bytes),width:width,height:height,
+                                          bitsPerComponent:8,bytesPerRow:width*4,
+                                          space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:format)
+            else { throw BackendError(message:"预览帧格式无效") }
+            context.translateBy(x:0,y:CGFloat(height))
+            context.scaleBy(x:scale,y:-scale)
+            return NSGraphicsContext(cgContext:context,flipped:true)
+        }
         let reader = RawFrameReader()
-        var packet = start
-        for index in 0..<count {
+        @MainActor @Sendable func paint(_ frame: Frame) async throws {
             try Task.checkCancellation()
-            guard packet["index"] as? Int == index,
-                  let time = packet["time"] as? Double, let lead = packet["lead"] as? Double
-            else { throw BackendError(message:"预览帧顺序错误") }
-            var art:NSImage?
-            if let raw = packet["background"] as? [String:Any] {
-                art = try reader.image(decode(PreviewInfo.self,raw))
-            }
-            let sceneTime = packet["scene_time"] as? Double ?? time
-            await canvas.stage?.movieFrame(sceneTime,background:art)
-            canvas.selectMovieFrame(time:time,sceneTime:sceneTime,lead:lead,length:length)
+            let graphics = surfaces[frame.index % 2]
+            let context = graphics.cgContext
+            let art = try frame.background.map(reader.image)
+            let front = try frame.foreground.map(reader.image)
+            await canvas.stage?.movieFrame(frame.sceneTime,background:art,foreground:front)
+            canvas.selectMovieFrame(time:frame.time,sceneTime:frame.sceneTime,lead:frame.lead,length:length)
             autoreleasepool {
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current = graphics
@@ -112,9 +128,20 @@ enum ChartMovie {
                 NSGraphicsContext.restoreGraphicsState()
                 context.flush()
             }
-            packet = try await backend.request("chart_movie_frame",["token":token,"index":index])
+        }
+
+        try await paint(Frame(start,index:0))
+        var packet = start["next"] as? [String:Any] ?? [:]
+        for index in 1..<count {
+            try Task.checkCancellation()
+            // Keep AppKit on the main actor while the worker reads the other slot.
+            let current = try Frame(packet,index:index)
+            async let drawing: Void = paint(current)
+            packet = try await backend.request("chart_movie_frame",["token":token,"index":index-1])
+            try await drawing
             if index % 10 == 0 { progress(Double(index)/Double(count)) }
         }
+        _ = try await backend.request("chart_movie_frame",["token":token,"index":count-1])
     }
 }
 

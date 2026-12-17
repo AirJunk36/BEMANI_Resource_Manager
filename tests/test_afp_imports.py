@@ -10,6 +10,7 @@ from unittest.mock import patch
 from PIL import Image
 from PySide6.QtGui import QGuiApplication
 
+from iidxviewer.afp import _restore_bsi
 from iidxviewer.animation_inspection import describe
 from iidxviewer.gpu import GpuDevice, GpuSceneRenderer, GpuUnavailable
 from iidxviewer.picking import pick
@@ -85,6 +86,29 @@ def geometry(flags, coords):
     return (header + vertices + uvs + struct.pack("<I", indices + 12)
             + struct.pack("<BBBBHH4BI", 4, flags, 0, 0, 6, 0, 255, 255, 255, 255, indices)
             + struct.pack("<6H", 0, 1, 2, 2, 1, 3) + b"label\0")
+
+
+class ByteOrderTests(unittest.TestCase):
+    def test_mixed_unaligned_runs_across_batches(self):
+        # Start a 4-byte swap two bytes into a record, skip 256+6, then
+        # process 64 8-byte fields and one more short. Ignore trailing data.
+        prefix = 16383
+        words = [1 << 13]*prefix + [2 << 13, 1 << 7 | 3, 3 << 13 | 63 << 7, 1 << 13, 0, 0xffff]
+        script = struct.pack(f'<{len(words)}H',*words)
+        source = bytearray(range(256))*132
+        expected = source.copy()
+        offset = 0
+        for count,width in [(prefix,2),(1,4),(262,1),(64,8),(1,2)]:
+            for _ in range(count):
+                expected[offset:offset+width] = expected[offset:offset+width][::-1]
+                offset += width
+        _restore_bsi(source,script)
+        self.assertEqual(source,expected)
+
+    def test_reject_invalid_type_and_truncated_field(self):
+        for word in (4 << 13, 3 << 13 | 1, 1 << 13 | 4 << 7):
+            with self.assertRaises(ValueError):
+                _restore_bsi(bytearray(8),struct.pack('<H',word))
 
 
 class ExternalAssetTests(unittest.TestCase):

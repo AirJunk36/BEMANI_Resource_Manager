@@ -200,28 +200,36 @@ struct MacChartPreviewSmoke {
         let timeline = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:fields))
         precondition(timeline.beat(at:0.5) == 1 && timeline.beat(at:1.5) == 4)
         precondition(timeline.beat(at:2.9) == 6 && timeline.seconds(atBeat:6) == 3 && timeline.seconds(atBeat:8) == 3.5)
+        for (t,expected) in [(1.049,"on"),(1.05,"lp"),(1.10,"on"),(1.075,"lp")] {
+            precondition(ChartTimeline.heldLaser(at:t,missed:false) == expected)
+            precondition(ChartTimeline.heldLaser(at:t,missed:true) == "miss")
+        }
         var motion = fields
         motion["layout"] = "sdvx"
         motion["spins"] = [[1.0,7,6,1],[9,4,7,-3],[14,1,7,-0.5]]
-        motion["camera"] = [[0.0,2,0.32,1,2],[15,2,0.32,1,2],[17,362,0.32,1,2]]
+        motion["camera"] = [[0.0,2,0.32,1,2],[15,2,0.32,1,2],[17,362,0.32,1,2],[18,362,0.35,0.85,2]]
         let roll = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:motion))
-        for (time,expected) in [(2.5,182.0),(10.5,-538.0),(16.0,182.0)] {
+        for (time,expected) in [(1.75,92.0),(2.5,182.0),(3.25,272.0),(10.5,-538.0),(16.0,182.0)] {
             let pose = roll.view(at:time,motion:true)
-            precondition(abs(pose.angle*180 / .pi-expected)<0.01 && abs(pose.deck)<0.25)
+            precondition(abs(pose.angle*180 / .pi-expected)<0.01 && abs(pose.deck)<0.70)
             if time<15 { precondition(abs(pose.deck-2 * .pi/180)>0.02) }
             let still = roll.view(at:time,motion:false)
             precondition(still.angle==0 && still.deck==0)
         }
-        for time in [1.001,3.999,4.001] {
+        let distant = roll.view(at:18,motion:true)
+        precondition((0.59...0.62).contains(distant.width) && distant.length > 1 && distant.far > 0.15)
+        precondition(roll.view(at:1.5,motion:true).deck > 0.54)
+        precondition(roll.view(at:4.5,motion:true).deck < -0.15)
+        for time in [1.0,4.0,8.0,9.0,12.0,13.0] {
             let pose = roll.view(at:time,motion:true)
             precondition(abs((pose.angle*180 / .pi-2).remainder(dividingBy:360))<0.001)
-            precondition(abs(pose.deck*180 / .pi-2)<0.001)
+            if time != 4 && time != 12 { precondition(abs(pose.deck*180 / .pi-2)<0.001) }
         }
         let miss = SDVXRun(frames:[],result:"crash",max_ex:0,misses:[[],[],[],[],[],[],[1,2]],timing:nil)
         let missed = roll.view(at:2.5,motion:true,run:miss)
-        let swing = roll.view(at:14.05,motion:true)
+        let swing = roll.view(at:14.21,motion:true)
         precondition(missed.angle==missed.deck && abs(missed.angle)<0.05)
-        precondition(swing.angle == swing.deck && swing.deck < -0.6)
+        precondition(swing.angle < -1 && swing.deck < -0.39 && swing.deck > -0.47)
         var t = ChartTuning(layout:"dp")
         precondition(t.columns("dp") == Array(0...15))
         t.left.reverse(); t.right.swapAt(1,2)
@@ -464,7 +472,7 @@ struct MacChartPreviewSmoke {
                 precondition(cues.feedback(0.9,threshold:1,duration:1)?[2] == 227)
                 precondition(cues.feedback(1,threshold:2,duration:1) == nil)
                 let frozen = chart.view(at:position,motion:false)
-                precondition(frozen.angle == 0 && frozen.far == 0.32 && frozen.scale == 1)
+                precondition(frozen.angle == 0 && frozen.far == 0.12 && frozen.width == 1 && frozen.length == 1)
                 precondition(chart.effects(at:position,enabled:false).split == 0)
             }
             let trackItem = studio.player.currentItem

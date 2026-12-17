@@ -14,6 +14,44 @@ from iidxviewer.service import ResourceService
 
 ROOT=Path(os.environ.get('IIDX_LIVE2D_ROOT',Path(__file__).resolve().parents[3]/'SDVX/data/graphics/live2d'))
 
+class MeshTests(unittest.TestCase):
+    def test_hidden_mask_and_dynamic_meshes_share_coordinates_not_draw_state(self):
+        from types import SimpleNamespace
+        xy=np.array([[0,0],[1,0],[0,1]],np.float32)
+        core=SimpleNamespace(canvas=(10,10),origin=(1,2),ppu=2,
+            opacity=np.array([0,1,1,1],np.float32),visible=np.array([0,1,1,1]),
+            dynamic=np.array([1,1,1,0]),orders=np.array([0,2,1,3]),
+            positions=[xy]*4,uvs=[xy]*4,indices=[np.array([0,1,2])]*3+[None],
+            multiply=np.ones((4,4),np.float32),screen=np.zeros((4,4),np.float32),
+            flags=[0,1,10,0],textures=[0,0,0,0],masks=[(),(0,),(0,),()])
+        doc=SimpleNamespace(evaluate=lambda *a,**k:None,core=core,opacity=.5)
+        scene=LiveScene(SimpleNamespace(archive=doc),None)
+        first,second=scene.draws(0)
+        self.assertEqual((first.layer,first.blend,first.inverted_mask),('root/mesh:2',5,True))
+        self.assertEqual((second.layer,second.blend,second.multiply[3]),('root/mesh:1',6,.5))
+        self.assertEqual(first.masks,second.masks)
+        mask,=scene.masks[(0,)]
+        self.assertEqual((mask.layer,mask.multiply[3],mask.masks),('root/mesh:0',1,()))
+        core.dynamic[:]=0
+        self.assertEqual(scene.draws(1),[])
+        self.assertFalse(scene.masks)
+
+    def test_vertex_stream_preserves_mask_offsets_and_actor_order(self):
+        from iidxviewer.gpu import _vertex_data
+        from iidxviewer.scene import Draw
+        xyuv=np.array([[0,0,0,0],[2,0,1,0],[0,1,0,1]],np.float32)
+        batch=[(Draw('tex',xyuv,matrix=matrix,add=(0,.25,0,0)),bit)
+               for matrix,bit in [((2,0,0,1,1,1),0),((2,0,0,1,1,1),16),((-1,0,0,1,6,1),32)]]
+        packed=_vertex_data(batch,15,1,1,8,4)
+        for draw,_ in batch:
+            draw.vertices=draw.vertices.tolist()
+        self.assertEqual(packed,_vertex_data(batch,15,1,1,8,4))
+        data=np.frombuffer(packed,np.float32).reshape(-1,13)
+        np.testing.assert_array_equal(data[6:,12],[0,0,0,16,16,16,32,32,32])
+        np.testing.assert_array_equal(data[6,:4],[-1,1,0,0])
+        np.testing.assert_array_equal(data[13,:4],[-.25,1,1,0])
+
+
 @unittest.skipUnless((ROOT/'rasis_ver7/rasis_ver7.model3.json').exists(),'Live2D fixtures unavailable')
 class LiveTests(unittest.TestCase):
     @classmethod

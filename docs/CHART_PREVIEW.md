@@ -30,7 +30,8 @@ Open **Song details** below **Full song preview** in the package list. Choose an
 Open a full song and turn on **Chart preview**. The right panel controls the portrait view. It reads local, versioned resources and selects the newest available interface. Older installations can have only a lane or lack some animations. The viewer does not distribute playfield assets.
 
 - Adjust track movement, visual effects, audio effects, background, Live2D and NEMSYS separately. The automatic laser warning uses the animation's loop and exit labels. Its lead time is adjustable. On supported charts, **Immersive Live2D** lets a scene hide the information panels. Leave it off to keep the panels visible.
-- During a full spin the lanes turn independently. NEMSYS only tilts slightly, and the judgment line stays attached. Turn off **Judgment line** to hide it without changing hit timing.
+- During a full spin the lanes turn independently. NEMSYS tilts independently and the judgment line stays attached. Turn off **Judgment line** to hide it without changing hit timing.
+- Held lasers alternate between the local contact and idle textures every 50 ms of chart time. A miss uses a separate texture. Preview and export use the same phase. Display brightness is calibrated from reference frames.
 - Choose a fixed judgment or a random preset. Custom weights are normalized across enabled outcomes. **Reroll** generates another run. Seeking and changing score panels keep the same judgments.
 - The default panel shows the normal score, EX score and the EX gap from the maximum so far. Choose EX alone or hide the panel. The timeline preserves chip times and uses the local EX maximum, when available, to adjust the number of continuous ticks. These are simulated results. Hold and laser ticks, gauge recovery and some visual timings are estimates.
 - Choose the judgment position from OFF, LOWER, NORMAL, UPPER and UPPER+. EARLY/LATE and the millisecond offset have separate visibility settings. The simulated offset stays within the selected judgment window. BPM warnings indicate the direction of the next change.
@@ -72,7 +73,8 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 在完整乐曲里打开**谱面预览**，右栏可调整竖屏画面。界面默认选用本机最新一代的素材。部分旧版仅有轨道，或缺少个别动画。程序不附带游戏画面素材。
 
 - 轨道、谱面特效、音效、背景、Live2D 和 NEMSYS 可独立开关。旋钮预告按动画标签估算提前量，也可手动调整。部分谱面可开启**沉浸式Live2D**，让动画暂时隐藏信息面板。默认保留面板。
-- 整圈旋转时轨道单独转动，NEMSYS 只小幅倾斜，判定线跟随机台。关闭**判定线**不影响判定时机。
+- 整圈旋转时轨道单独转动，NEMSYS 独立摆动，判定线跟随机台。关闭**判定线**不影响判定时机。
+- 旋钮命中时，光条每隔 50 毫秒谱面时间切换一次贴图。漏接时显示另一张贴图。预览和导出按同一时间切换，亮度按参考画面校准。
 - 可选固定判定、随机预设或自定义。自定义会将勾选项的权重换算成百分比。点**重抽**生成新结果，拖进度或切换分数显示保留原判定。
 - 默认显示普通分数、EX 分数和距当前 EX 满分的差值，可切换为仅 EX 或关闭。程序保留短键时刻，按本机曲库记录的 EX 满分校准持续判定数。预览结果为模拟值，长押和激光计数、血量及部分特效时序为估算。
 - 判定位置有 OFF、LOWER、NORMAL、UPPER、UPPER+ 五档。EARLY/LATE 和毫秒数可分别开关。模拟的毫秒数限定在对应判定范围内。变速前会提示 BPM 升降方向。

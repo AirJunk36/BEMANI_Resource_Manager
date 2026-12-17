@@ -18,6 +18,9 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
     double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0,double[]? Tail_bars=null)
 {
     public bool Sdvx => Layout=="sdvx";
+    // Use chart time for the 50 ms ON/LP cycle, including paused and exported frames.
+    internal static int HeldLaser(double time,bool missed) =>
+        missed ? 2 : (Math.Max(0,time)*20+1e-8)%2 < 1 ? 1 : 0;
     private readonly double[][] tempoChanges=Clock.Zip(Clock.Skip(1))
         .Where(p=>Math.Abs(p.First[2]-p.Second[2])>.0001).Select(p=>p.Second).ToArray();
     internal double[]? UpcomingBpm(double time) {
@@ -49,22 +52,13 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         var e=Spins[low-1];
         double t=(time-e[0])/e[1],turns=e[3];
         if (t>=1 || run?.Missed((int)e[2],e[0])==true) return default;
-        if (Math.Abs(turns)<1) {
-            double attack=Math.Min(.10,.05/e[1]),hit=Math.Min(1,t/attack);
-            double decay=Math.Clamp((t-attack)/.44,0,1);
-            double release=(1-decay)*(1-decay)*(1+2*decay-6*decay*decay);
-            double swing=turns*80*hit*hit*(3-2*hit)*release;
-            return (swing,swing);
-        }
+        double sign=Math.Sign(turns);
+        double deck=sign*36*Math.Min(1,20*t)*(1-t)*Math.Cos(3*Math.PI*t*t);
+        if (Math.Abs(turns)<1) return (sign*80*Math.Sin(2.1*Math.PI*t)*(1-t),deck);
         double pivot=Math.Abs(turns)==3 ? .75 : 3d/7;
-        if (t<pivot) {
-            double phase=t/pivot;
-            double kick=Math.Sin(phase*Math.PI);
-            return (360*turns*phase*phase*(3-2*phase),Math.Sign(turns)*8*kick*kick);
-        }
+        if (t<pivot) return (360*turns*t/pivot,deck);
         double u=(t-pivot)/(1-pivot);
-        double rebound=Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u)*(1-Math.Exp(-24*u));
-        return (rebound,rebound);
+        return (sign*30*Math.Sin(1.4*Math.PI*u)*(1-u),deck);
     }
     internal double LaneOpacity(double time) {
         if (Blackouts!=null) foreach (var w in Blackouts) {
@@ -73,12 +67,16 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         }
         return 1;
     }
-    public (double Angle,double Deck,double Far,double Scale) View(double time,bool motion,SdvxRun? run=null) {
-        if (!motion) return (0,0,.32,1);
+    public (double Angle,double Deck,double Far,double Width,double Tilt,double Length) View(double time,bool motion,SdvxRun? run=null) {
+        if (!motion) return (0,0,.12,1,0,1);
         var roll=Turn(time,run);
-        if (Camera is not { Length:>0 }) return (roll.Lane,roll.Deck,.32,1);
-        var (angle,far,scale,tilt,_)=Sample(Camera,time);
-        return (angle+roll.Lane,tilt+roll.Deck,far,scale);
+        if (Camera is not { Length:>0 }) return (roll.Lane,roll.Deck,.12,1,0,1);
+        var (angle,pitch,zoom,tilt,_)=Sample(Camera,time);
+        double radius=1-zoom;
+        double width=1/Math.Max(.75,1+4.4*radius);
+        double length=Math.Clamp(1+1.4*(pitch-.32),.85,1.22);
+        double far=Math.Max(.10,.12+.30*(pitch-.32)+.20*radius);
+        return (angle+roll.Lane,tilt+roll.Deck,far,width,tilt,length);
     }
     public ChartVisuals Effects(double time,bool enabled) {
         if (!enabled || Visuals is not { Length:>0 }) return ChartVisuals.Default;

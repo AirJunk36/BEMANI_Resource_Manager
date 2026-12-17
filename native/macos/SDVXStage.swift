@@ -190,6 +190,7 @@ final class SDVXStagePlayer: ObservableObject {
     private var reader = RawFrameReader()
     private weak var surface: ChartCanvas?
     private(set) var picture: NSImage?
+    private(set) var foreground: NSImage?
     private(set) var skin, turnEffects: SDVXSkin?
     private(set) var deck: CGImage?
     private(set) var deckName: String?
@@ -374,6 +375,7 @@ final class SDVXStagePlayer: ObservableObject {
             if !isStill && (scale != actorScale || offset != actorOffset || visuals != effects || abs(time-wanted) > 0.25) { continue }
             if reply["kind"] as? String == "raw" {
                 picture = try reader.image(decode(PreviewInfo.self,reply))
+                foreground = try (reply["foreground"] as? [String:Any]).map { try reader.image(decode(PreviewInfo.self,$0)) }
                 if loading || surface?.isAdvancing != true { surface?.needsDisplay = true }
             }
             if loading { loading = false }
@@ -400,9 +402,10 @@ final class SDVXStagePlayer: ObservableObject {
         return options
     }
 
-    func movieFrame(_ time: Double, background: NSImage?) async {
+    func movieFrame(_ time: Double, background: NSImage?, foreground: NSImage?) async {
         if let background {
             picture = background
+            self.foreground = foreground
             hasArt = true
         }
         if catalog?.deck_events.isEmpty == false {
@@ -430,6 +433,7 @@ final class SDVXStagePlayer: ObservableObject {
         worker = nil
         reader = RawFrameReader()
         picture = nil
+        foreground = nil
         hasArt = false
         isStill = false
         lastTick = -1

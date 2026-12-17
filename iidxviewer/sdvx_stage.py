@@ -159,6 +159,7 @@ class _Clip:
             self.drawing.scene.camera = camera_at_start(animation.timeline)
 
         self.age_offset = 0
+        self.last_frame = self.image = None
 
     def render(self, frame, size, age_offset=0):
         playback = self.drawing.scene.playback
@@ -184,9 +185,19 @@ class _Clip:
                 if child.name == 'usr_hatch':
                     _drive_hatch(playback,child,frame)
                     break
-        return self.drawing.render(frame,size)
+        # Keep advancing the timeline (including children of a held root).
+        # A static layer in the read-only backdrop needs no new GPU readback.
+        scene = self.drawing.scene
+        draws = [d for d in scene.draws(frame)
+                 if d.multiply[3] or d.add[3] or d.blend == 11]
+        state = size,draws,scene.masks
+        if self.last_frame != state:
+            self.image = self.drawing.render(frame,size,draws=draws)
+            self.last_frame = state
+        return self.image
 
     def close(self):
+        self.image = self.last_frame = None
         self.drawing.close()
 
 
@@ -326,6 +337,7 @@ class _Backdrop:
         settings = dict(mode='manual', paths=siblings) if siblings else dict(mode='off')
         self.package = open_package(path, external=settings)
         self.clips = {}
+        self.foreground = None
         self.gpu = gpu
         self.events = sorted(_events(chart, 'EXBG'), key=lambda e: e[0])
         self.roots = {a.name.casefold(): a for a in self.package.animations if ' / ' not in a.name}
@@ -352,12 +364,22 @@ class _Backdrop:
         self.overlay = next((n for n in self.roots if n.startswith('bg_') and n.endswith('_eff')),None)
 
     def _draw(self, painter, rect, key, when, cue='normal'):
+        image = self._frame(rect, key, when, cue)
+        if image is not None:
+            painter.drawImage(rect, image)
+
+    def _frame(self, rect, key, when, cue):
         if key not in self.roots or cue in ('non','off'):
             return
         anim = self.roots[key]
         # Published duration may include nested sprites which outlive the
         # controlled root (e.g. 7,200 vs 1,560 frames in VN26's clear FX).
-        frame = _cue_frame(self.marks[key], cue, when, anim.movie.fps, len(anim.timeline.frames))
+        marks, fps, length = self.marks[key], anim.movie.fps, len(anim.timeline.frames)
+        if key == 'cutline':
+            # Kureha's two slashes stop at independent *_end labels.
+            if cue not in marks or when*fps >= marks.get(cue+'_end',length)-marks[cue]:
+                return
+        frame = _cue_frame(marks, cue, when, fps, length)
         if frame is None:
             return
         if key not in self.clips:
@@ -365,7 +387,7 @@ class _Backdrop:
         extra = 0
         if self.actor_key(key):
             extra = max(0,self.marks[key].get(cue,0)+int(when*anim.movie.fps)-frame)
-        painter.drawImage(rect, self.clips[key].render(frame, (rect.width(), rect.height()),extra))
+        return self.clips[key].render(frame, (rect.width(), rect.height()),extra)
 
     def actor_key(self,key):
         return key in ('bg_rasis','bg_grace','bg_kanade','bg_hiyuki','bg_tama','bg_inoten','bg_nana')
@@ -373,6 +395,7 @@ class _Backdrop:
     def draw(self, painter, rect, t, events):
         # Replay the latest command *per channel*. A blackout, character and
         # skyline can run concurrently and must not restart one another.
+        self.foreground = None
         active = {}
         if events:
             for start,label,_ in self.events:
@@ -404,6 +427,18 @@ class _Backdrop:
         if self.main=='bg_back':
             show('bg_back','base','in')
             show('bg_bpls3_on','','in')
+            return
+        if 'beam_bg' in self.roots:
+            # 0404 stores the animated beams separately from the dark sky.
+            show(self.main,'','normal')
+            show('beam_bg','','normal')
+            return
+        if 'bg_kureha_eff' in self.roots and 'cutline' in self.roots:
+            show('bg_top','','in')
+            show(self.main,self.main,'normal')
+            show('bg_kureha_eff','ex2')
+            if 'ex3' in active:
+                self.foreground = self._frame(rect,'cutline',*active['ex3'])
             return
         if 'bg_puchun' in self.roots:
             # KAC 7: IN/IN2/OUT belong to Rasis, EX2 controls the flash
@@ -816,9 +851,17 @@ class Stage:
                 self.bg = _Backdrop(root/'game_bg'/(bg+'.ifs'),vox,self.gpu)
             except Exception as exc:
                 self.warnings.append(str(exc))
+        self.cast_exit = None
         if model:
+            from .sdvx_camera import exit_window, VN_EXIT
             names = catalog['actors'] if model=='auto' else [model]
             commands = sorted(_events(vox,'LIVE2D'),key=lambda row:row[0])
+            if model=='auto':
+                self.cast_exit = exit_window(vox,((t,name) for t,name,_ in commands))
+                if self.cast_exit:
+                    # These models have the full exit inside In3. Continue
+                    # the current takes until the final notes have passed.
+                    commands = [row for row in commands if row[1] not in VN_EXIT]
             for idx, name in enumerate(names):
                 if name not in catalog['models']:
                     continue
@@ -835,6 +878,10 @@ class Stage:
                 if model=='auto' and audio.stem.startswith('2406_'):
                     self.actors.reverse()  # back, Pilica, front
                 self.cast = _Cast(self.actors,self.gpu,self.width,self.height)
+
+    @property
+    def foreground(self):
+        return self.bg.foreground if self.bg else None
 
     def info(self):
         return dict(still=not self.bg and not self.actors, background=bool(self.bg),
@@ -858,7 +905,11 @@ class Stage:
             if self.bg:
                 self.bg.draw(painter,out.rect(),t,self.visuals)
             if self.cast:
-                self.cast.draw(painter,t,self.visuals,self.actor_scale,self.actor_offset)
+                if self.visuals and self.cast_exit:
+                    start,end = self.cast_exit
+                    painter.setOpacity(max(0,min(1,(end-t)/(end-start))))
+                if painter.opacity() > 0:
+                    self.cast.draw(painter,t,self.visuals,self.actor_scale,self.actor_offset)
         finally:
             painter.end()
         self.frame_key=key

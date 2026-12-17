@@ -67,14 +67,34 @@ during the count-in. Live2D retains the last pose and physics state across
 motion changes. Seeking to an uncached scene can still pause the artwork
 briefly while it loads.
 
+## Chart video and transitions
+
+The native renderer alternates between two frame buffers. While it draws
+one frame, the worker can encode the previous frame and prepare the next
+background. Frame indices determine the video clock, including seeks
+within a source movie. The native resolution, frame rate and codec
+settings remain unchanged.
+
+On one Apple silicon Mac, a KISKIL-LILLA MXM export took 112.0 s compared
+with 182.9 s on the previous build. Both runs used the same local files,
+720 × 1280 output, 60 fps, 2× playback and CRITICAL judgments. The two
+74.57 s videos decoded to identical stereo audio. Visuals changed with
+the updated camera, effects and HUD. Performance varies with the song
+and hardware.
+
+Preparing the first result frame during playback reduced the longest
+observed interval around the transition from about 72 ms to 15.4 ms
+or less in three short macOS trials. This measures the transition
+window only.
+
 ## Validation
 
-The core suite passed 314 tests on macOS using local IIDX and SDVX fixtures.
+The core suite passed 326 tests on macOS using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
 A rotation scan found 17,388 single spins and 34 triple spins. It counted
 one continuous curve with 64 repeated markers as one gesture. The controller's
-small tilt during a spin is an approximation.
+independent tilt and return during a spin are approximations.
 The simulated maximum matched the local EX total on all 8,621 charts
 that supplied one. Individual hold and laser tick times remain
 estimates.

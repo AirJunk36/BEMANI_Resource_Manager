@@ -147,7 +147,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         highway.Children.Add(field);
         SetRow(labels,1); highway.Children.Add(labels);
         portrait.Children.Add(stage.Picture); portrait.Children.Add(stage.Overlay); portrait.Children.Add(stage.Controller); portrait.Children.Add(highway);
-        portrait.Children.Add(stage.Front); portrait.Children.Add(stage.Hints); portrait.Children.Add(stage.Transition);
+        portrait.Children.Add(stage.Impacts); portrait.Children.Add(stage.Front);
+        portrait.Children.Add(stage.Foreground); portrait.Children.Add(stage.Hints); portrait.Children.Add(stage.Transition);
         SetRow(portrait,1); SetRowSpan(portrait,2); Children.Add(portrait);
         highway.SizeChanged+=(_,_)=>UpdateWidth();
         SetRowSpan(message,3); Children.Add(message);
@@ -490,19 +491,25 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         if (sdvx) {
             stage.Update(sceneTime,duration,Tuning);
             stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
-            // Zoom about the judgement line, then spin the playable field.
-            // Fitting the axis-aligned bounding box made spins shrink the lane.
-            double offset=(height-(stage.HasDeck ? 0 : 24))*(1-view.Scale)*.5;
-            double radians=view.Angle*Math.PI/180;
-            double x=-offset*Math.Sin(radians),y=offset*Math.Cos(radians);
-            stage.Transform(view.Angle,view.Deck);
-            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Scale,height*view.Scale,view.Far*.64,visual,laneAlpha);
+            // Convert the grid's centre origin to the top edge of the tilted
+            // playfield. Keep any keyboard labels outside the lane height.
+            double row=stage.HasDeck ? 0 : 24;
+            double radians=view.Angle*Math.PI/180,tilt=view.Tilt*Math.PI/180;
+            double entrance=Math.Clamp(intro/1.35,0,1);
+            double length=view.Length*(1-.14*entrance*entrance);
+            double span=height*length,half=(height+row)*length*.5;
+            double dx=Math.Sin(tilt)*span*.5,dy=(1-Math.Cos(tilt))*span*.5;
+            double x=dx-half*Math.Sin(radians);
+            double y=dy+(height-row)*.5-span+half*Math.Cos(radians);
+            stage.Transform(view.Angle,view.Deck,span,dx,dy);
+            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,span,view.Far,visual,laneAlpha);
             if (camera.TranslateX!=x) camera.TranslateX=x;
             if (camera.TranslateY!=y) camera.TranslateY=y;
             if (camera.Rotation!=view.Angle) camera.Rotation=view.Angle;
-            if (camera.ScaleX!=view.Scale) camera.ScaleX=camera.ScaleY=view.Scale;
+            if (camera.ScaleX!=view.Width) camera.ScaleX=view.Width;
+            if (camera.ScaleY!=length) camera.ScaleY=length;
         } else if (force) { camera.Rotation=camera.TranslateX=camera.TranslateY=0; camera.ScaleX=camera.ScaleY=1; }
-        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far*.64 : 1,visual,stage.HasArt && StageReady,stage.Skin,stage.Run);
+        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far : 1,visual,stage.HasArt && StageReady,stage.Skin,stage.Run);
         int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
             if ((changedKeys&(1<<i))==0) continue;

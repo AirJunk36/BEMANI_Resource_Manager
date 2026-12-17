@@ -24,11 +24,11 @@ internal sealed record StageInfo(bool Still,bool Background,int Models,string[] 
 internal sealed partial class SdvxStage(string? home, Action changed, Action redrawIntro) : IDisposable
 {
     private static Image Layer() => new() { Stretch=Stretch.Fill, IsHitTestVisible=false };
-    internal readonly Image Picture=Layer();
+    internal readonly Image Picture=Layer(), Foreground=Layer();
     private readonly Image judgement=Layer();
     internal readonly Canvas Overlay=new() { IsHitTestVisible=false };
     internal readonly Canvas Controller=new() { IsHitTestVisible=false };
-    private readonly CompositeTransform laneCamera=new(),deckCamera=new();
+    private readonly CompositeTransform laneCamera=new(),impactCamera=new(),deckCamera=new();
     private readonly Image monitor=Layer(), logo=Layer(), console=Layer(), title=Layer(), progress=Layer();
     private readonly TextBlock track=new() { Foreground=new SolidColorBrush(Microsoft.UI.Colors.White), MaxLines=1,TextTrimming=TextTrimming.CharacterEllipsis };
     internal readonly TextBlock Status=new() { FontSize=12, VerticalAlignment=VerticalAlignment.Center,
@@ -37,7 +37,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     internal bool HasArt { get; private set; }
     internal SdvxSkin? Skin { get; private set; }
     private SdvxSkin? turnEffects;
-    private readonly RawFrameReader frames=new();
+    private readonly RawFrameReader frames=new(), frontFrames=new();
     private Backend? worker;
     private SdvxCatalog? catalog;
     private SdvxTheme? theme;
@@ -218,13 +218,17 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
             var reply=await backend.Request<PreviewReply>("sdvx_stage_frame",new() { ["seconds"]=at, ["visuals"]=effects, ["actor_scale"]=scale, ["actor_offset"]=offset });
             if (version!=revision) return;
             if (!still && (effects!=visuals || scale!=actorScale || offset!=actorOffset || Math.Abs(at-wanted)>.25)) continue;
-            if (reply.Kind=="raw") {
-                var image=frames.Read(reply);
-                if (Picture.Source!=image) Picture.Source=image;
-            }
+            if (reply.Kind=="raw") SetArt(reply);
             if (initial) break;
         } while (!still && lastTick!=(int)(wanted*60));
         busy=false;
+    }
+
+    private void SetArt(PreviewReply art) {
+        var image=frames.Read(art);
+        if (Picture.Source!=image) Picture.Source=image;
+        var front=art.Foreground is {} layer ? frontFrames.Read(layer) : null;
+        if (Foreground.Source!=front) Foreground.Source=front;
     }
 
     private void Failed(int version,Exception error) {
@@ -240,6 +244,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
         revision++;
         worker?.Dispose(); worker=null;
         frames.Dispose(); Picture.Source=null;
+        frontFrames.Dispose(); Foreground.Source=null;
         lastTick=-1;
         HasArt=busy=still=false;
         Report("");

@@ -179,23 +179,33 @@ public sealed partial class MainWindow
     private static void CheckSpeedModel() {
         var data=new ChartTimeline("dp",[],[],[],[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],120,
             Enumerable.Repeat(300,19).Append(260).ToArray());
+        foreach (var (t,state) in new[]{(1.049,1),(1.05,0),(1.10,1),(1.075,0)})
+            if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
+                throw new Exception("SDVX held laser phase or miss state mismatch");
         var roll=data with {
             Layout="sdvx",Spins=[[1,7,6,1],[9,4,7,-3],[14,1,7,-.5]],
-            Camera=[[0,2,.32,1,2],[15,2,.32,1,2],[17,362,.32,1,2]]
+            Camera=[[0,2,.32,1,2],[15,2,.32,1,2],[17,362,.32,1,2],[18,362,.35,.85,2]]
         };
-        foreach (var (second,degrees) in new[]{(2.5,182),(10.5,-538),(16d,182)}) {
+        foreach (var (second,degrees) in new[]{(1.75,92),(2.5,182),(3.25,272),(10.5,-538),(16d,182)}) {
             var pose=roll.View(second,true);
-            if (Math.Abs(pose.Angle-degrees)>.01 || Math.Abs(pose.Deck)>14 ||
+            if (Math.Abs(pose.Angle-degrees)>.01 || Math.Abs(pose.Deck)>40 ||
                 (second<15 && Math.Abs(pose.Deck-2)<1) || roll.View(second,false).Deck!=0)
                 throw new Exception("The controller must tilt independently of a full turn");
         }
-        foreach (double time in new[]{1.001,3.999,4.001}) {
+        var distant=roll.View(18,true);
+        if (distant.Width is < .59 or > .62 || distant.Length<=1 || distant.Far<=.15)
+            throw new Exception("Camera distance should narrow the lane without shortening it");
+        if (roll.View(1.5,true).Deck<31 || roll.View(4.5,true).Deck>-8.5)
+            throw new Exception("Missing controller kick or rebound");
+        foreach (double time in new[]{1d,4,8,9,12,13}) {
             var pose=roll.View(time,true);
-            if (Math.Abs(Math.IEEERemainder(pose.Angle-2,360))>.001 || Math.Abs(pose.Deck-2)>.001)
-                throw new Exception("The full turn should ease into and out of the tilt");
+            if (Math.Abs(Math.IEEERemainder(pose.Angle-2,360))>.001 ||
+                (time!=4 && time!=12 && Math.Abs(pose.Deck-2)>.001))
+                throw new Exception("The field or controller did not return to the automatic tilt");
         }
         var simulated=new SdvxRun([],"crash",0,[[],[],[],[],[],[],[1,2]],[[0,2,-499],[.1,1,227],[.2,0,0]]);
-        if (roll.View(2.5,true,simulated).Angle!=2 || roll.View(14.05,true).Deck>=-35 ||
+        if (roll.View(2.5,true,simulated).Angle!=2 || roll.View(14.21,true).Deck is < -27 or > -22 ||
+            roll.View(14.21,true).Angle>=-57 ||
             simulated.Feedback(.9,2,1)?[2]!=-499 || simulated.Feedback(.9,1,1)?[2]!=227 ||
             simulated.Feedback(1,2,1)!=null) throw new Exception("SDVX swing, miss or timing feedback drift");
         var sdvx=new ChartTuning("sdvx");

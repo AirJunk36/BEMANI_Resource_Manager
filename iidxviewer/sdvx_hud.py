@@ -86,18 +86,17 @@ def _place(painter, image, frame):
 
 
 @lru_cache(maxsize=32)
-def _family(path, size, stamp):
+def _families(path, size, stamp):
     if size > 24 * 1024 * 1024:
-        return ''
-    families = QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(str(path)))
-    return families[0] if families else ''
+        return ()
+    return QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(str(path)))
 
 
-def _fonts(folder, names):
+def _fonts(folder, names, *, face=0):
     if not isinstance(QGuiApplication.instance(), QGuiApplication):
         return []
-    return [family for name in names if (p := folder / name).is_file() and not p.is_symlink()
-            and (family := _family(*_stamp(p)))]
+    return [families[face] for name in names if (p := folder / name).is_file() and not p.is_symlink()
+            and len(families := _families(*_stamp(p))) > face]
 
 
 def _text(painter, content, rect, faces, *, center=False, outline=False, aspect=1.0, em=0):
@@ -276,6 +275,9 @@ class _Atlas:
         if edition >= 6:
             self.text_faces = _fonts(font_dir, ('0001','DF-HeiSeiMaruGothic-W4.ttc','WKMRGOTH.TTF','0000','0003'))
             self.number_faces = _fonts(font_dir, ('0001','0005'))
+            # HUD face 12 is the proportional member of the local TTC.
+            # Qt may expose a localized family name instead of the English one.
+            self.song_faces = _fonts(font_dir, ('DF-HeiSeiMaruGothic-W4.ttc',), face=1) + self.text_faces
         else:
             self.text_faces = _fonts(font_dir, ('0001','0000','0003','WKMRGOTH.TTF'))
             self.number_faces = _fonts(font_dir, ('0005','0001','commaexr.ttf'))
@@ -667,11 +669,38 @@ class _Atlas:
                 # Right-align before the bevel at the end of each window.
                 self.layout[name]=[x+left-(11 if self.edition>=7 else 13),y+top,w,h]
 
+    def _track_text(self, painter, title, box, modern, fps):
+        """Rasterize once at native spacing. Only overlong lines travel."""
+        if not title or not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return
+        x,y,width,height = box
+        em = 16 if modern else 18
+        font = label_font(self.song_faces)
+        font.setPixelSize(64)
+        path = QPainterPath()
+        path.addText(0,0,font,title[:240])
+        natural = math.ceil(path.boundingRect().width()*em/64) + 4
+        if natural <= width:
+            _text(painter,title,(x,y,width,height),self.song_faces,outline=modern,em=em)
+            return
+        w = min(4096,natural)
+        h = math.ceil(height)
+        scroll = _image(w,h)
+        with _paint(scroll) as ink:
+            _text(ink,title,(2,1,w-4,h-2),self.song_faces,outline=modern,em=em)
+        self.add('song_text',scroll,(x,y,w,h))
+        self.layout['song_window'] = [x,y,width,h]
+        # Advance, idle time and repeat gap on the HUD animation clock.
+        fps = fps if 0 < fps <= 240 else 120
+        self.layout['song_scroll'] = [1.5*fps,180/fps,120]
+
     def current(self, hud, movies, title, jacket, level, track, gauge_path):
         modern = 'tex/hudtime_bar.png' in hud.files
         main, _ = _positions(hud, movies.get('hud_main'), 315)
         self.scores(hud,movies,main,modern)
-        shapes, fields = _positions(hud, movies.get('hud_track_base'), 500)
+        track_clip = movies.get('hud_track_base')
+        shapes, fields = _positions(hud, track_clip, 500)
+        fps = track_clip.movie.fps if track_clip else 120
         if modern:
             base = _image(1080,320)
             with _paint(base) as painter:
@@ -690,8 +719,8 @@ class _Atlas:
                 anchor = shapes.get(label,shapes.get('hud_track_06',(225,272.4,160,11.2)))
                 _place(painter,_texture(hud,label),anchor)
                 tx,ty,tw,th = next((f for f in fields if 300 < f[2] < 600), (382,262,450,30))
-                left = max(tx,anchor[0]+anchor[2]+1)
-                _text(painter,title,(left,ty+th/2-7,tx+tw-left,14),self.text_faces,outline=True,em=15)
+                left = max(tx,anchor[0]+anchor[2]+8)
+                self._track_text(painter,title,(left,ty,tx+tw-left,th),True,fps)
             self.add('title',plate,title_rect)
             cover = _image(200,180)
             with _paint(cover) as painter:
@@ -727,7 +756,10 @@ class _Atlas:
                 _place(painter,_texture(hud,'hud_info_base'),(x,y,w,h))
                 _place(painter,_texture(hud,f'hud_track_{track:02}'),shapes.get('hud_track_01',(149,21,188,26)))
                 tx,ty,tw,th = next((f for f in fields if 400 < f[2] < 600),(392,42,570,22))
-                _text(painter,title,(tx,ty+th/2-8,tw,16),self.text_faces,em=17)
+                painter.save()
+                painter.translate(0,-y0)
+                self._track_text(painter,title,(tx+4,ty+y0,tw-4,th),False,fps)
+                painter.restore()
             self.add('title',plate,(0,y0,1080,94))
             cover = _image(137,170)
             with _paint(cover) as painter:

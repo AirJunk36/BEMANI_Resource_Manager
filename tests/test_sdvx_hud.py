@@ -33,6 +33,48 @@ class HudTests(unittest.TestCase):
         self.db = self.data / 'others/music_db.xml'
         self.db.parent.mkdir()
 
+    def test_preflight_can_deliver_the_first_frame_and_cue_together(self):
+        from iidxviewer.service import ResourceService
+        with closing(ResourceService(self.tmp)) as core, patch('iidxviewer.sdvx_hud.TransitionSequence') as factory:
+            clip = factory.return_value
+            clip.prepare.return_value = clip.sound.return_value = self.tmp / 'voice.wav'
+            clip.duration, clip.picture_seconds, clip.fps = 3., 2., 120
+            image = QImage(8, 6, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(QColor('teal'))
+            clip.render.return_value = image
+            request = dict(method='sdvx_end_frame', audio=str(self.audio), version=7,
+                           prepare=True, crew=2, result='perfect')
+            self.assertEqual(core.dispatch(request)['kind'], 'prepared')
+            clip.render.assert_not_called()
+            reply = core.dispatch(dict(request, seconds=0))
+            self.assertEqual((reply['kind'], reply['width'], reply['height']), ('raw', 8, 6))
+            self.assertEqual((reply['clip_seconds'], reply['clip_fps']), (3., 120))
+            self.assertEqual(reply['audio_path'], str(self.tmp / 'voice.wav'))
+            clip.prepare.assert_called_with(self.tmp, 2)
+            clip.render.assert_called_once_with(0.)
+            core.dispatch(dict(request, result='complete', crew=3, seconds=0))
+            self.assertEqual(factory.call_count, 2)
+            clip.prepare.assert_called_with(self.tmp, 3)
+
+    def test_track_typeface_and_overflow_are_separate_from_the_number_plate(self):
+        from iidxviewer.sdvx_hud import _image, _paint
+        font = self.tmp / 'DF-HeiSeiMaruGothic-W4.ttc'
+        font.touch()
+        with patch('iidxviewer.sdvx_hud._families',return_value=['Fixed','Proportional','Gothic']):
+            atlas = _Atlas(BytesIO(),self.tmp,7)
+            self.assertEqual(atlas.song_faces[0],'Proportional')
+            self.assertEqual(atlas.text_faces[0],'Fixed')
+        for version in (6,7):
+            atlas = _Atlas(BytesIO(),self.tmp/'no-fonts',version)
+            image = _image(320,32)
+            with _paint(image) as painter:
+                atlas._track_text(painter,'I / A',(10,1,290,28),version==7,120)
+                self.assertNotIn('song_text',atlas.sprites)
+                atlas._track_text(painter,'Long song name / Artist '*5,(10,1,290,28),version==7,120)
+            self.assertGreater(atlas.sprites['song_text'][1],290)
+            self.assertEqual(atlas.layout['song_window'],[10,1,290,28])
+            self.assertEqual(atlas.layout['song_scroll'],[180,1.5,120])
+
     def test_difficulty_selects_jacket_and_fractional_levels(self):
         self.db.write_bytes(('<?xml version="1.0" encoding="shift-jis"?>'
                              '<mdb><music id="10"><info><title_name>Wrong</title_name></info></music>'
@@ -359,7 +401,7 @@ class HudTests(unittest.TestCase):
                                     if plate.pixelColor(int(i-x),int(j-y)).alpha() > 24}
                         track,title = ink(225,385),ink(385,832)
                         self.assertTrue(track and title)
-                        self.assertGreater(min(i for i,j in title)-max(i for i,j in track),2)
+                        self.assertGreaterEqual(min(i for i,j in title)-max(i for i,j in track),7)
                         for glyphs in (track,title):
                             ys = [j for i,j in glyphs]
                             self.assertAlmostEqual((max(ys)+min(ys))/2,277,delta=2)

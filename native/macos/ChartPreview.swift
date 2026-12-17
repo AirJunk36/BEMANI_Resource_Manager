@@ -95,6 +95,12 @@ final class ChartTimeline: Decodable {
         reference = try data.decode(Double.self, forKey: .reference)
         normal = try data.decode([Int].self, forKey: .normal)
     }
+    // A held laser alternates ON and LP every 50 ms across the whole chain.
+    // Phase-lock to chart time for deterministic pause, seek and movie frames.
+    static func heldLaser(at time: Double, missed: Bool) -> String {
+        if missed { return "miss" }
+        return (max(0,time)*20+1e-8).truncatingRemainder(dividingBy:2) < 1 ? "on" : "lp"
+    }
     static func number(_ bpm: Double) -> String { String(format:"%.5g",bpm) }
     func segment(at seconds: Double) -> [Double] {
         clock[max(0,lowerBound(clock.count) { clock[$0][0] > seconds } - 1)]
@@ -119,25 +125,17 @@ final class ChartTimeline: Decodable {
         guard i >= 0 else { return (0,0) }
         let e = spins[i], t = (time-e[0])/e[1], turns = e[3]
         guard t < 1, run?.missed(Int(e[2]),at:e[0]) != true else { return (0,0) }
+        let sign = turns < 0 ? -1.0 : 1.0
+        // A constant-speed turn is followed by a damped return. The console
+        // has its own short kick and oscillation, even on triple turns.
+        let deck = sign*36*min(1,20*t)*(1-t)*cos(3 * .pi*t*t)
         if abs(turns) < 1 {
-            // VOX swing: a short impulse and a longer return on the beat.
-            let attack = min(0.10,0.05/e[1]), hit = min(1,t/attack)
-            let u = min(1,max(0,(t-attack)/0.44))
-            let release = (1-u)*(1-u)*(1+2*u-6*u*u)
-            let swing = turns*80*hit*hit*(3-2*hit)*release
-            return (swing,swing)
+            return (sign*80*sin(2.1 * .pi*t)*(1-t),deck)
         }
         let pivot = abs(turns) == 3 ? 0.75 : 3.0/7
-        let sign = turns < 0 ? -1.0 : 1.0
-        if t < pivot {
-            // One small kick per gesture, even on a three-revolution roll.
-            let phase = t/pivot
-            let kick = sin(phase * .pi)
-            return (360*turns*phase*phase*(3-2*phase), sign*8*kick*kick)
-        }
+        if t < pivot { return (360*turns*t/pivot,deck) }
         let u = (t-pivot)/(1-pivot)
-        let rebound = sign*15*sin(u*3 * .pi)*(1-u)*(1-u)*(1-exp(-24*u))
-        return (rebound,rebound)
+        return (sign*30*sin(1.4 * .pi*u)*(1-u),deck)
     }
     func laneOpacity(at time:Double) -> Double {
         for w in blackouts where time >= w[0] && time < w[3] {
@@ -145,11 +143,17 @@ final class ChartTimeline: Decodable {
         }
         return 1
     }
-    func view(at time: Double, motion: Bool, run: SDVXRun? = nil) -> (angle:Double, deck:Double, far:Double, scale:Double) {
-        guard motion else { return (0,0,0.32,1) }
-        let (angle,far,scale,tilt,_) = camera.isEmpty ? (0.0,0.32,1.0,0.0,[]) : sample(camera,at:time)
+    func view(at time: Double, motion: Bool, run: SDVXRun? = nil) -> (angle:Double, deck:Double, far:Double, width:Double, tilt:Double, length:Double) {
+        guard motion else { return (0,0,0.12,1,0,1) }
+        let (angle,pitch,zoom,tilt,_) = camera.isEmpty ? (0.0,0.32,1.0,0.0,[]) : sample(camera,at:time)
         let roll = turn(at:time,run:run)
-        return ((angle+roll.lane) * .pi/180,(tilt+roll.deck) * .pi/180,far,scale)
+        // Camera radius changes the apparent width much more than the
+        // distance between the horizon and the rail. Keep the latter anchored.
+        let radius = 1-zoom
+        let width = 1 / max(0.75,1+4.4*radius)
+        let length = min(1.22,max(0.85,1+1.4*(pitch-0.32)))
+        let far = max(0.10,0.12+0.30*(pitch-0.32)+0.20*radius)
+        return ((angle+roll.lane) * .pi/180,(tilt+roll.deck) * .pi/180,far,width,tilt * .pi/180,length)
     }
     func effects(at time: Double, enabled: Bool) -> ChartVisuals {
         guard enabled, !visuals.isEmpty else { return ChartVisuals() }
@@ -656,7 +660,7 @@ final class ChartCanvas: NSView {
         // Moving the line must not change the travel time or squash the plate.
         let anchor = deck ? tuning.trackPosition/100 : 0.75
         let entrance = min(1,remaining/1.35)
-        let horizon = max(0,stageHeight * (anchor-tuning.trackLength/100*view.scale*(1-0.14*entrance*entrance)))
+        let horizon = max(0,stageHeight * (anchor-tuning.trackLength/100*view.length*(1-0.14*entrance*entrance)))
         let judgementY = stageHeight * (deck ? anchor : 0.951)
         if sdvx {
             ctx.interpolationQuality = .medium
@@ -708,14 +712,22 @@ final class ChartCanvas: NSView {
         let bottom = cursor - height * Double(tuning.bottom)/1000
         let available = Double(bounds.width)-20
         let laneWidth = Double(skin?["lane"]?.width ?? 540)/1080
-        let width = sdvx ? stageWidth*min(0.8,laneWidth)*view.scale :
+        let width = sdvx ? stageWidth*min(0.8,laneWidth)*view.width :
             min(available,max(180,height*0.78) * (dual ? 2 : 1))
         let center = Double(bounds.midX), left = center-width/2
-        let farRatio = sdvx ? view.far*0.64 : 1
+        let farRatio = sdvx ? view.far : 1
         ctx.saveGState()
         defer {
             ctx.restoreGState()
             if sdvx {
+                if effects, let front = stage?.foreground {
+                    let w = stageHeight*9/16
+                    ctx.saveGState()
+                    ctx.clip(to:field)
+                    front.draw(in:CGRect(x:field.midX-w/2,y:0,width:w,height:stageHeight),from:.zero,
+                               operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+                    ctx.restoreGState()
+                }
                 stage?.hud.draw(ctx,field:field,data:data,time:scenePosition,duration:duration,tuning:tuning,shift:hudShift,combo:true)
             }
             if effects, tuning.noticeMS >= 0, let skin {
@@ -742,9 +754,19 @@ final class ChartCanvas: NSView {
         if sdvx {
             ctx.clip(to:field)
             ctx.translateBy(x:center,y:horizon+height/2)
-            ctx.rotate(by:view.angle)
+            ctx.rotate(by:view.tilt)
             ctx.translateBy(x:-center,y:-height/2)
         }
+        // Roll the chart around its distant end. NEMSYS pitches independently
+        // about the rail. Automatic tilt remains common to both.
+        func rotatePlane(_ angle:Double, around axis:Double) {
+            guard angle != view.tilt else { return }
+            ctx.translateBy(x:center,y:axis)
+            ctx.rotate(by:angle-view.tilt)
+            ctx.translateBy(x:-center,y:-axis)
+        }
+        ctx.saveGState()
+        rotatePlane(view.angle,around:0)
         let beat = data.beat(at:position), span = (sdvx ? 8 : 174000.0/36000) / tuning.speed(data)
         let start = max(0,position-0.065), end = data.seconds(atBeat:beat + span)
         func y(_ t: Double) -> Double {
@@ -795,7 +817,7 @@ final class ChartCanvas: NSView {
             let endY = cursor + (deck ? Double(mask?.height ?? 300)*unit : 0)
             let half = width*depth(endY)/2
             ctx.clip(to:CGRect(x:center-half,y:0,width:half*2,height:endY))
-            let full = cursor*0.9*depth(endY)/(1-farRatio)
+            let full = cursor*0.95*depth(endY)/(1-farRatio)
             let laneRect = CGRect(x:center-half,y:endY-full,width:half*2,height:full)
             func laneHalf(_ direction:Double) {
                 ctx.saveGState()
@@ -817,12 +839,6 @@ final class ChartCanvas: NSView {
             if fx.split > 0 { laneHalf(-1); laneHalf(1) }
             else { laneHalf(0) }
             ctx.restoreGState()
-            if let mask {
-                let w = Double(mask.width)*unit
-                ctx.saveGState(); ctx.setBlendMode(.multiply)
-                texture(mask,CGRect(x:center-w/2,y:cursor,width:w,height:endY-cursor),opacity:laneAlpha)
-                ctx.restoreGState()
-            }
         } else {
         for i in columns.indices {
             let shade = sdvx && (i == 1 || i == 2) ? 1 : tones[i]
@@ -878,7 +894,7 @@ final class ChartCanvas: NSView {
         // shear maps diagonal lasers to the same perspective as long notes.
         func band(_ image:CGImage,_ u:Double,_ v:Double,_ x0:Double,_ x1:Double,_ half:Double,_ alpha:Double,edge:Int=0) {
             guard v-u > 0.0001 else { return }
-            let full = height*0.9/(1-farRatio)
+            let full = height*0.95/(1-farRatio)
             // CG rounds the outside of a fractional clip. Snap both copies
             // of a shared edge to the same scanline before drawing the band.
             var first = u, last = v
@@ -981,8 +997,7 @@ final class ChartCanvas: NSView {
                 let color = choice.tint.cgColor
                 let prefix = "notes_AD_0\(choice.rawValue)"
                 let ribbonImage = skin?["band_"+prefix+"_h_lp"]
-                let miss = missed(side+6,position)
-                let state = miss ? "miss" : "on"
+                let state = ChartTimeline.heldLaser(at:position,missed:missed(side+6,position))
                 let activeImage = skin?["band_"+prefix+"_h_"+state]
                 let heads = data.laserStarts.indices.contains(side) ? data.laserStarts[side] : []
                 let next = lowerBound(heads.count) { heads[$0] > position }
@@ -1034,7 +1049,7 @@ final class ChartCanvas: NSView {
                         lastMarker = segment[0]
                         let row = a+tip, half = radius*depth(row)
                         texture(marker,CGRect(x:project(x0,row)-half,y:row-half*0.08,
-                                              width:half*2,height:half*2.2))
+                                              width:half*2,height:half*1.98))
                     }
                     if instant {
                         let last = lowerBound(ends.count) { ends[$0][0] >= segment[0] }
@@ -1136,56 +1151,67 @@ final class ChartCanvas: NSView {
             strip(Self.background,left,left+width,bottom,cursor,0.97)
             strip(line,left,left+width,bottom,bottom+2)
         }
-        // The field and its extension spin together behind the controller.
-        // Keep the rail, hit effects, knobs and lights on a single pivot.
-        if sdvx, view.deck != view.angle {
-            ctx.translateBy(x:center,y:height/2)
-            ctx.rotate(by:view.deck-view.angle)
-            ctx.translateBy(x:-center,y:-height/2)
+        ctx.restoreGState()
+        ctx.saveGState()
+        rotatePlane(view.deck,around:cursor)
+        if deck, let mask = skin?["lane_mask"] {
+            let unit = stageWidth/1080
+            let w = Double(mask.width)*unit
+            ctx.saveGState()
+            ctx.setBlendMode(.multiply)
+            texture(mask,CGRect(x:center-w/2,y:cursor,width:w,height:Double(mask.height)*unit),
+                    opacity:laneAlpha*max(0,cos(view.angle-view.deck)))
+            ctx.restoreGState()
         }
         if let image = stage?.deck {
             let frame = authored ? [-900.0,-19,1800,648] : mount
             texture(image,CGRect(x:center+frame[0]*deckScale,y:cursor+frame[1]*deckScale,
                                  width:frame[2]*deckScale,height:frame[3]*deckScale))
         }
+        ctx.restoreGState()
         var cursorPositions: [Double?] = [nil,nil]
         let vivid = stage?.displayedVersion == 5
         let slamTime = vivid ? 0.25 : 1.0/6
+        if effects, tuning.display.showJudgement, let skin {
+            let unit = stageWidth/1080
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            rotatePlane(view.angle,around:0)
+            let mode = tuning.display.judgement
+            let wordY = Double(3-tuning.display.judgementPosition)*32
+            var drawn = 0
+            for note in data.notes.visible(from:position-56.0/120,to:position).reversed() {
+                let lane = Int(note[2]), isFX = lane >= 4
+                let column = isFX ? (lane-4)*2 : slots[lane]
+                let elapsed = position-note[0]
+                guard column >= 0, elapsed >= 0, drawn & (1<<lane) == 0 else { continue }
+                drawn |= 1<<lane
+                let x = (edge(column)+edge(column+(isFX ? 2 : 1),end:true))/2
+                let tick = Int(elapsed*120)
+                let holding = note[1] > note[0] && note[1] >= position
+                let fail = holding && missed(lane,position)
+                // Keep the burst on the judgment line; only move the text.
+                func effect(_ key:String, shift:Double = 0) {
+                    guard let image = skin[key] else { return }
+                    if let box = skin.layout[key], box.count == 5 {
+                        texture(image,CGRect(x:x+box[0]*unit,y:cursor+(box[1]+shift)*unit,
+                               width:box[2]*unit,height:box[3]*unit),opacity:box[4])
+                    } else if vivid {
+                        texture(image,CGRect(x:x-212*unit,y:cursor+(-212+wordY)*unit,width:424*unit,height:424*unit))
+                    }
+                }
+                if holding && !fail && tick >= 32 { effect("hold_\(tick%30)") }
+                if tick >= 56 { continue }
+                let outcome = run?.outcome(note[0],lane:lane,fallback:mode) ?? mode
+                let hitMode = fail ? "error" : outcome
+                let key = "hit_\(hitMode)_\(tick)"
+                if (!fail || vivid) && (!vivid || tuning.display.judgementPosition > 1) { effect(key) }
+                if tuning.display.judgementPosition > 1 { effect("word_"+key,shift:wordY) }
+            }
+        }
+        rotatePlane(view.deck,around:cursor)
         if effects {
             let unit = stageWidth/1080
-            if tuning.display.showJudgement, let skin {
-                let mode = tuning.display.judgement
-                let wordY = Double(3-tuning.display.judgementPosition)*32
-                var drawn = 0
-                for note in data.notes.visible(from:position-56.0/120,to:position).reversed() {
-                    let lane = Int(note[2]), isFX = lane >= 4
-                    let column = isFX ? (lane-4)*2 : slots[lane]
-                    let elapsed = position-note[0]
-                    guard column >= 0, elapsed >= 0, drawn & (1<<lane) == 0 else { continue }
-                    drawn |= 1<<lane
-                    let x = (edge(column)+edge(column+(isFX ? 2 : 1),end:true))/2
-                    let tick = Int(elapsed*120)
-                    let holding = note[1] > note[0] && note[1] >= position
-                    let fail = holding && missed(lane,position)
-                    // Keep the burst on the judgment line; only move the text.
-                    func effect(_ key:String, shift:Double = 0) {
-                        guard let image = skin[key] else { return }
-                        if let box = skin.layout[key], box.count == 5 {
-                            texture(image,CGRect(x:x+box[0]*unit,y:cursor+(box[1]+shift)*unit,
-                                   width:box[2]*unit,height:box[3]*unit),opacity:box[4])
-                        } else if vivid {
-                            texture(image,CGRect(x:x-212*unit,y:cursor+(-212+wordY)*unit,width:424*unit,height:424*unit))
-                        }
-                    }
-                    if holding && !fail && tick >= 32 { effect("hold_\(tick%30)") }
-                    if tick >= 56 { continue }
-                    let outcome = run?.outcome(note[0],lane:lane,fallback:mode) ?? mode
-                    let hitMode = fail ? "error" : outcome
-                    let key = "hit_\(hitMode)_\(tick)"
-                    if (!fail || vivid) && (!vivid || tuning.display.judgementPosition > 1) { effect(key) }
-                    if tuning.display.judgementPosition > 1 { effect("word_"+key,shift:wordY) }
-                }
-            }
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
             if let skin, !vivid {
                 for (side,ends) in data.laserEnds.prefix(2).enumerated() {

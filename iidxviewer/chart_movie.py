@@ -1,4 +1,4 @@
-"""Frame-stepped chart movie export. Native views draw into one BGRA mailbox."""
+"""Frame-stepped chart movie export. Native drawing overlaps scene rendering and encoding."""
 from contextlib import ExitStack
 from pathlib import Path
 import math
@@ -32,7 +32,7 @@ def _audio_mix(tracks, length):
 
 
 class ChartMovie:
-    """One owner, one outstanding native frame. Never derive time from wall-clock speed."""
+    """Two alternating BGRA buffers, acknowledged in frame order. Never derive time from wall-clock speed."""
     def __init__(self):
         self.resources = ExitStack()
         self.token = secrets.token_hex(12)
@@ -112,8 +112,13 @@ class ChartMovie:
         if self.outro:
             sounds.append((self.outro.sound(folder,int(stage.get('crew',0))),self.award,1,self.outro.duration))
         handle = self.resources.enter_context(self.file.open('w+b'))
-        handle.truncate(self.chart_width*height*4)
-        self.pixels = self.resources.enter_context(mmap.mmap(handle.fileno(),0))
+        # The native renderer draws n+1 while the core reads n and prepares
+        # the background for n+2. Release both views before closing the map.
+        stride = self.chart_width*height*4
+        handle.truncate(2*stride)
+        shared = self.resources.enter_context(mmap.mmap(handle.fileno(),0))
+        self.slots = [self.resources.enter_context(memoryview(shared)[i*stride:(i+1)*stride])
+                      for i in range(2)]
         self.errors = self.resources.enter_context(tempfile.TemporaryFile())
         self.encoder = subprocess.Popen([
             imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-nostdin','-loglevel','error',
@@ -121,24 +126,27 @@ class ChartMovie:
             *_audio_mix(sounds,self.count/self.fps),*codec(self.size,self.fps),
             '-pix_fmt','yuv420p','-c:a','aac','-b:a','256k','-movflags','+faststart',str(self.output)
         ],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=self.errors,creationflags=FLAGS)
+        first = self.packet(service,0)
         return dict(token=self.token,path=str(self.file),width=self.chart_width,height=height,
-                    frames=self.count,duration=self.duration,**self.next_frame(service))
+                    frames=self.count,duration=self.duration,next=self.packet(service,1),**first)
 
-    def next_frame(self, service):
+    def packet(self, service, index):
         from .frames import SharedFrames
-        t = self.index/self.fps
+        if index >= self.count:
+            return dict(index=self.count)
+        t = index/self.fps
         elapsed = max(0,t-self.lead)*self.rate
-        self.seconds = min(self.duration,elapsed)
+        seconds = min(self.duration,elapsed)
         # The waveform ends before some awards. Keep the field and the
         # character moving on the same song clock as in the live preview.
-        scene = elapsed if self.outro else self.seconds
-        result = dict(index=self.index,time=self.seconds,scene_time=scene,lead=max(0,self.lead-t))
+        scene = elapsed if self.outro else seconds
+        result = dict(index=index,time=seconds,scene_time=scene,lead=max(0,self.lead-t))
         if self.stage:
             image = self.stage.render(scene)
             if image is not None:
                 if service.shared is None:
-                    service.shared = SharedFrames(service.cache)
-                result['background'] = service.shared.write(image)
+                    service.shared = SharedFrames(service.cache,paired=True)
+                result['background'] = service.shared.write(image,self.stage.foreground)
         return result
 
     def _cue(self):
@@ -152,16 +160,17 @@ class ChartMovie:
             self.overlay, self.last_clip = image,clip
         return self.overlay
 
-    def _compose(self):
+    def _compose(self, pixels):
         from PySide6.QtCore import QRect, Qt
         from PySide6.QtGui import QImage, QPainter
         cue = self._cue()
         if cue is None and not self.visual:
             return None
         width, height = self.size
-        chart = QImage(self.pixels,self.chart_width,height,self.chart_width*4,QImage.Format.Format_ARGB32_Premultiplied)
+        chart = QImage(pixels,self.chart_width,height,self.chart_width*4,QImage.Format.Format_ARGB32_Premultiplied)
         if self.visual:
-            image = self.visual.render(self.seconds,live_gauge=self.gauge)
+            seconds = min(self.duration,self.index/self.fps*self.rate)
+            image = self.visual.render(seconds,live_gauge=self.gauge)
             if image is not None:
                 self.background = image
             frame = QImage(width,height,chart.format())
@@ -187,13 +196,14 @@ class ChartMovie:
     def accept(self, service, index):
         if index != self.index or index >= self.count:
             raise ValueError('预览帧顺序错误')
-        frame = self._compose()
+        pixels = self.slots[index % 2]
+        frame = self._compose(pixels)
         try:
-            self.encoder.stdin.write(frame.constBits() if frame is not None else self.pixels)
+            self.encoder.stdin.write(frame.constBits() if frame is not None else pixels)
         except OSError as exc:
             raise self.failure() from exc
         self.index += 1
-        return self.next_frame(service) if self.index < self.count else dict(index=self.index)
+        return self.packet(service,index+2)
 
     def failure(self):
         self.errors.seek(0)

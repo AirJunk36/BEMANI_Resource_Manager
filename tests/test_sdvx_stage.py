@@ -20,6 +20,28 @@ def at(points, t, index=1):
 
 
 class ActorLayoutTests(unittest.TestCase):
+    def test_static_stage_still_advances_and_redraws_mask_changes(self):
+        from unittest.mock import Mock
+        from iidxviewer.scene import Draw
+        from iidxviewer.sdvx_stage import _Clip
+        clip = _Clip.__new__(_Clip)
+        renderer = clip.drawing = Mock()
+        scene = renderer.scene
+        scene.playback = None
+        scene.masks = {}
+        scene.draws.return_value = [Draw('sky',(),masks=(1,))]
+        clip.last_frame = clip.image = None
+        clip.render(0,(10,20))
+        clip.render(1,(10,20))
+        self.assertEqual((scene.draws.call_count,renderer.render.call_count),(2,1))
+        scene.masks = {1:[Draw('door',())]}
+        clip.render(2,(10,20))
+        clip.render(2,(20,40))
+        self.assertEqual(renderer.render.call_count,3)
+        scene.draws.return_value = []
+        clip.render(3,(20,40))
+        self.assertEqual(renderer.render.call_count,4)
+
     def test_framing_ignores_invisible_mesh_and_resets_motion(self):
         import numpy as np
         from types import SimpleNamespace
@@ -147,6 +169,24 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(at(points,.5),365,places=3)
         self.assertAlmostEqual(at(points,.75),365,places=3)
 
+    def test_usagi_pilica_exit_fades_after_final_note_only(self):
+        cues = """#LOCKED_SPCONTROLER
+001,01,00 SpecialN 0 0 LIVE2D LIVE2D_V2026_USAGI_OUT_FRONT i0 0
+001,01,00 SpecialN 0 0 LIVE2D LIVE2D_V2026_PILICA_OUT i1 0
+001,01,00 SpecialN 0 0 LIVE2D LIVE2D_V2026_USAGI_OUT_BACK i2 0
+#END
+"""
+        for camera in ('','#SPCONTROLER\n001,01,00 CAM_RotX 2 12 0 -1\n#END\n'):
+            original = vox_timeline(Chart(VOX+camera))
+            data = vox_timeline(Chart(VOX+camera+cues))
+            start,end,hold,_ = data['blackouts'][0]
+            self.assertEqual(start,original['play_end'])
+            self.assertGreater(end,start)
+            self.assertGreater(hold,start+60)
+            for key in ('chain','clock','bars','notes','camera'):
+                self.assertEqual(original[key],data[key])
+            self.assertNotIn('blackouts',vox_timeline(Chart(VOX+camera+cues.replace('PILICA_OUT','PILICA_LAST'))))
+
     def test_effects_belong_to_one_difficulty(self):
         original = vox_timeline(Chart(VOX))
         alternate = vox_timeline(Chart(VOX + """#SPCONTROLER
@@ -247,14 +287,15 @@ class StageTests(unittest.TestCase):
             image.fill(QColor(tint))
             image.setPixelColor(0,1,QColor(255,255,255,32))
             for state in ('lp','on','miss'):
-                beam=_laser_profile(image,state)
+                beam=_laser_profile(image)
                 self.assertEqual(beam.pixelColor(15,1).alpha(),255)
                 self.assertEqual(beam.pixelColor(0,1).alpha(),32)
                 if state=='lp':
                     vertical=QImage(2,30,QImage.Format.Format_RGBA8888)
                     vertical.fill(QColor(tint))
-                    across=_laser_profile(vertical,state)
-                    self.assertEqual(beam.pixelColor(5,1),QColor(tint))
+                    across=_laser_profile(vertical)
+                    expected=[(v*gain+15)//30 for v,gain in zip(QColor(tint).getRgb(),(20,19,20))]
+                    self.assertEqual(beam.pixelColor(5,1),QColor(*expected))
                     for i in range(30):
                         self.assertEqual(beam.pixelColor(i,0),beam.pixelColor(29-i,0))
                         self.assertEqual(beam.pixelColor(i,0),across.pixelColor(1,i))
@@ -280,19 +321,18 @@ class StageTests(unittest.TestCase):
             self.assertEqual((strip.width(),strip.height()),(w,length) if w>h else (length,h))
             self.assertEqual(strip.pixel(0,0),source.pixel(0,start) if w>h else source.pixel(start,0))
 
-    def test_held_lasers_keep_the_light_beneath_the_highlight(self):
+    def test_laser_atlas_keeps_alpha_and_channel_ratios_without_modifying_source(self):
         from PySide6.QtGui import QImage, QColor
         from iidxviewer.sdvx_skin import _laser_profile
         for tint in ('#016d80','#870048','#19600e','#68560d'):
             raw=QImage(30,2,QImage.Format.Format_RGBA8888)
             raw.fill(QColor(tint))
             raw.setPixelColor(0,0,QColor(225,222,240,32))
-            on=_laser_profile(raw,'on',raw)
+            on=_laser_profile(raw)
             self.assertEqual(on.pixelColor(0,0).alpha(),32)
             self.assertEqual(on.pixelColor(15,1).alpha(),255)
-            value=raw.pixelColor(15,1).value()
-            self.assertEqual(on.pixelColor(15,1).value(),value+(value*166+127)//255)
-            self.assertEqual(_laser_profile(raw,'miss',raw),raw)
+            r,g,b,_ = QColor(tint).getRgb()
+            self.assertEqual(on.pixelColor(15,1),QColor(round(r*2/3),round(g*19/30),round(b*2/3)))
             self.assertEqual(raw.pixelColor(15,1).name(),tint)
 
     def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):
