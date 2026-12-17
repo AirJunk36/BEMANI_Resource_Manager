@@ -26,6 +26,7 @@ _ARCHIVES = {
     'lane_00': ('lane_00',),
     'game_effect': ('game_effect', 'game_effect_ver05'),
     'game_effect_geo': ('game_effect_geo_ver05',),
+    'game_effect_hg': ('game_effect_hg',),
 }
 
 
@@ -71,8 +72,13 @@ def skin_files(audio, version=0):
     return next((files for number, files in editions if number == version), editions[0][1] if editions else {})
 
 
+def _turn_files(files):
+    return {k:v for k,v in files.items() if k=='game_effect_hg'}
+
+
 def skin_catalog(audio):
-    return [dict(id=number, key=skin_key(files), has_controller='game_nemsys' in files,
+    return [dict(id=number, key=skin_key(files), turn_key=skin_key(_turn_files(files)),
+                 has_controller='game_nemsys' in files,
                  lane_only=not {'game_nemsys','game_hud','heavenly_monitor'}.intersection(files))
             for number, files in _editions(audio)]
 
@@ -151,6 +157,65 @@ def _controller(package, layout):
                             _place(painter,glow,(x-13,83,26,26))
             plate = plate.copy(0, 252, 1800, 648)
         return plate, line, shade
+
+
+def _slam_effects(package, append, layout):
+    """Composite the cabinet's fan, particles and moving bars once, off the UI thread."""
+    from contextlib import ExitStack
+    from functools import lru_cache
+    from PySide6.QtGui import QPainter
+    from .render import SceneRenderer
+    from .sdvx_hud import _bounds, _image, _movies, _paint, _place, _texture
+
+    colors = ('blue','red','green','yell')
+    layers = ('efhg_curve_', 'efhg_dust_', 'ef_line_hg_')
+    movies = _movies(package,{layer+color for color in colors for layer in layers})
+    # Register a leftward turn on the 1080-wide rail. The 1800×650 fan
+    # converges at (120,530). Its origin travels from socket to socket.
+    fps, ticks = 120, 80
+    layout['turn'] = [1080,504,420,fps,ticks]
+    for tone,color in enumerate(colors):
+        if layers[0]+color not in movies:
+            continue
+        with ExitStack() as stack:
+            @lru_cache(maxsize=32)
+            def texture(name):
+                return _texture(package,name)
+
+            scenes = []
+            for i,layer in enumerate(layers):
+                movie = movies.get(layer+color)
+                if movie is not None:
+                    renderer = stack.enter_context(closing(SceneRenderer(package,movie)))
+                    renderer.scene.playback.driven = True
+                    scenes.append((i,movie,renderer.scene))
+            for t in range(ticks):
+                # The small, dim particles persist after the bright fan ends.
+                # Use a smaller buffer for the trail to keep the sheet bounded.
+                width = 480 if t < 20 else 288
+                image = _image(width,round(width*504/1080))
+                with _paint(image) as painter:
+                    painter.scale(width/1080,image.height()/504)
+                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                    for i,movie,scene in scenes:
+                        frame = int(t*movie.movie.fps/fps)
+                        if frame >= movie.length:
+                            continue
+                        if i == 0:
+                            p = min(1,t/max(1,(movie.length-1)*fps/movie.movie.fps*.73))
+                            scale,x,y = .77,1028-978*p-.77*120,420-.77*530
+                        elif i == 1:
+                            scale,x,y = .86,-90,-80
+                        else:
+                            scale,x,y = .43,482,-160
+                        for d in scene.draws(frame):
+                            if not d.texture or not d.vertices or d.multiply[3]<=0:
+                                continue
+                            left,top,w,h = _bounds(d)
+                            painter.setOpacity(d.multiply[3])
+                            _place(painter,texture(d.texture),(x+left*scale,y+top*scale,w*scale,h*scale))
+                append(f'turn_{tone}_{t}',image)
+            texture.cache_clear()
 
 
 def _sweep(package, append):
@@ -255,9 +320,9 @@ def _notices(package, animations, append):
     return result
 
 
-def _vivid_effects(package, append, *, buttons):
+def _vivid_effects(package, append, layout, *, buttons):
     # V uses composite AFP movies. Its CRITICAL movie is the highest
-    # judgment available, and its cursor uses the two original colors.
+    # judgment available. Keep both sources for the recolourable cursor.
     from .afp import load_animations
     from .render import SceneRenderer
     names = {'x_near', 'x_critical', 'x_damage'} if buttons else {
@@ -283,11 +348,18 @@ def _vivid_effects(package, append, *, buttons):
             else:
                 side = int(clip.name[0]=='r')
                 loop = clip.name.endswith('_loop')
-                kind = 'spin' if loop else 'slam'
                 if loop:
-                    renderer.scene.export_rect = (0,450,-8,397)
-                for i in range(min(32 if loop else 30, clip.length)):
-                    append(f'{kind}_{side}_{i}',renderer.render(i,(144,130 if loop else 105)))
+                    # The glow moves for 288 source ticks, including particles
+                    # above the rail. Sample the full V loop at cabinet rate.
+                    renderer.scene.export_rect = (73,377,-64,476)
+                    stride = max(1,round(clip.movie.fps/60))
+                    frames = range(0,min(288,clip.length),stride)
+                    layout[f'spin_{side}'] = [304,540,119,clip.movie.fps/stride,len(frames)]
+                    for i,t in enumerate(frames):
+                        append(f'spin_{side}_{i}',renderer.render(t,(108,192)))
+                else:
+                    for i in range(min(30,clip.length)):
+                        append(f'slam_{side}_{i}',renderer.render(i,(144,105)))
 
 
 def _cursors(package, append):
@@ -349,11 +421,9 @@ def _judgements(package, append, layout):
                         split = round(image.height()*cut/h)
                         label = image.copy(0,0,image.width(),split)
                         append('word_'+key,label.scaledToWidth(min(216,image.width()),smooth))
-                        # Fit the expanded lettering inside one 136-unit BT
-                        # cell. Preserve the registration and the authored fade.
-                        ratio = .75 if w > 270 else 1
-                        layout['word_'+key] = [x-360+w*(1-ratio)/2,y-200+cut*(1-ratio)/2,
-                                               w*ratio,cut*ratio,draw.multiply[3]]
+                        # The AP2 bounds include transparent padding and the
+                        # expanding glow. Keep both halves on the same scale.
+                        layout['word_'+key] = [x-360,y-200,w,cut,draw.multiply[3]]
                         if split < image.height():
                             burst = image.copy(0,split,image.width(),image.height()-split)
                             append(key,burst.scaledToWidth(168,smooth))
@@ -404,20 +474,24 @@ def _judgements(package, append, layout):
                     layout[key] = [x-250,y-200,w,h,draw.multiply[3]]
 
 
-def _laser_profile(image, state):
-    """Apply the idle light level before folding or projecting a beam.
-
-    The VOX chart does not specify a blend gain. Sampling the unlit cores
-    over black gives approximately 0.65 of the local LP texture. Keep its
-    edge profile and the separate held/missed art intact for all colours.
-    """
-    if state != 'lp':
+def _laser_profile(image, state, idle=None):
+    """Apply the light gain once, before projecting the ribbon and folding turns."""
+    if state != 'lp' and (state != 'on' or idle is None or idle.size()!=image.size()):
         return image
     import numpy as np
     from PySide6.QtGui import QImage
     pixels = image.convertToFormat(QImage.Format.Format_RGBA8888)
-    alpha = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)[:,3]
-    alpha[:] = (alpha.astype(np.uint16)*166+127)//255
+    rgba = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)
+    if state == 'lp':
+        # The idle core over black is about 65% of its atlas intensity.
+        rgba[:,3] = (rgba[:,3].astype(np.uint16)*166+127)//255
+    else:
+        # ON carries the highlights. Keep the underlying LP light, or the
+        # centre actually darkens on contact, especially on green and blue.
+        # Add premultiplied light once, without doubling edge coverage.
+        base = idle.convertToFormat(QImage.Format.Format_RGBA8888_Premultiplied)
+        rgb = np.frombuffer(base.constBits(),np.uint8).reshape(-1,4)[:,:3]
+        rgba[:,:3] = np.minimum(255,rgba[:,:3].astype(np.uint16)+rgb)
     return pixels
 
 
@@ -452,13 +526,15 @@ def _light_alpha(image):
     np.maximum(pixels[:, 2], pixels[:, 3], out=pixels[:, 3])
 
 
-def read_skin(audio, cache, version=0, atlases=None):
+def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
     """Place only the sprites needed by the native preview in the worker cache."""
     from PySide6.QtGui import QImage
     from .render import qimage
     from .resources import Package, load_ifs_files
 
     files = skin_files(audio, version)
+    if turns:
+        files = _turn_files(files)
     key = skin_key(files)
     target = Path(cache) / ('skin-' + key + '.bgra')
     if atlases is not None and key in atlases and target.exists():
@@ -521,9 +597,9 @@ def read_skin(audio, cache, version=0, atlases=None):
             size = image.sizeInBytes()
             if size > 16*1024*1024 or out.tell()+size > 80*1024*1024:
                 return
-            if name.startswith(('ef_cursor_s', 'io_eff_wa_', 'sweep_', 'hit_', 'word_', 'hold_', 'slam_', 'spin_', 'release_')):
+            if name.startswith(('ef_cursor_s', 'io_eff_wa_', 'sweep_', 'turn_', 'hit_', 'word_', 'hold_', 'slam_', 'spin_', 'release_')):
                 _light_alpha(image)
-            if name.startswith(('hit_', 'word_', 'hold_', 'spin_', 'slam_', 'release_', 'deck_')):
+            if name.startswith(('hit_', 'word_', 'hold_', 'spin_', 'slam_', 'release_', 'deck_', 'turn_')):
                 digest = (image.width(),image.height(),blake2s(image.constBits(),digest_size=12).digest())
                 if digest in repeated:
                     sprites[name] = sprites[repeated[digest]]
@@ -533,11 +609,17 @@ def read_skin(audio, cache, version=0, atlases=None):
             out.write(image.constBits())
 
         for name, path in files.items():
+            if name == 'game_effect_hg' and not turns:
+                continue
             try:
                 with closing(Package(path)) as package:
                     load_ifs_files(package, lambda: False)
+                    if turns:
+                        _slam_effects(package,append,layout)
+                        continue
                     textures = {item: item for item in wanted.get(name, ())}
                     textures.update(aliases.get(name, {}))
+                    idle = {}
                     for sprite, source in textures.items():
                         texture = package.texture(source)
                         if texture is not None:
@@ -547,8 +629,11 @@ def read_skin(audio, cache, version=0, atlases=None):
                             if sprite.startswith('notes_') or sprite == 'lane':
                                 image = image.copy(1,1,image.width()-2,image.height()-2)
                             beam = sprite.startswith('notes_AD_') and sprite.endswith(('_h_lp','_h_on','_h_miss'))
-                            if beam or sprite.endswith('_w_lp'):
-                                image = _laser_profile(image,sprite.rsplit('_',1)[1])
+                            if beam or sprite.endswith(('_w_lp','_w_on')):
+                                prefix, state = sprite.rsplit('_',1)
+                                image = _laser_profile(image,state,idle.get(prefix))
+                                if state == 'lp':
+                                    idle[prefix] = image
                             append(sprite, image)
                             if beam:
                                 _corners(image, sprite.replace('_h_', '_join_'), append)
@@ -569,9 +654,9 @@ def read_skin(audio, cache, version=0, atlases=None):
                         from .sdvx_deck import load_deck_effects
                         deck_boxes, deck_styles = load_deck_effects(package, append)
                     if name == 'game_effect_geo':
-                        _vivid_effects(package, append, buttons=True)
+                        _vivid_effects(package, append, layout, buttons=True)
                     elif name == 'game_effect' and path.stem == 'game_effect_ver05':
-                        _vivid_effects(package, append, buttons=False)
+                        _vivid_effects(package, append, layout, buttons=False)
                     elif name == 'game_effect':
                         _cursors(package, append)
                         _judgements(package, append, layout)
@@ -591,7 +676,7 @@ def read_skin(audio, cache, version=0, atlases=None):
                  deck_boxes=deck_boxes, deck_styles=deck_styles, layout=layout)
     if atlases is not None and not warnings:
         atlases[key] = reply
-        while len(atlases) > 4:
+        while len(atlases) > 5:
             old = atlases.popitem(last=False)[1]
             try:
                 Path(old['path']).unlink(missing_ok=True)

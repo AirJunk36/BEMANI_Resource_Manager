@@ -83,7 +83,10 @@ class CameraTests(unittest.TestCase):
         for side, x in [(0, .75), (1, .25)]:
             points = camera_path(Chart(VOX), [(.5, 1, side, x, x)], 3)
             self.assertEqual(at(points, .4), 0)
-            self.assertAlmostEqual(at(points, .85), 9.75 if side == 0 else -9.75)
+            self.assertAlmostEqual(abs(at(points, .6)), 5.25 + 52.5/240, places=4)
+            self.assertAlmostEqual(at(points, .85), 11.25 if side == 0 else -11.25)
+            self.assertLess(abs(at(points, 1.25)), 7)
+            self.assertEqual(at(points, 1.7), 0)
             self.assertEqual(at(points, 2.8), 0)
             self.assertLess(len(points), 20)
             held = Chart(VOX + "#TILT MODE INFO\n001,01,00 2\n002,01,00 0\n#END\n")
@@ -110,6 +113,35 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(at(points, .5, 3), .925)
         self.assertAlmostEqual(at(points, 3.50), 180, places=3)
         self.assertAlmostEqual(at(points, 4.0), 360)
+        self.assertEqual(at(points, 3.50, 4),0)
+        self.assertEqual(at(points, 4.0, 4),0)
+
+    def test_repeated_curve_samples_do_not_restart_a_turn(self):
+        chart = Chart(VOX + """#TRACK1
+001,01,00 0.00 1 0 0
+001,01,00 0.25 0 3 0
+001,01,03 0.26 0 3 0
+001,01,06 0.27 0 3 0
+001,02,00 0.75 0 3 0
+001,02,00 0.50 2 0 0
+001,03,00 0.25 1 3 0
+001,04,00 0.75 2 0 0
+#END
+""")
+        self.assertEqual(vox_timeline(chart)['spins'],
+                         [(0,1.5,6,-1), (.5,1.5,6,1), (1,1.5,6,-1)])
+
+    def test_locked_turn_retains_follow_and_a_reset_does_not_spin_backwards(self):
+        chart = Chart(VOX + """#LOCKED_SPCONTROLER
+001,01,00 BIL_RotZ 2 48 d0 d360
+001,02,00 BIL_RotZ 2 48 d0 d0
+#END
+""")
+        points = camera_path(chart,[(0,1,0,.5,.5)],1.5)
+        self.assertAlmostEqual(at(points,.25,4),7.5)
+        self.assertAlmostEqual(at(points,.25),187.5,places=3)
+        self.assertAlmostEqual(at(points,.5),367.5,places=3)
+        self.assertAlmostEqual(at(points,.75),367.5,places=3)
 
     def test_effects_belong_to_one_difficulty(self):
         original = vox_timeline(Chart(VOX))
@@ -168,7 +200,7 @@ class StageTests(unittest.TestCase):
     def test_installed_interfaces_follow_the_song_and_only_inherit_older_assets(self):
         from iidxviewer.sdvx_skin import skin_catalog, skin_files
         for item in ('ver04/game_lane_.ifs', 'ver05/game_nemsys01.ifs', 'ver05/lane_00.ifs',
-                     'ver05/game_effect_geo_ver05.ifs', 'ver06/game_effect.ifs',
+                     'ver05/game_effect_geo_ver05.ifs', 'ver06/game_effect.ifs', 'ver06/game_effect_hg.ifs',
                      'ver06/game_notes.ifs', 'ver06/game_hud.ifs', 'ver07/game_hud.ifs',
                      'ver09/game_hud_fake.ifs', 'ver10/unrelated.ifs'):
             p = self.folder/item
@@ -178,6 +210,9 @@ class StageTests(unittest.TestCase):
         self.assertEqual([c['id'] for c in choices], [7, 6, 5, 4])
         self.assertTrue(choices[-1]['lane_only'])
         self.assertTrue(choices[0]['has_controller'])
+        self.assertTrue(choices[0]['turn_key'])
+        self.assertEqual(choices[0]['turn_key'],choices[1]['turn_key'])
+        self.assertFalse(choices[2]['turn_key'])
         files = skin_files(self.audio)
         self.assertEqual(files['game_hud'].parent.name, 'ver07')
         self.assertEqual(files['game_notes'].parent.name, 'ver06')
@@ -217,6 +252,21 @@ class StageTests(unittest.TestCase):
                     tile=tiles[f'join_{state}_{direction}_16']
                     self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),beam.pixelColor(15,1))
             self.assertEqual(image.pixelColor(15,1).alpha(),255)
+
+    def test_held_lasers_keep_the_light_beneath_the_highlight(self):
+        from PySide6.QtGui import QImage, QColor
+        from iidxviewer.sdvx_skin import _laser_profile
+        for tint in ('#016d80','#870048','#19600e','#68560d'):
+            raw=QImage(30,2,QImage.Format.Format_RGBA8888)
+            raw.fill(QColor(tint))
+            raw.setPixelColor(0,0,QColor(225,222,240,32))
+            idle=_laser_profile(raw,'lp')
+            on=_laser_profile(raw,'on',idle)
+            self.assertEqual(on.pixelColor(0,0).alpha(),32)
+            self.assertEqual(on.pixelColor(15,1).alpha(),255)
+            self.assertGreater(on.pixelColor(15,1).value(),raw.pixelColor(15,1).value())
+            self.assertEqual(_laser_profile(raw,'miss',idle),raw)
+            self.assertEqual(raw.pixelColor(15,1).name(),tint)
 
     def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):
         from PySide6.QtGui import QImage

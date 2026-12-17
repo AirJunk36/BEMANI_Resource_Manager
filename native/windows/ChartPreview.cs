@@ -288,6 +288,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         skinWorker=skinCore;
         flyout.Hide(); Options=null;
         stage.Clear(); sidebar.Content=null; sidebar.Visibility=Visibility.Collapsed;
+        resultClip=null; audioEnded=false;
         StopClock(); Timeline=data; Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
         image.Source=null; surface.Dispose();
         labels.Children.Clear(); labels.ColumnDefinitions.Clear();
@@ -355,11 +356,26 @@ internal sealed class ChartPanel : Grid, IDisposable
     }
     internal bool Transitioning => stage.Transitioning;
     internal bool TransitionPaused => stage.TransitionPaused;
-    internal void PauseTransition(bool value) => stage.PauseTransition(value);
-    internal void CancelTransition() => stage.CancelTransition();
+    private Task<bool>? resultClip;
+    private bool audioEnded;
+    internal void PauseTransition(bool value) {
+        if (TransitionPaused==value) return;
+        stage.PauseTransition(value);
+        if (stage.Ending && !audioEnded) {
+            if (value) player.Pause(); else player.Play();
+        }
+    }
+    internal void CancelTransition() {
+        stage.CancelTransition();
+        resultClip=null;
+        audioEnded=false;
+    }
     internal Task<bool> ShowEnding() {
-        if (disposed || Timeline is not { Sdvx:true } chart || !Tuning.Display.Ending) return Task.FromResult(true);
-        return stage.ShowTransition(player,chart,Tuning,player.PlaybackSession.NaturalDuration.TotalSeconds);
+        audioEnded=true;
+        if (resultClip!=null) return resultClip;
+        if (disposed || Transitioning || Timeline is not { Sdvx:true } chart || !Tuning.Display.Ending)
+            return Task.FromResult(!Transitioning);
+        return resultClip=stage.ShowTransition(player,chart,Tuning,player.PlaybackSession.NaturalDuration.TotalSeconds);
     }
     internal async Task PlayFromStart(bool restart=false) {
         var source=player.Source;
@@ -368,7 +384,8 @@ internal sealed class ChartPanel : Grid, IDisposable
         if (!restart && session.PlaybackState==MediaPlaybackState.Playing) return;
         var start=Timeline;
         bool rewind=restart || (ManualLoop && session.NaturalDuration>TimeSpan.Zero && session.Position>=session.NaturalDuration);
-        if (rewind) session.Position=TimeSpan.Zero;
+        audioEnded=false;
+        if (rewind) { resultClip=null; session.Position=TimeSpan.Zero; }
         if (start?.Sdvx==true && Tuning.Display.Ready && (rewind || session.Position.TotalSeconds<.05)) {
             if (!await stage.ShowTransition(player)) return;
         }
@@ -386,8 +403,17 @@ internal sealed class ChartPanel : Grid, IDisposable
     private void Draw(bool force) {
         if (disposed || Timeline is not { } data || notes is null || lasers is null || !IsLoaded) return;
         var session = player.PlaybackSession;
-        double time = stage.Ending ? session.NaturalDuration.TotalSeconds : session.Position.TotalSeconds;
-        bool active = session.PlaybackState == MediaPlaybackState.Playing;
+        double time = audioEnded && stage.Ending ? session.NaturalDuration.TotalSeconds : session.Position.TotalSeconds;
+        if (data.Sdvx && data.Play_end>0 && !Transitioning && !audioEnded) {
+            if (time<data.Play_end-.05) resultClip=null;
+            // The waveform can have a long tail. Keep playing it underneath
+            // the result, and let MediaEnded await this same task for looping.
+            if (time>=data.Play_end && Tuning.Display.Ending && resultClip==null &&
+                session.PlaybackState==MediaPlaybackState.Playing)
+                resultClip=stage.ShowTransition(player,data,Tuning,time);
+        }
+        double intro=stage.IntroRemaining;
+        bool active = session.PlaybackState == MediaPlaybackState.Playing || (intro>0 && !TransitionPaused);
         if (rendering!=active) {
             StopClock();
             if (active) { CompositionTarget.Rendering+=OnRendering; rendering=true; }
@@ -399,8 +425,7 @@ internal sealed class ChartPanel : Grid, IDisposable
         }
         double duration=session.NaturalDuration.TotalSeconds;
         bool changed = seek.IsEnabled != (duration>0) || (duration>0 && seek.Maximum!=duration);
-        double intro=stage.IntroRemaining;
-        if (!force && !changed && time == Position && intro<=0) return;
+        if (!force && !changed && time == Position && (intro<=0 || TransitionPaused)) return;
         syncing=true;
         try {
             if (changed) {
@@ -450,12 +475,12 @@ internal sealed class ChartPanel : Grid, IDisposable
         if (sdvx) {
             stage.Update(mediaTime,duration,Tuning);
             stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
-            // Zoom about the judgement line, then rotate the complete field.
+            // Zoom about the judgement line, then spin the playable field.
             // Fitting the axis-aligned bounding box made spins shrink the lane.
             double offset=(height-(stage.HasDeck ? 0 : 24))*(1-view.Scale)*.5;
             double radians=view.Angle*Math.PI/180;
             double x=-offset*Math.Sin(radians),y=offset*Math.Cos(radians);
-            stage.Transform(view.Angle,1,0);
+            stage.Transform(view.Angle,view.Deck);
             stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Scale,height*view.Scale,view.Far*.64,visual,laneAlpha);
             if (camera.TranslateX!=x) camera.TranslateX=x;
             if (camera.TranslateY!=y) camera.TranslateY=y;

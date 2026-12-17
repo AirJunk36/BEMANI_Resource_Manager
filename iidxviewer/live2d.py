@@ -179,7 +179,7 @@ class LiveDocument:
         if 'Expressions' in self.refs:self.refs['Expressions']=[r for r in self.refs['Expressions'] if r.get('File') in self.json_files]
         self.values={};self.texture_overrides={};self.history=[];self.redo=[];self.revision=0
         self.changed_json={self.path.name} if self.warnings else set();self.motion_state=None;self.native=None;self.last_frame=-1
-        self.curves={};self.opacity=1.
+        self.curves={};self.opacity=1.;self.blend=None
         self.workspace=tempfile.TemporaryDirectory(prefix='bemani-live2d-')
         self.staging=Path(self.workspace.name)
         for source in self.source_files:
@@ -241,15 +241,24 @@ class LiveDocument:
         if not source:return
         destination.append(self.snapshot());self.restore(source.pop())
 
-    def evaluate(self,animation,frame):
+    def evaluate(self,animation,frame,*,continuous=False):
         key=animation.name
         if self.motion_state!=key or frame<self.last_frame:
-            if self.motion_state is not None:self.reload_native(stage=False)
-            self.native.StopAllMotions();self.native.ResetAllParameters();self.native.SaveParameters()
-            self.native.ResetExpressions()
+            # A real seek must reset the solver. In a song the next motion
+            # starts from the last evaluated pose, including secondary motion.
+            self.blend=None
+            if continuous and self.motion_state is not None:
+                wrap = key == self.motion_state
+                self.blend=(self.core.params.copy(),self.opacity,5 if wrap else 12)
+                self.native.StopAllMotions()
+            else:
+                if self.motion_state is not None:self.reload_native(stage=False)
+                self.native.StopAllMotions();self.native.ResetAllParameters();self.native.SaveParameters()
+                self.native.ResetExpressions()
             if animation.group:self.native.StartMotion(animation.group,animation.motion,3)
             if animation.expression:self.native.SetExpression(animation.expression)
             self.last_frame=0;self.motion_state=key
+            if continuous and frame>0:self.update_native(0)
         delta=(frame-self.last_frame)/60
         if delta>0:
             steps=max(1,min(600,math.ceil(delta*60)))
@@ -270,6 +279,25 @@ class LiveDocument:
                 value=max(0,min(1,curve.at(seconds)))
                 if curve.target=='PartOpacity':parts[curve.name]=value
                 else:self.opacity=value
+        if self.blend is not None:
+            previous,opacity,span=self.blend
+            if frame>=span:
+                self.blend=None
+            else:
+                # Cubism handles the authored fades. Bridge zero-fade cuts
+                # and the first physics tick at a loop without ghosting meshes.
+                u=(frame+1)/(span+1)
+                weight=u*u*(3-2*u)
+                values=np.asarray(values)
+                # A complete turn can finish at 360 and the next pose start
+                # at 0. Blending the long way round would play it backwards.
+                for idx in np.flatnonzero(np.abs(values-previous)>359):
+                    i=int(idx)
+                    extent=self.native.GetParamMaxByIndex(i)-self.native.GetParamMinByIndex(i)
+                    if extent in (360,720) and abs(math.remainder(values[i]-previous[i],360))<1:
+                        previous[i]=values[i]
+                values=previous+(values-previous)*weight
+                self.opacity=opacity+(self.opacity-opacity)*weight
         self.core.update(values,parts);self.last_frame=frame
 
     def update_native(self,delta):
@@ -458,8 +486,8 @@ class LiveScene:
         self.package=package;self.animation=animation;self.controls=None;self.playback=None;self.masks={};self.issues=set()
     def close(self):self.package=self.animation=self.controls=None;self.masks.clear()
     def texture(self,name):return self.package.texture(name)
-    def draws(self,frame):
-        doc=self.package.archive;doc.evaluate(self.animation,frame);core=doc.core
+    def draws(self,frame,*,continuous=False):
+        doc=self.package.archive;doc.evaluate(self.animation,frame,continuous=continuous);core=doc.core
         width,height=core.canvas;ox,oy=core.origin;ppu=core.ppu
         draws=[]
         for i in range(core.count):

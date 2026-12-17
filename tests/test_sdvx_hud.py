@@ -11,8 +11,8 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 
-from iidxviewer.sdvx_hud import Ending, Ready, TransitionSequence, _Atlas, _song, build_hud
-from iidxviewer.sdvx_profile import _cards, _choose, _crews, _draw_radar, _kit, build_profile, chart_radar
+from iidxviewer.sdvx_hud import Ending, Ready, TransitionSequence, _Atlas, _song, _ready_timing, build_hud
+from iidxviewer.sdvx_profile import _cards, _choose, _crews, _draw_radar, _kit, _skill, _titles, _draw_title, build_profile, chart_radar
 from iidxviewer.sdvx_skin import skin_catalog
 
 
@@ -153,6 +153,57 @@ class HudTests(unittest.TestCase):
         self.assertEqual(atlas.sprites, {'base': [0, 2, 1], 'point': [8, 2, 1]})
         self.assertEqual(output.getvalue(), bytes([0, 0, 128, 128])*4)
 
+    def test_ready_skips_only_online_wait_and_leaves_two_seconds_of_scrolling(self):
+        for end,rate,labels,cut,resume,lead in [
+                (303,60,{},0,0,7.05),
+                (720,120,dict(matching_in=70,matching_out=176,bg_out=223),70,176,6.5333),
+                (723,120,dict(matching_in=53,matching_out=176,bg_out=360,start=723),53,360,5.4667)]:
+            timing = _ready_timing(0,end,rate,labels)
+            self.assertAlmostEqual(timing.duration-timing.cue_delay,lead,places=3)
+            self.assertEqual(timing.duration-timing.picture_seconds,2)
+            self.assertEqual(timing.frame((cut+.5)/rate),resume)
+            self.assertEqual(timing.frame((cut-.5)/rate),max(0,cut-1))
+            self.assertEqual(timing.frame(timing.duration),end-1)
+            self.assertEqual(timing.frame(0),0)
+
+    def test_unranked_uses_centered_badge(self):
+        for prefix in ('skill_', 'skill_back_panel_'):
+            art = {prefix+'none': 'centered', prefix+'00': 'legacy', prefix+'01': 'ranked'}
+            self.assertEqual(_skill(art,0),'centered')
+            self.assertEqual(_skill(art,1),'ranked')
+            self.assertIsNone(_skill(art,-1))
+            del art[prefix+'none']
+            self.assertEqual(_skill(art,0),'legacy')
+
+    def test_akaname_picker_preserves_colour_runs_only_for_display(self):
+        from iidxviewer.sdvx_hud import _image, _paint
+        path = self.db.with_name('akaname_parts.xml')
+        path.write_bytes(('<?xml version="1.0" encoding="Shift_JIS"?><parts>'
+            '<part id="0"><word/></part><part id="9"><word>光[c:f00,ff0]色[/c]</word></part>'
+            '<part id="10"><word> </word></part><part id="11"><word>青</word></part>'
+            '<part id="9"><word>duplicate</word></part></parts>').encode('cp932'))
+        raw, items = _titles(path,1)
+        self.assertEqual(items,[dict(id=9,title='光色'),dict(id=11,title='青')])
+        self.assertEqual(_choose(-1,items),-1)
+        self.assertIn(_choose(-2,items),raw)
+        out = _image(300,24)
+        with _paint(out) as painter:
+            _draw_title(painter,raw[9],(10,4,280,16),[])
+        self.assertTrue(any(out.pixelColor(x,y).red()>out.pixelColor(x,y).blue()
+                            for x in range(80) for y in range(24)))
+
+    def test_player_radar_continues_above_reference_and_limits_each_axis(self):
+        from iidxviewer.sdvx_hud import _image, _paint
+        def height(value):
+            image = _image(300,300)
+            with _paint(image) as painter:
+                _draw_radar(painter,{},[value,100,100,100,100,100])
+            return 168.5-next(y for y in range(170) if image.pixelColor(205,y).alpha()>20)
+        radii = [height(x) for x in (100,176,200,250,293)]
+        self.assertEqual(radii[-1],radii[-2])
+        for measured,factor in zip(radii,(1,1.76,2,2.5)):
+            self.assertAlmostEqual(measured,70*140/240*factor,delta=1.6)
+
     def test_crew_choices_and_chart_radar_do_not_share_data(self):
         folder = self.data/'graphics/crew_icon'
         folder.mkdir(parents=True)
@@ -215,6 +266,25 @@ class HudTests(unittest.TestCase):
                                 for dx in (-1,0,1) for dy in (-1,0,1)),key)
 
     @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'), 'optional SDVX archives')
+    def test_optional_slam_archive_is_shared_by_inheriting_editions(self):
+        from collections import OrderedDict
+        from iidxviewer.sdvx_skin import read_skin
+        data = Path(os.environ['SDVX_GAME_ROOT'])/'data'
+        if not (data/'graphics/ver06/game_effect_hg.ifs').is_file():
+            self.skipTest('optional high-grade effects')
+        audio = data/'music/0001_song/0001_song.s3v'
+        cache = OrderedDict()
+        turns = read_skin(audio,self.tmp,6,cache,turns=True)
+        self.assertFalse(turns['warnings'])
+        self.assertLessEqual(Path(turns['path']).stat().st_size,80*1024*1024)
+        self.assertEqual(turns['layout']['turn'][-2:],[120,80])
+        for tone in range(4):
+            sprites = [turns['sprites'][f'turn_{tone}_{i}'] for i in range(80)]
+            self.assertNotEqual(sprites[3],sprites[9])
+        if not (data/'graphics/ver07/game_effect_hg.ifs').exists():
+            self.assertIs(read_skin(audio,self.tmp,7,cache,turns=True),turns)
+
+    @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'), 'optional SDVX archives')
     def test_local_gauges_progress_and_transition_seek(self):
         data = Path(os.environ['SDVX_GAME_ROOT']) / 'data'
         chart = next((data/'music').glob('1580*/*_5m.vox'), None)
@@ -228,6 +298,12 @@ class HudTests(unittest.TestCase):
             with self.subTest(version=version):
                 hud = build_hud(audio, chart, version, self.tmp)
                 layout, sprites = hud['layout'], hud['sprites']
+                for word in ('early','late'):
+                    pulse = layout[word+'_pulse']
+                    self.assertEqual(pulse[0],120 if version >= 6 else 60)
+                    self.assertEqual(len(pulse)-1,pulse[0]*3)
+                    self.assertGreater(max(pulse[3::3]),1)
+                    self.assertGreater(pulse[-3],0)
                 size = Path(hud['path']).stat().st_size
                 for offset, w, h in sprites.values():
                     self.assertLessEqual(offset+w*h*4, size)
@@ -299,10 +375,13 @@ class HudTests(unittest.TestCase):
                         if 'ultimate' in durations:
                             with closing(TransitionSequence(audio,version,'ultimate')) as seq:
                                 self.assertEqual(seq.fps,120 if version >= 6 else 60)
-                                self.assertAlmostEqual(seq.duration,durations['ultimate']+durations['complete'])
+                                self.assertAlmostEqual(seq.duration,durations['ultimate']+1/3+durations['complete'])
                                 seq.prepare(self.tmp,0)
                                 opening=seq.render(0)
                                 self.assertIsNotNone(opening)
+                                spacer = seq.render(seq.award_end+.05)
+                                self.assertFalse(any(spacer.constBits()))
+                                self.assertIsNone(seq.render(seq.split-.01))
                                 self.assertIsNotNone(seq.render(seq.split))
                                 self.assertEqual(seq.render(0),opening)
                                 self.assertIsNotNone(seq.render(seq.split))
@@ -312,7 +391,7 @@ class HudTests(unittest.TestCase):
 
     def check_seek(self, clip, duration):
         with closing(clip):
-            self.assertEqual((clip.end-clip.start)/clip.fps, duration)
+            self.assertEqual(clip.timing.duration, duration)
             from iidxviewer.sdvx import _transition_cue
             bank = _transition_cue(clip.data/'sound',clip.version,clip.outcome)[0]
             if bank.is_file():

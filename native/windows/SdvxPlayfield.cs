@@ -7,7 +7,7 @@ namespace IIDXResourceViewer;
 
 internal sealed partial class SdvxStage
 {
-    // The camera moves the console, lane and judgement line together.
+    // The lane extension spins behind the rail, controller and lights.
     // Song information and the two VOL notices are in screen coordinates.
     internal readonly Canvas Front=new() { IsHitTestVisible=false }, Hints=new() { IsHitTestVisible=false };
     private readonly Image shade=Layer(), tailLeft=Layer(), tailRight=Layer();
@@ -27,8 +27,9 @@ internal sealed partial class SdvxStage
     private static readonly string[][] wordKeys=hits.Select(row=>row.Select(key=>"word_"+key).ToArray()).ToArray();
     private static readonly string[] rays=Keys("rays_",120),holds=Keys("hold_",30);
     private static readonly string[][] releaseKeys=[Keys("release_0_",50),Keys("release_1_",50)];
-    private static readonly string[][] spinKeys=[Keys("spin_0_",32),Keys("spin_1_",32),Keys("spin_2_",30),Keys("spin_3_",30)];
+    private static readonly string[][] spinKeys=[Keys("spin_0_",288),Keys("spin_1_",288),Keys("spin_2_",30),Keys("spin_3_",30)];
     private static readonly string[][] slamKeys=[Keys("slam_0_",30),Keys("slam_1_",30)];
+    private static readonly string[][] turnKeys=[Keys("turn_0_",80),Keys("turn_1_",80),Keys("turn_2_",80),Keys("turn_3_",80)];
     private static readonly string[] colors=["ef_cursor_sb","ef_cursor_sr","ef_cursor_sg","ef_cursor_sy"];
     private static readonly string[] cursors=["cursor_0","cursor_1","cursor_2","cursor_3"];
     private readonly Dictionary<Image,WriteableBitmap> frameBuffers=new();
@@ -45,7 +46,7 @@ internal sealed partial class SdvxStage
         tailLeft.Source=tailRight.Source=skin?["lane"]?.Image();
         shade.Source=skin?["lane_mask"]?.Image();
         judgement.Source=null;
-        foreach (var image in sweeps) image.Source=null;
+        foreach (var image in sweeps) { image.Source=null; image.Tag=null; }
         previousTail=default;
         lights.Clear();
         foreach (var group in new[]{glows,flares,rings,pointers,flashes,notices,spins,slams,releases,words,deckLights})
@@ -63,8 +64,9 @@ internal sealed partial class SdvxStage
             progress.Clip=progressClip;
             tailLeft.Clip=leftClip; tailRight.Clip=rightClip;
             foreach (var item in new FrameworkElement[]{monitor,logo,bed,progress,title,track}) Overlay.Children.Add(item);
-            foreach (var item in new[]{tailLeft,tailRight,shade,console}) Controller.Children.Add(item);
-            foreach (var key in deckLights) Controller.Children.Add(key);
+            foreach (var item in new[]{tailLeft,tailRight,shade}) Controller.Children.Add(item);
+            Front.Children.Add(console);
+            foreach (var key in deckLights) Front.Children.Add(key);
             foreach (var flash in flashes) Front.Children.Add(flash);
             foreach (var group in new[]{words,releases,slams})
                 foreach (var image in group) Front.Children.Add(image);
@@ -75,7 +77,8 @@ internal sealed partial class SdvxStage
             foreach (var hint in notices) Hints.Children.Add(hint);
             Hints.Children.Add(hud);
             Hints.Children.Add(profileLayer);
-            Controller.RenderTransform=Front.RenderTransform=deckCamera;
+            Controller.RenderTransform=laneCamera;
+            Front.RenderTransform=deckCamera;
         }
         unit=w/1080; center=w/2;
         hudScale.ScaleX=hudScale.ScaleY=unit;
@@ -83,8 +86,8 @@ internal sealed partial class SdvxStage
         double anchor=HasDeck ? tuning.TrackPosition/100 : .75;
         double top=Math.Max(0,h*(anchor-tuning.TrackLength/100));
         lineY=HasDeck ? h*anchor : h-24;
-        deckCamera.CenterX=center;
-        deckCamera.CenterY=(top+(HasDeck ? lineY : h))/2;
+        laneCamera.CenterX=deckCamera.CenterX=center;
+        laneCamera.CenterY=deckCamera.CenterY=(top+(HasDeck ? lineY : h))/2;
         double banner=Math.Min(top,Skin?["gamehud_top"] is {} cap ? w*cap.Height/cap.Width : h*.166);
         Place(monitor,0,0,w,banner);
         double logoWidth=banner>45 ? Math.Min(w,(banner-26)*5.36) : 0;
@@ -118,7 +121,7 @@ internal sealed partial class SdvxStage
             Place(deckLights[i],partX,partY,part.W*sx,part.H*sy);
         }
         string rail=HasDeck && lights.ContainsKey("judgement") ? "judgement" : "hantei_line01";
-        judgement.Source=lights.GetValueOrDefault(rail);
+        judgement.Source=tuning.Display.ShowRail ? lights.GetValueOrDefault(rail) : null;
         if (Skin?[rail] is {} marker) {
             double span=rail=="judgement" ? marker.Width*unit : w*1.10;
             double thick=span*marker.Height/marker.Width;
@@ -151,10 +154,9 @@ internal sealed partial class SdvxStage
         rightClip.Rect=new(half,full-extra,half,extra);
     }
 
-    internal void Transform(double angle,double scale,double shift) {
-        if (deckCamera.Rotation!=angle) deckCamera.Rotation=angle;
-        if (deckCamera.ScaleX!=scale) deckCamera.ScaleX=deckCamera.ScaleY=scale;
-        if (deckCamera.TranslateY!=shift) deckCamera.TranslateY=shift;
+    internal void Transform(double lane,double deck) {
+        if (laneCamera.Rotation!=lane) laneCamera.Rotation=lane;
+        if (deckCamera.Rotation!=deck) deckCamera.Rotation=deck;
     }
 
     // Bind a reusable bitmap per light. The atlas may contain hundreds of
@@ -171,8 +173,8 @@ internal sealed partial class SdvxStage
     }
 
     private void Light(Image view,string? key,double x,double w,double anchor,double alpha=1,
-                       double height=0,bool mirror=false) {
-        if (Show(view,key) is not {} sprite) return;
+                       double height=0,bool mirror=false,SdvxSkin.Sprite? source=null) {
+        if (Show(view,key,source) is not {} sprite) return;
         double h=height>0 ? height : w*sprite.PixelHeight/sprite.PixelWidth;
         // Keep the image's layout size stable as the effect pulses or flips.
         if (view.Width!=sprite.PixelWidth) view.Width=sprite.PixelWidth;
@@ -187,9 +189,10 @@ internal sealed partial class SdvxStage
         if (view.Opacity!=alpha) view.Opacity=alpha;
     }
 
-    private void Impact(Image view,string? key,double x,double shift=0,bool flip=false) {
+    private void Impact(Image view,string? key,double x,double shift=0,bool flip=false,int side=0,int color=-1) {
         if (key is not null && Skin?.Layout.GetValueOrDefault(key) is [double left,double top,double w,double h,double opacity] && h>0)
-            Light(view,key,x+(left+w/2)*unit,w*unit,-(top+shift)/h,opacity,h*unit,flip);
+            Light(view,color<0 ? key : key+"_"+color,x+(left+w/2)*unit,w*unit,-(top+shift)/h,opacity,h*unit,flip,
+                  color<0 ? null : Skin.NoticeFrame(key,side,color));
         else Show(view,null);
     }
 
@@ -247,38 +250,46 @@ internal sealed partial class SdvxStage
         if (Skin.Layout.GetValueOrDefault("contacts") is [double l,double r]) {
             startX=center+l*unit; endX=center+r*unit;
         }
-        ((RectangleGeometry)railLights.Clip).Rect=new(startX-16*unit,lineY-65*unit,endX-startX+32*unit,130*unit);
-        if (enabled) foreach (var laser in lasers.Visible(time-duration/120d,time)) {
+        var strip=turnEffects?.Layout.GetValueOrDefault("turn");
+        bool rich=strip is [>0,>0,_,>0,>0];
+        double life=rich ? strip![4]/strip[3] : duration/120d;
+        ((RectangleGeometry)railLights.Clip).Rect=rich
+            ? new(center-strip![0]*unit/2,lineY-strip[2]*unit,strip[0]*unit,strip[1]*unit)
+            : new(startX-16*unit,lineY-65*unit,endX-startX+32*unit,130*unit);
+        if (enabled) foreach (var laser in lasers.Visible(time-life,time)) {
             int side=(int)laser[2];
             if (run?.Missed(side+6,Math.Min(time,laser[1]))==true) continue;
             if (laser[1]>laser[0]) {
                 if (time<=laser[1]) positions[side]=laser[3]+(laser[4]-laser[3])*(time-laser[0])/(laser[1]-laser[0]);
             } else {
                 int step=(int)((time-laser[0])*120);
-                if ((uint)step>=duration) continue;
-                if (laser[3]!=laser[4]) {
+                if (laser[3]!=laser[4] && time>=laser[0]) {
                     bool right=laser[4]>laser[3];
-                    if (lights.TryGetValue(right ? "sweep_right" : "sweep_left",out var glow)) {
-                        if (sweepCount==sweeps.Count) {
-                            var image=Layer();
-                            railLights.Children.Add(image); sweeps.Add(image);
-                        }
-                        var trail=sweeps[sweepCount++];
-                        double phase=Math.Clamp((time-laser[0])*120/duration,0,1);
+                    var keys=turnKeys[tuning.Lasers[side]];
+                    int tick=rich ? (int)((time-laser[0])*strip![3]) : -1;
+                    if (sweepCount==sweeps.Count) {
+                        var image=Layer();
+                        railLights.Children.Add(image); sweeps.Add(image);
+                    }
+                    if ((uint)tick<keys.Length && turnEffects?[keys[tick]] is {} frame)
+                        Light(sweeps[sweepCount++],keys[tick],center,strip![0]*unit,strip[2]/strip[1],
+                              height:strip[1]*unit,mirror:right,source:frame);
+                    else if ((uint)step<duration) {
+                        double phase=(time-laser[0])*120/duration;
                         double progress=Math.Min(1,phase/.78);
                         double head=startX+(endX-startX)*(right ? progress : 1-progress);
-                        if (trail.Source!=glow) trail.Source=glow;
-                        trail.Opacity=Math.Min(1,(1-phase)/.22);
-                        Place(trail,head-(right ? 270 : 50)*unit,lineY-50*unit,320*unit,100*unit);
+                        Light(sweeps[sweepCount++],right ? "sweep_right" : "sweep_left",
+                              head+(right ? -110 : 110)*unit,320*unit,.5,Math.Min(1,(1-phase)/.22),100*unit);
                     }
                 }
+                if ((uint)step>=duration) continue;
                 turns[side]=laser[4];
                 reverse[side]=!vivid && laser[4]<laser[3];
                 turnFrames[side]=step;
                 if (step<7) positions[side]=laser[4];
             }
         }
-        for (int i=sweepCount;i<sweeps.Count;i++) sweeps[i].Source=null;
+        for (int i=sweepCount;i<sweeps.Count;i++) Show(sweeps[i],null);
         double deckUnit=unit*tuning.DeckSize/100;
         double travel=width*(1-2*ChartSurface.LaserHalfWidth);
         for (int side=0;side<2;side++) {
@@ -301,18 +312,24 @@ internal sealed partial class SdvxStage
             } else {
                 Show(glows[side],null); Show(flares[side],null);
             }
-            int tone=vivid ? side : color;
-            Light(spins[side],on ? spinKeys[tone][tick%(vivid ? 32 : 30)] : null,x,
-                (vivid ? 450 : 140)*unit,vivid ? 63d/405 : 58.8/126,height:(vivid ? 405 : 126)*unit);
-            string pointer=lights.ContainsKey(cursors[color]) ? cursors[color] : cursors[side];
-            Light(pointers[side],on ? pointer : null,x,120*unit,.5,height:130*unit);
+            if (on && vivid && Skin.Layout.GetValueOrDefault("spin_"+side) is
+                    [double w,double h,double anchor,double fps,double count] && count is >=1 and <=288) {
+                string key=spinKeys[side][(int)(tick*fps/120)%(int)count];
+                Light(spins[side],key+"_"+color,x,w*unit,anchor/h,height:h*unit,
+                      source:Skin.NoticeFrame(key,side,color));
+            } else Light(spins[side],on ? spinKeys[color][tick%30] : null,x,140*unit,58.8/126,height:126*unit);
+            if (on && vivid)
+                Light(pointers[side],cursors[side]+"_"+color,x,120*unit,.5,height:130*unit,
+                      source:Skin.NoticeFrame(cursors[side],side,color));
+            else Light(pointers[side],on ? cursors[color] : null,x,120*unit,.5,height:130*unit);
             Light(rings[side],on && HasDeck && deckParts?[6+side] is null ? (side==0 ? "io_eff_wa_l_10" : "io_eff_wa_R_10") : null,
                 center+(side==0 ? -420 : 420)*deckUnit,352*deckUnit,72d/302);
             int turn=turnFrames[side];
             double corner=center+travel*(turns[side]-.5);
             string? turnKey=turn>=0 ? slamKeys[side][turn] : null;
-            if (vivid) Light(slams[side],turnKey,corner,550*unit,.5,height:400*unit);
-            else Impact(slams[side],turnKey,corner,flip:reverse[side]);
+            if (vivid) Light(slams[side],turnKey is null ? null : turnKey+"_"+color,corner,550*unit,.5,
+                             height:400*unit,source:turnKey is null ? null : Skin.NoticeFrame(turnKey,side,color));
+            else Impact(slams[side],turnKey,corner,flip:reverse[side],side:side,color:color);
             string? tail=null;
             double releaseX=0;
             if (enabled && !vivid && data.Laser_ends is {} ends && side<ends.Length) {
@@ -331,7 +348,7 @@ internal sealed partial class SdvxStage
                     }
                 }
             }
-            Impact(releases[side],tail,releaseX);
+            Impact(releases[side],tail,releaseX,side:side,color:color);
         }
         Span<int> steps=stackalloc int[6],modes=stackalloc int[6],held=stackalloc int[6];
         held.Fill(-1);

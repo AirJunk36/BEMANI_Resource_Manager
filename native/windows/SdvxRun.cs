@@ -64,14 +64,18 @@ internal sealed record SdvxRun(double[][] Frames,string Result,int Max_ex,double
         int i=After(time);
         return i==0 ? null : Frames[i-1];
     }
-    internal double[]? Feedback(double time) {
-        if (Timing is not {} timing) return null;
+    internal double[]? Feedback(double time,int threshold,double duration) {
+        if (threshold<=0 || Timing is not {} timing) return null;
         int low=0,high=timing.Length;
         while (low<high) {
             int mid=(low+high)/2;
             if (timing[mid][0]<=time) low=mid+1; else high=mid;
         }
-        return low>0 && timing[low-1][2]!=0 && time-timing[low-1][0]<.24 ? timing[low-1] : null;
+        while (low>0 && time-timing[low-1][0]<duration) {
+            var hit=timing[--low];
+            if (hit[2]!=0 && hit[1]>=threshold) return hit;
+        }
+        return null;
     }
     internal int Grade(double at,int lane) {
         if (Missed(lane,at)) return 3;

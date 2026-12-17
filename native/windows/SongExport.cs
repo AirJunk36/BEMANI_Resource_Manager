@@ -241,7 +241,7 @@ internal sealed class SongStudioPane : Grid, IDisposable
     }
     private async void PlaybackEnded(int generation) {
         if (disposed || generation!=playbackGeneration || chartPanel is not { ManualLoop:true } chart ||
-            chart.Transitioning || player.Source is not {} source) return;
+            player.Source is not {} source) return;
         try {
             bool finished=await chart.ShowEnding();
             if (finished && !disposed && chartPanel==chart && generation==playbackGeneration &&

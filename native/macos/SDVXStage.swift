@@ -10,6 +10,7 @@ struct SDVXStageCatalog: Decodable {
     struct Theme: Decodable {
         let id: Int
         let key: String
+        let turn_key: String?
         let has_controller, lane_only: Bool
     }
     let deck_dir: String
@@ -74,7 +75,7 @@ final class SDVXSkin: @unchecked Sendable {
     struct Atlas: Decodable {
         let key, path: String
         let sprites: [String:[Int]]
-        let avatars, ranks, crews: [SDVXProfile.Choice]?
+        let avatars, ranks, crews, titles: [SDVXProfile.Choice]?
         let crew: Int?
         let chart_radar: [Double]?
         let notices: [Notice]?
@@ -173,14 +174,14 @@ final class SDVXStagePlayer: ObservableObject {
         if gauges != names { gauges = names }
     }
     private static let skinCache: NSCache<NSString,SDVXSkin> = {
-        let cache = NSCache<NSString,SDVXSkin>(); cache.countLimit = 4; return cache
+        let cache = NSCache<NSString,SDVXSkin>(); cache.countLimit = 5; return cache
     }()
     private static let deckCache: NSCache<NSURL,CGImage> = {
         let cache = NSCache<NSURL,CGImage>(); cache.countLimit = 6; return cache
     }()
     let hud = SDVXHUD()
     private var worker: Backend?
-    private var task, skinTask, deckTask: Task<Void,Never>?
+    private var task, skinTask, turnTask, deckTask: Task<Void,Never>?
     private var catalog: SDVXStageCatalog?
     private var selection: StageSelection?
     private var lastTick = -1
@@ -189,7 +190,7 @@ final class SDVXStagePlayer: ObservableObject {
     private var reader = RawFrameReader()
     private weak var surface: ChartCanvas?
     private(set) var picture: NSImage?
-    private(set) var skin: SDVXSkin?
+    private(set) var skin, turnEffects: SDVXSkin?
     private(set) var deck: CGImage?
     private(set) var deckName: String?
     var authoredDeck: Bool { deckName == "@version" && deck?.width == 1800 }
@@ -202,6 +203,7 @@ final class SDVXStagePlayer: ObservableObject {
         let selected = data.theme(selection.version)
         guard theme?.key != selected?.key else { return }
         skinTask?.cancel(); skinTask = nil
+        turnTask?.cancel(); turnTask = nil; turnEffects = nil
         theme = selected
         guard let selected, let worker else {
             install(nil)
@@ -209,6 +211,7 @@ final class SDVXStagePlayer: ObservableObject {
         }
         if let cached = Self.skinCache.object(forKey:selected.key as NSString) {
             install(cached)
+            loadTurns(data,theme:selected,worker:worker)
             return
         }
         skinTask = Task { [weak self] in
@@ -223,6 +226,7 @@ final class SDVXStagePlayer: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 Self.skinCache.setObject(textures,forKey:atlas.key as NSString)
                 self.install(textures)
+                self.loadTurns(data,theme:selected,worker:worker)
                 if let warnings = atlas.warnings, !warnings.isEmpty { self.warning = warnings.map { tr($0) }.joined(separator:"\n") }
             } catch {
                 if !Task.isCancelled {
@@ -230,6 +234,28 @@ final class SDVXStagePlayer: ObservableObject {
                     self?.warning = tr(error.localizedDescription)
                 }
             }
+        }
+    }
+
+    // VI and VII share the optional high-grade turn effects. Load them after
+    // the playable field so a missing or slow archive never blocks the skin.
+    private func loadTurns(_ data: SDVXStageCatalog, theme: SDVXStageCatalog.Theme, worker: Backend) {
+        guard let key = theme.turn_key, !key.isEmpty else { return }
+        if let cached = Self.skinCache.object(forKey:key as NSString) {
+            turnEffects = cached
+            return
+        }
+        turnTask = Task { [weak self] in
+            try? await Task.sleep(for:.milliseconds(110))
+            guard !Task.isCancelled,
+                  let atlas = try? await worker.decoded(SDVXSkin.Atlas.self,"sdvx_skin",
+                      ["audio":data.audio,"version":theme.id,"turns":true]),
+                  !Task.isCancelled, atlas.key == key, !atlas.sprites.isEmpty,
+                  let effects = try? await Task.detached(priority:.utility,operation:{ try SDVXSkin(atlas) }).value,
+                  let self, !Task.isCancelled else { return }
+            Self.skinCache.setObject(effects,forKey:key as NSString)
+            self.turnEffects = effects
+            self.surface?.needsDisplay = true
         }
     }
 
@@ -381,6 +407,7 @@ final class SDVXStagePlayer: ObservableObject {
         hud.stop()
         stopArt()
         skinTask?.cancel(); skinTask = nil
+        turnTask?.cancel(); turnTask = nil; turnEffects = nil
         deckTask?.cancel(); deckTask = nil
         deck = nil; deckName = nil; skin = nil; theme = nil; displayedVersion = 0
         hasDeck = false

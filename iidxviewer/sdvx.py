@@ -215,7 +215,7 @@ def _transition_cue(folder, version, outcome):
         if path.is_file():
             if version >= 7:
                 if ready:
-                    return path, 'se_08_big02_matching_ready2', 3
+                    return path, 'se_08_big01_main_ready', 0
                 tag = {'perfect_s':'spuc','perfect':'puc','ultimate':'uc','crash':'crash'}.get(outcome,'comp')
                 index = ('spuc','puc','uc','crash','comp').index(tag)
                 return path, f'se_07_comp{index+1:03}_{tag}', index
@@ -296,7 +296,7 @@ def _audible(entries, directory, length):
     return None
 
 
-def transition_sound(data, version, outcome, cache, duration, crew=0, *, followup=0):
+def transition_sound(data, version, outcome, cache, duration, crew=0, *, followup=0, cue_delay=0):
     """Compose an optional system cue and navigator on one sample clock."""
     import hashlib
     folder = Path(data)/'sound'
@@ -310,7 +310,8 @@ def transition_sound(data, version, outcome, cache, duration, crew=0, *, followu
             primary = [_transition_cue(folder,version,result)]
             if result=='ready':
                 if version>=6:
-                    primary.append((primary[0][0],'se_08_big01_main_ready' if version>=7 else 'se_08_big001',0))
+                    fallback = ('se_08_big02_matching_ready2',3) if version>=7 else ('se_08_big001',0)
+                    primary.append((primary[0][0],*fallback))
                 primary += [(folder/'sys_sd.2dx','s131_stage_ready',45),(folder/'sys_sd.2dx','s130_stage_shutter_open',44)]
             voices = _voices(folder,version,crew,result)
             for group,is_voice in ((primary,False),(voices,True)):
@@ -323,7 +324,9 @@ def transition_sound(data, version, outcome, cache, duration, crew=0, *, followu
                     if entry and entry not in entries:
                         entries.append(entry)
                 if entries:
-                    offset = (0.58 if result in ('perfect_s','perfect','ultimate') else 0.32) if is_voice else 0
+                    offset = cue_delay if result=='ready' else 0
+                    if is_voice:
+                        offset = 0.58 if result in ('perfect_s','perfect','ultimate') else 0.32
                     cues.append((entries,round((start+offset)*RATE),round((start+span)*RATE),is_voice))
         if not cues:
             return None

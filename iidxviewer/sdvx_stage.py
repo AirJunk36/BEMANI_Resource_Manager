@@ -523,6 +523,7 @@ def _following(name):
 
 
 class _Actor:
+    periods = None
     def __init__(self, path, events, slot=0):
         from .resources import open_package
         from .live2d import LiveScene
@@ -535,9 +536,14 @@ class _Actor:
                           if k in self.motions), self.package.animations[0])
         doc = self.package.archive
         self.non_looping = set()
+        self.periods = {}
         for name,anim in self.motions.items():
             file = doc.refs['Motions'][anim.group][anim.motion]['File']
-            if doc.json_files[file].get('Meta',{}).get('Loop') is False:
+            meta = doc.json_files[file].get('Meta',{})
+            # Motion files may run at 120 Hz. Do not round every loop up to
+            # a whole preview frame or paired foreground/effect actors drift.
+            self.periods[name] = max(1,float(meta.get('Duration',1))*60)
+            if meta.get('Loop') is False:
                 self.non_looping.add(name)
         self.scene = LiveScene(self.package, self.idle)
         self._schedule(events, slot)
@@ -549,14 +555,17 @@ class _Actor:
         self.rasis = any(label.startswith('LIVE2D_RASIS_I_') for _,label in events)
         for when, label in events:
             if label in ('LIVE2D_ON','i1','LIVE2D_OFF','i0'):
-                self.switches.append((when,label in ('LIVE2D_ON','i1')))
+                on = label in ('LIVE2D_ON','i1')
+                if not self.switches or self.switches[-1][1] != on:
+                    self.switches.append((when,on))
                 continue
             candidates = _motion_names(label,slot)
             anim = next((self.motions[k] for k in candidates if k in self.motions),None)
             if anim or candidates[0].startswith('out'):
                 if self.commands and self.commands[-1][0] == when:
                     self.commands[-1] = (when,anim)
-                else:
+                elif not (self.commands and anim and anim is self.commands[-1][1]
+                          and anim.group.casefold().startswith(('idle','loop'))):
                     self.commands.append((when,anim))
         self.times = [row[0] for row in self.commands]
         self.switch_times = [row[0] for row in self.switches]
@@ -577,12 +586,14 @@ class _Actor:
             at, anim = self.commands[i]
         if anim is None:
             return None,0
-        frame = int((t-at)*60+1e-7)
+        frame = (t-at)*60+1e-7
+        periods = self.periods or {}
         # Some effect and background models have only In/In2/In3, with
         # Loop=true even on entrances. The first file isn't an idle pose.
         key = anim.group.casefold()
         idle = self.idle.group.casefold().startswith(('idle','loop'))
-        if frame >= anim.length and (anim is not self.idle or not idle):
+        length = periods.get(key,anim.length)
+        if frame >= length and not key.startswith(('idle','loop')):
             if key.startswith('out') or key in ('eg4_out','meet_out'):
                 return None,0
             # Hexathlon has solo sections. A missing idle after a change
@@ -598,25 +609,24 @@ class _Actor:
             loop = self.motions.get(follow) or self.motions.get(follow.rstrip('ab'))
             if not loop and (key.startswith(('last','final','in3','gun2','eg4_')) or not idle):
                 return anim, max(0,anim.length-1)
-            frame -= anim.length
+            frame -= length
             anim = loop or self.idle
+            length = periods.get(anim.group.casefold(),anim.length)
         if anim.group.casefold() in getattr(self,'non_looping',()):
-            return anim, min(frame,max(0,anim.length-1))
-        return anim, frame % max(1, anim.length)
+            return anim, min(int(frame),max(0,anim.length-1))
+        return anim, int(frame % max(1,length))
 
     def draws(self,t,events):
         anim,frame=self.sample(t,events)
-        if anim is None or (anim.name,frame)==self.empty:
+        if anim is None:
+            self.last_time = self.empty = None
             return []
-        doc = self.package.archive
-        # The editor reloads the whole model on a seek. For continuous
-        # playback restart only motions, leaving Cubism's physics alive.
-        if (self.last_time is not None and t >= self.last_time and
-                (anim is not self.scene.animation or t-self.last_time < .3 and frame < doc.last_frame)):
-            doc.motion_state = None
+        continuous = self.last_time is not None and 0 <= t-self.last_time < .3
+        if continuous and (anim.name,frame)==self.empty:
+            return []
         self.scene.animation = anim
         self.last_time = t
-        draws = self.scene.draws(frame)
+        draws = self.scene.draws(frame,continuous=continuous)
         self.empty = None if draws else (anim.name,frame)
         return draws
 

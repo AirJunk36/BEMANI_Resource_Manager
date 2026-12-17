@@ -1,4 +1,5 @@
-"""Seekable VOX lane camera. Rows are seconds, clockwise degrees, far/near ratio and scale.
+"""Seekable VOX camera. Rows are time, lane degrees, far/near ratio and scale.
+With BIL_RotZ a fifth column carries the tilt before the authored lane rotation.
 
 Mode and controller semantics follow the public camera notes at
 https://github.com/whiteou7/vox2ksh/blob/a412d089c4842b01ae12ceacf419f4756467b8b8/specs/camera.md
@@ -60,8 +61,17 @@ def _controls(chart):
             pending = (a, x) if cue in (0, 2) else None
             if pending:
                 continue
-        elif name == 'BIL_RotZ' and kind != '2':
-            x = graph[-1][3] if graph else 0.
+        elif name == 'BIL_RotZ':
+            prior = graph[-1][3] if graph else 0.
+            if kind != '2':
+                x = prior
+            elif graph and graph[-1][1] <= a:
+                # A new key may reset 360 to zero. Keep the written delta
+                # without inventing a reverse spin at the segment boundary.
+                offset = round((prior-x)/360)*360
+                if abs(prior-x-offset) < .01:
+                    x += offset
+                    y += offset
         graph.append((a, b, x, y))
     return sorted(modes, key=lambda item: item[0]), graphs
 
@@ -93,11 +103,15 @@ def _roll(modes, manual, left, right, end):
         if cue is None:
             # Only the automatic follower is amplified. Authored tilt, locked
             # rotation and the stronger tilt modes retain their own magnitudes.
-            target = (left.at(t) + right.at(t, 1.) - 1.) * (1 if mode else 1.30)
+            target = (left.at(t) + right.at(t, 1.) - 1.) * (1 if mode else 1.50)
         else:
             target = -cue * (1. if mode or returning else 2.375)
         easing = abs(target) < epsilon
-        rate = .9375 if easing else 3.75
+        if cue is None and mode == 0 and not returning:
+            # Fast response to a lane change, gentler recovery after release.
+            rate = 1.8 if easing else 5.25
+        else:
+            rate = .9375 if easing else 3.75
         smoothed = _follow(smoothed, target, rate * (2 if cue is not None else 1) / hz)
         if easing and abs(smoothed) < epsilon:
             smoothed = 0.
@@ -133,6 +147,11 @@ def spin_events(chart):
                 delta = q.position - p.position
             elif prior and prior.tick == p.tick and prior.position != p.position:
                 delta = p.position - prior.position
+            elif (prior and not p.flag and not prior.flag & 2 and prior.tick < p.tick
+                  and prior.roll == kind and prior.roll_length == p.roll_length):
+                # Some curves repeat the same roll on every control point.
+                # A new slam (handled above) or a new chain remains a trigger.
+                continue
             elif q and not p.flag & 2:
                 delta = q.position - p.position
             else:
@@ -183,19 +202,21 @@ def camera_path(chart, lasers, end):
     points = []
     prior = slope = None
     for t, angle in _roll(modes, manual, left, right, end):
+        base = angle
         if spin.rows:
             angle += spin.at(t, hold=True)
         far = max(.20, min(.56, .32 + .12*top.at(t, hold=True))) if top.rows else .32
         scale = max(.68, min(1.12, 1 - .15*bottom.at(t, hold=True))) if bottom.rows else 1.
+        row = (t,angle,far,scale,base) if spin.rows else (t,angle,far,scale)
         if prior is not None:
-            delta = (angle-prior[1], far-prior[2], scale-prior[3])
-            if slope is not None and (abs(delta[0]-slope[0]) > 1e-7 or
+            delta = (angle-prior[1], far-prior[2], scale-prior[3], base-prior[4] if spin.rows else 0.)
+            if slope is not None and (abs(delta[0]-slope[0]) > 1e-7 or abs(delta[3]-slope[3]) > 1e-7 or
                                       abs(delta[1]-slope[1]) > 1e-8 or abs(delta[2]-slope[2]) > 1e-8):
                 points.append(prior)
             slope = delta
         else:
-            points.append((t, angle, far, scale))
-        prior = (t, angle, far, scale)
+            points.append(row)
+        prior = row
     if prior and prior[0] > points[-1][0]:
         points.append(prior)
     return [tuple(round(x, 6) for x in point) for point in points]

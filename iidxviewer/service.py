@@ -646,17 +646,18 @@ class ResourceService:
         method = request.get("method")
         if method == "sdvx_skin":
             from .sdvx_skin import read_skin
-            return read_skin(request["audio"], self.cache, request.get("version", 0), self.skin_atlases)
+            return read_skin(request["audio"], self.cache, request.get("version", 0), self.skin_atlases,
+                             turns=request.get('turns') is True)
         if method == "sdvx_profile":
             from .sdvx_profile import build_profile
             args = (int(request.get("avatar",1)),str(request.get("player_id","PLAYER"))[:24],
                     int(request.get("rank",0)),float(request.get("vf",0.0)),
                     str(request.get("challenge","none")),request.get("retry","none"),
                     int(request.get("crew",-1)),str(request.get("style","enjoy")),int(request.get("difficulty",0)),
-                    tuple(float(n) for n in (request.get("radar") or [])[:6]))
+                    tuple(float(n) for n in (request.get("radar") or [])[:6]),int(request.get("title_id",-1)))
             audio, version = Path(request["audio"]), int(request.get("version",0))
             key = (audio, version, *args)
-            if key not in self.profile_atlases or -2 in (args[0],args[2],args[6]):
+            if key not in self.profile_atlases or -2 in (args[0],args[2],args[6],args[10]):
                 self.profile_atlases[key] = build_profile(audio,version,self.cache,*args)
             self.profile_atlases.move_to_end(key)
             while len(self.profile_atlases) > 4:
@@ -701,8 +702,8 @@ class ResourceService:
                 self.ready_key = key
             crew = int(request.get('crew',0)) if ending else 0
             if request.get('prepare'):
-                self.ready.prepare(self.cache,crew)
-                return {'kind':'prepared'}
+                sound = self.ready.prepare(self.cache,crew)
+                return {'kind':'prepared', 'audio_path':str(sound) if sound else None}
             seconds = float(request['seconds'])
             image = self.ready.render(seconds)
             if image is None:
@@ -711,7 +712,8 @@ class ResourceService:
                 self.shared = SharedFrames(self.cache)
             reply = self.shared.write(image)
             if seconds == 0:
-                reply.update(clip_seconds=self.ready.duration,clip_fps=self.ready.fps)
+                reply.update(clip_seconds=self.ready.duration,clip_fps=self.ready.fps,
+                             clip_visual=self.ready.picture_seconds)
                 sound = self.ready.sound(self.cache,crew)
                 if sound:
                     reply['audio_path'] = str(sound)

@@ -69,6 +69,7 @@ class ChartPreviewTests(unittest.TestCase):
         self.assertEqual(result['layout'], 'sdvx')
         self.assertEqual(result['notes'], [(.5,1,4), (2,2.75,0), (3.25,3.25,3), (4.25,4.75,5)])
         self.assertEqual(result['bars'], [0,2,3.25,7.25])
+        self.assertEqual(result['play_end'],4.75)
         self.assertEqual(result['tempos'], [(0,120), (2.25,60)])
         self.assertEqual(len(result['lasers']), 15)
         # Curved segments and a same-tick slam share their chain's warning.
@@ -82,6 +83,17 @@ class ChartPreviewTests(unittest.TestCase):
         self.assertIn((.5,1,1,0,1), result['lasers'])
         self.assertLess(result['lasers'][5][-1], .5)
         self.assertFalse(any(t < 2 < u or t < 1.5 < u for t,u,*_ in result['lasers']))
+
+    def test_count_in_has_no_zero_or_scoring_events(self):
+        chart = Chart(VOX)
+        live = vox_timeline(chart)
+        sheet = vox_timeline(chart,static=True)
+        self.assertEqual(live['lead_bars'][-3:],[-6,-4,-2])
+        self.assertEqual(live['bars'],sheet['bars'])
+        self.assertNotIn('lead_bars',sheet)
+        self.assertGreaterEqual(min(live['chain']),0)
+        alternate = Chart(VOX.replace('001,01,00 4 4','001,01,00 3 4'))
+        self.assertEqual(vox_timeline(alternate)['lead_bars'][-1],-1.5)
 
     def test_vox_stops_and_manual_speed_preserve_audio(self):
         original = Chart(VOX)

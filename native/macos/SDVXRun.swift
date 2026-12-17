@@ -85,11 +85,15 @@ struct SDVXRun: Decodable {
     let misses: [[Double]]?
     let timing: [[Double]]?
 
-    func feedback(_ seconds: Double) -> [Double]? {
-        guard let timing else { return nil }
-        let i = lowerBound(timing.count) { timing[$0][0] > seconds } - 1
-        guard i >= 0, timing[i][2] != 0, seconds-timing[i][0] < 0.24 else { return nil }
-        return timing[i]
+    func feedback(_ seconds: Double, threshold:Int, duration:Double) -> [Double]? {
+        guard threshold > 0, let timing else { return nil }
+        var i = lowerBound(timing.count) { timing[$0][0] > seconds } - 1
+        // A perfect tap or an unmeasured miss must not erase a visible cue.
+        while i >= 0, seconds-timing[i][0] < duration {
+            if timing[i][2] != 0 && Int(timing[i][1]) >= threshold { return timing[i] }
+            i -= 1
+        }
+        return nil
     }
 
     func missed(_ lane:Int, at time:Double) -> Bool {

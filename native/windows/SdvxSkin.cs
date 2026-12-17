@@ -3,7 +3,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 
 namespace IIDXResourceViewer;
 
-internal sealed record SdvxTheme(int Id,string Key,bool Has_controller,bool Lane_only);
+internal sealed record SdvxTheme(int Id,string Key,bool Has_controller,bool Lane_only,string? Turn_key=null);
 internal sealed record DeckCue(double Time,string Name);
 internal sealed record SdvxCatalog(string Audio,string Chart,string Background,string Default_deck,
     string[] Actors,string[] Backgrounds,string[] Models,string[] Decks,string Deck_dir,DeckCue[] Deck_events,
@@ -43,7 +43,8 @@ internal sealed class SdvxSkin
         double End_seconds=0,Dictionary<string,double>? End_durations=null,
         Dictionary<string,double[]>? Deck_boxes=null,Dictionary<string,string>? Deck_styles=null,
         ProfileChoice[]? Avatars=null,ProfileChoice[]? Ranks=null,int Avatar=1,int Rank=0,
-        ProfileChoice[]? Crews=null,int Crew=-1,double[]? Chart_radar=null);
+        ProfileChoice[]? Crews=null,int Crew=-1,double[]? Chart_radar=null,
+        ProfileChoice[]? Titles=null,int Title_id=-1);
     internal sealed record DeckPart(double X,double Y,double W,double H,string[] Frames);
     private readonly Dictionary<string,DeckPart?[]> deckParts=[];
     private readonly Dictionary<string,string>? deckStyles;
@@ -131,7 +132,7 @@ internal sealed class SdvxSkin
     }
     internal static void Remember(string key,SdvxSkin skin) {
         if (Find(key) is null) cache.AddFirst((key,skin));
-        if (cache.Count>4) cache.RemoveLast();
+        if (cache.Count>5) cache.RemoveLast();
     }
     internal SdvxSkin(Atlas atlas) {
         Notices=atlas.Notices ?? [];
@@ -147,11 +148,16 @@ internal sealed class SdvxSkin
         }
         using var input=new FileStream(atlas.Path,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
         if (input.Length > 80*1024*1024) throw new InvalidDataException("预览帧格式无效");
+        var decoded=new Dictionary<(int,int,int),Sprite>();
         foreach (var (name,dims) in atlas.Sprites) {
             // ChartSurface projects the original ribbon into each scanline.
             if (name.StartsWith("band_",StringComparison.Ordinal)) continue;
             if (dims is not [int offset,int w,int h] || w is <=0 or >4096 || h is <=0 or >4096 ||
                 offset<0 || offset>input.Length-w*h*4L) continue;
+            if (name!="lane_mask" && decoded.TryGetValue((offset,w,h),out var reused)) {
+                images[name]=reused;
+                continue;
+            }
             var pixels=GC.AllocateUninitializedArray<uint>(w*h);
             input.Position=offset;
             input.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(pixels.AsSpan()));
@@ -166,6 +172,7 @@ internal sealed class SdvxSkin
             var sprite=new Sprite(w,h,pixels);
             if (name.StartsWith("notes_",StringComparison.Ordinal)) sprite.PreparePerspective();
             images[name]=sprite;
+            if (name!="lane_mask") decoded[(offset,w,h)]=sprite;
         }
     }
 }

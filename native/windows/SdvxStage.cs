@@ -28,7 +28,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     private readonly Image judgement=Layer();
     internal readonly Canvas Overlay=new() { IsHitTestVisible=false };
     internal readonly Canvas Controller=new() { IsHitTestVisible=false };
-    private readonly CompositeTransform deckCamera=new();
+    private readonly CompositeTransform laneCamera=new(),deckCamera=new();
     private readonly Image monitor=Layer(), logo=Layer(), console=Layer(), title=Layer(), progress=Layer();
     private readonly TextBlock track=new() { Foreground=new SolidColorBrush(Microsoft.UI.Colors.White), MaxLines=1,TextTrimming=TextTrimming.CharacterEllipsis };
     internal readonly TextBlock Status=new() { FontSize=12, VerticalAlignment=VerticalAlignment.Center,
@@ -36,6 +36,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     internal bool HasDeck { get; private set; }
     internal bool HasArt { get; private set; }
     internal SdvxSkin? Skin { get; private set; }
+    private SdvxSkin? turnEffects;
     private readonly RawFrameReader frames=new();
     private Backend? worker;
     private SdvxCatalog? catalog;
@@ -58,9 +59,13 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     private async void LoadSkin(SdvxTheme? next,Backend? core) {
         if (next?.Key==theme?.Key) return;
         int token=++skinToken;
-        theme=next;
+        theme=next; turnEffects=null;
         if (next is null || catalog is null || core is null) { Install(null); return; }
-        if (SdvxSkin.Find(next.Key) is {} cached) { Install(cached); return; }
+        if (SdvxSkin.Find(next.Key) is {} cached) {
+            Install(cached);
+            await LoadTurns(next,core,token);
+            return;
+        }
         loadingSkin=true;
         try {
             if (Skin is not null) await Task.Delay(36);
@@ -71,10 +76,29 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
             if (token!=skinToken) return;
             SdvxSkin.Remember(atlas.Key,fresh);
             Install(fresh);
+            await LoadTurns(next,core,token);
+            if (token!=skinToken) return;
             if (atlas.Warnings.Length!=0) Report(string.Join("\n",atlas.Warnings.Select(w=>Tr(w))));
         } catch (Exception ex) {
             if (token==skinToken) { Install(null); Report(Tr(ex.Message)); }
         }
+    }
+
+    private async Task LoadTurns(SdvxTheme next,Backend core,int token) {
+        if (next.Turn_key is not { Length:>0 } key) return;
+        if (SdvxSkin.Find(key) is {} cached) { turnEffects=cached; return; }
+        try {
+            await Task.Delay(110);
+            if (token!=skinToken || catalog is null) return;
+            var atlas=await core.Request<SdvxSkin.Atlas>("sdvx_skin",
+                new() { ["audio"]=catalog.Audio, ["version"]=next.Id, ["turns"]=true });
+            if (token!=skinToken || atlas.Key!=key || atlas.Sprites.Count==0) return;
+            var effects=await Task.Run(()=>new SdvxSkin(atlas));
+            if (token!=skinToken) return;
+            SdvxSkin.Remember(key,effects);
+            turnEffects=effects;
+            changed();
+        } catch (Exception) { /* Optional archive. Keep the standard rail effect. */ }
     }
 
     private void Install(SdvxSkin? value) {
@@ -223,7 +247,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
         selection=null; catalog=null; theme=null;
         deckName=null; scene=actor="";
         wanted=0; loadingSkin=HasDeck=false;
-        Skin=null;
+        Skin=turnEffects=null;
         InstallField(null);
         monitor.Source=logo.Source=console.Source=title.Source=progress.Source=null;
         track.Text="";

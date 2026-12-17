@@ -96,6 +96,8 @@ struct SDVXDisplayOptions: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
+            Toggle(tr("判定线"),isOn:$selection.showRail)
+                .accessibilityIdentifier("chart.rail")
             Toggle(tr("显示判定"),isOn:$selection.showJudgement)
             if selection.showJudgement {
                 Picker(tr("判定位置"),selection:$selection.judgementPosition) {
@@ -149,8 +151,7 @@ struct SDVXDisplayOptions: View {
     }
 }
 
-/// The song player stays parked at the boundary during a transition.
-/// Pause parks the animation clock and its short cue at the same offset.
+/// Pause the animation, system cue and any remaining song audio together.
 @MainActor
 final class SDVXClipTransport: ObservableObject {
     @Published private(set) var active = false
@@ -158,44 +159,118 @@ final class SDVXClipTransport: ObservableObject {
     private(set) var duration = 0.0
     private(set) var ending = false
     private(set) var sound: AVAudioPlayer?
+    private var cue: (path:String, job:Task<AVAudioPlayer?,Never>)?
     private var origin: Double?
-    private var offset = 0.0
+    private var offset = 0.0, lastSample = 0.0
     private var parked: CheckedContinuation<Void,Never>?
+    weak var surface: ChartCanvas?
+    private weak var tail: AVPlayer?
+    private var resumeTail = false
+    private weak var scheduledPlayer: AVPlayer?
+    private weak var scheduledItem: AVPlayerItem?
+    private var previousWaits = true
+    var scheduled: Bool { scheduledPlayer != nil }
+    var scrolling: Bool { !ending && origin != nil }
     var elapsed: Double {
         guard let origin else { return offset }
-        let wall = CACurrentMediaTime() - origin
-        if let sound, sound.isPlaying {
-            let audio = sound.currentTime
-            if audio.isFinite, abs(wall-audio) < 0.25 { return max(0,audio) }
-        }
-        return wall
+        return max(offset,CACurrentMediaTime()-origin)
     }
 
     var introRemaining: Double {
         active && !ending ? max(0,duration-elapsed) : 0
     }
 
-    func begin(ending: Bool) {
+    func begin(ending: Bool, tail: AVPlayer? = nil) {
         self.ending = ending
+        self.tail = tail
         active = true
     }
 
-    func start(_ path: String?, duration: Double, player: AVPlayer) {
-        self.duration = duration
-        if let path {
-            sound = try? AVAudioPlayer(contentsOf:URL(fileURLWithPath:path))
-            sound?.volume = player.isMuted ? 0 : player.volume
-            sound?.prepareToPlay()
+    func songFinished() {
+        tail = nil
+        resumeTail = false
+    }
+
+    // Opening the audio device can cost several display intervals. Hand off
+    // one prepared player, with no file or device work on the display link.
+    func prime(_ path: String?) {
+        guard cue?.path != path else { return }
+        cue?.job.cancel()
+        cue = path.map { path in
+            (path, Task.detached(priority:.userInitiated) {
+                guard !Task.isCancelled, let sound = try? AVAudioPlayer(contentsOf:URL(fileURLWithPath:path)),
+                      !Task.isCancelled, sound.prepareToPlay() else { return nil }
+                return sound
+            })
         }
+    }
+
+    func start(_ path: String?, duration: Double, player: AVPlayer) async throws {
+        prime(path)
+        let audio = await cue?.job.value
+        try Task.checkCancellation()
+        cue = nil
+        sound = audio
+        sound?.volume = player.isMuted ? 0 : player.volume
+        self.duration = duration
         if !paused { resume() }
     }
 
     private func resume() {
-        origin = CACurrentMediaTime() - offset
+        // Schedule the cue and the display from the same start. Sampling
+        // currentTime once per draw otherwise quantizes motion to audio buffers.
+        var start = CACurrentMediaTime()
         if let sound, offset < sound.duration {
-            sound.currentTime = offset
-            sound.play()
+            if offset > 0 { sound.currentTime = offset }
+            let lead = 0.035
+            let deviceStart = sound.deviceCurrentTime + lead
+            if sound.play(atTime:deviceStart) {
+                start = CACurrentMediaTime() + deviceStart - sound.deviceCurrentTime
+            } else {
+                sound.play()
+                start = CACurrentMediaTime()
+            }
         }
+        origin = start - offset
+        lastSample = start
+        surface?.syncPlaybackClock()
+    }
+
+    // Audio route changes can move the device clock by several buffers.
+    // Follow sustained drift in small steps, before scheduling the song.
+    func alignToCue() {
+        guard !scheduled, let sound, let origin else { return }
+        let now = CACurrentMediaTime()
+        guard now-lastSample >= 0.05, sound.isPlaying else { return }
+        lastSample = now
+        let drift = sound.currentTime-(now-origin)
+        if abs(drift) > 0.012 && abs(drift) < 0.25 {
+            self.origin = origin-min(0.003,max(-0.003,drift*0.20))
+        }
+    }
+
+    // AVPlayer may take several audio buffers to start, even after preroll.
+    // Anchor its first sample to the same host deadline as the last bar.
+    func schedule(_ player: AVPlayer) {
+        guard !ending, !scheduled, let origin, player.rate == 0, player.status == .readyToPlay,
+              let item = player.currentItem, item.status == .readyToPlay else { return }
+        let clock = CMClockGetTime(CMClockGetHostTimeClock())
+        let remaining = origin+duration-CACurrentMediaTime()
+        guard remaining > 0 else { return }
+        scheduledPlayer = player
+        scheduledItem = item
+        previousWaits = player.automaticallyWaitsToMinimizeStalling
+        player.automaticallyWaitsToMinimizeStalling = false
+        let when = CMTimeAdd(clock,CMTime(seconds:remaining,preferredTimescale:1_000_000_000))
+        player.setRate(player.defaultRate,time:.zero,atHostTime:when)
+    }
+
+    private func unschedule(cancel: Bool) {
+        guard let player = scheduledPlayer else { return }
+        if cancel, player.currentItem === scheduledItem { player.pause() }
+        player.automaticallyWaitsToMinimizeStalling = previousWaits
+        scheduledPlayer = nil
+        scheduledItem = nil
     }
 
     func setPaused(_ value: Bool) {
@@ -203,10 +278,20 @@ final class SDVXClipTransport: ObservableObject {
         paused = value
         if value {
             offset = elapsed
+            unschedule(cancel:true)
             origin = nil
             sound?.pause()
+            if let tail, tail.rate > 0 {
+                resumeTail = true
+                tail.pause()
+            }
+            surface?.syncPlaybackClock()
         } else {
             if duration > 0 { resume() }
+            if resumeTail, let tail {
+                resumeTail = false
+                tail.playImmediately(atRate:tail.defaultRate)
+            }
             parked?.resume()
             parked = nil
         }
@@ -217,8 +302,14 @@ final class SDVXClipTransport: ObservableObject {
     }
 
     func stop() {
-        sound?.stop()
-        sound = nil
+        let interrupted = paused || elapsed < duration
+        unschedule(cancel:interrupted)
+        songFinished()
+        if let retiring = sound {
+            sound = nil
+            if interrupted { retiring.stop() }
+            else { Task.detached { retiring.stop() } }
+        }
         parked?.resume()
         parked = nil
         offset = 0
@@ -226,6 +317,8 @@ final class SDVXClipTransport: ObservableObject {
         duration = 0
         active = false
         paused = false
+        surface?.syncPlaybackClock()
+        surface = nil
     }
 }
 
@@ -235,25 +328,30 @@ struct SDVXPlaybackBar: View {
     let skip: () -> Void
 
     var body: some View {
-        if clip.active {
-            HStack(spacing:14) {
-                Button { clip.setPaused(!clip.paused) } label: {
-                    Image(systemName:clip.paused ? "play.fill" : "pause.fill").frame(width:24,height:26)
-                }
-                .accessibilityLabel(tr(clip.paused ? "播放" : "暂停"))
-                .accessibilityIdentifier("sdvx.clip.playPause")
-                Text(tr(clip.ending ? "结束动画" : "准备动画")).font(.callout).fixedSize()
-                TimelineView(.periodic(from:.now,by:0.1)) { _ in
-                    ProgressView(value:min(clip.elapsed,clip.duration),total:max(0.1,clip.duration))
-                        .tint(.white).frame(maxWidth:.infinity)
-                }
-                Button(tr("跳过"),action:skip).accessibilityIdentifier("sdvx.clip.skip")
+        // Preserve AVPlayerView and its media pipeline across the hand-off.
+        NativeMediaPlayer(player:player)
+            .opacity(clip.active ? 0 : 1)
+            .allowsHitTesting(!clip.active)
+            .accessibilityHidden(clip.active)
+            .overlay { if clip.active { controls } }
+    }
+
+    private var controls: some View {
+        HStack(spacing:14) {
+            Button { clip.setPaused(!clip.paused) } label: {
+                Image(systemName:clip.paused ? "play.fill" : "pause.fill").frame(width:24,height:26)
             }
-            .padding(.horizontal,16).frame(maxWidth:.infinity,maxHeight:.infinity)
-            .foregroundStyle(.white).buttonStyle(.borderless).background(.ultraThinMaterial)
-        } else {
-            NativeMediaPlayer(player:player)
+            .accessibilityLabel(tr(clip.paused ? "播放" : "暂停"))
+            .accessibilityIdentifier("sdvx.clip.playPause")
+            Text(tr(clip.ending ? "结束动画" : "准备动画")).font(.callout).fixedSize()
+            TimelineView(.periodic(from:.now,by:0.1)) { _ in
+                ProgressView(value:min(clip.elapsed,clip.duration),total:max(0.1,clip.duration))
+                    .tint(.white).frame(maxWidth:.infinity)
+            }
+            Button(tr("跳过"),action:skip).accessibilityIdentifier("sdvx.clip.skip")
         }
+        .padding(.horizontal,16).frame(maxWidth:.infinity,maxHeight:.infinity)
+        .foregroundStyle(.white).buttonStyle(.borderless).background(.ultraThinMaterial)
     }
 }
 
@@ -298,6 +396,7 @@ final class SDVXHUD {
         audio = info.audio
         key = target
         prepared = nil
+        transport.prime(nil)
         job = Task { [weak self] in
             defer { if self?.key == target { self?.job = nil } }
             do {
@@ -319,6 +418,7 @@ final class SDVXHUD {
         }
     }
 
+    private weak var awardedItem: AVPlayerItem?
     private var endPosition: Double?
     private var onFinish: (() -> Void)?
 
@@ -331,6 +431,7 @@ final class SDVXHUD {
         let wasPaused = transport.paused
         transport.stop()
         readyImage = nil
+        let wasEnding = endPosition != nil
         let finish = onFinish
         onFinish = nil
         endPosition = nil
@@ -339,7 +440,7 @@ final class SDVXHUD {
         surface?.needsDisplay = true
         if resume, !wasPaused, let player, player.rate == 0 {
             if let finish { finish() }
-            else { player.playImmediately(atRate:player.defaultRate) }
+            else if !wasEnding { player.playImmediately(atRate:player.defaultRate) }
         }
     }
 
@@ -361,22 +462,36 @@ final class SDVXHUD {
         if let result { request["result"] = result }
         Task { [weak self, key] in
             guard self?.key == key else { return }
-            _ = try? await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
+            let response = try? await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
+            guard let self, self.key == key, self.prepared?.result == name, self.prepared?.crew == crew,
+                  self.transport.duration == 0 else { return }
+            self.transport.prime(response?["audio_path"] as? String)
         }
     }
 
     func update(_ player:AVPlayer, at time:Double, enabled:Bool,
-                display:ChartTuning.Display = .init(),duration:Double = 0) {
+                display:ChartTuning.Display = .init(),duration:Double = 0,playEnd:Double = 0) {
         if time > 0.5 { played = false }
+        let boundary = playEnd > 0 ? playEnd : duration
         if let endPosition {
-            if player.rate > 0 || abs(time-endPosition) > 0.25 { cancelClip(resume:false) }
+            if time < endPosition-0.05 || player.currentItem !== awardedItem {
+                cancelClip(resume:false)
+            }
             return
         }
+        if time < boundary-0.05 { awardedItem = nil }
         if intro != nil {
-            if player.rate > 0 || time > 0.5 || !enabled { cancelClip(resume:!enabled) }
+            if (player.rate > 0 && !transport.scheduled) || time > 0.5 || !enabled { cancelClip(resume:!enabled) }
             return
         }
-        if player.rate > 0 && display.ending && time > 0.5 && duration > 0 && duration-time < 8 {
+        if player.rate > 0, display.ending, time > 0.5, boundary > 0, boundary-time < 8,
+           let item = player.currentItem, item !== awardedItem {
+            if playEnd > 0, time >= playEnd, version >= 5, worker != nil {
+                awardedItem = item
+                endPosition = playEnd
+                playClip(player,result:outcome(display))
+                return
+            }
             prepare(outcome(display))
         } else if enabled && !played && time < 0.15 && player.rate == 0 {
             prepare(nil)
@@ -385,17 +500,26 @@ final class SDVXHUD {
               worker != nil, player.currentItem != nil else { return }
         played = true
         player.pause()
-        player.seek(to:.zero,toleranceBefore:.zero,toleranceAfter:.zero)
+        if time > 0 { player.seek(to:.zero,toleranceBefore:.zero,toleranceAfter:.zero) }
         playClip(player, result:nil)
     }
 
+    // Media may finish before, during or after the result animation. Loop
+    // only when both have finished, and never restart the same award.
     func end(_ player: AVPlayer, display: ChartTuning.Display, then: @escaping () -> Void) {
+        if let item = player.currentItem, awardedItem === item {
+            transport.songFinished()
+            if endPosition != nil { onFinish = then }
+            else { then() }
+            return
+        }
         guard display.ending, version >= 5, worker != nil, player.currentItem != nil else {
             then()
             return
         }
         guard intro == nil else { return }
         player.pause()
+        awardedItem = player.currentItem
         endPosition = player.currentTime().seconds
         onFinish = then
         playClip(player,result:outcome(display))
@@ -404,7 +528,8 @@ final class SDVXHUD {
     private func playClip(_ player: AVPlayer, result: String?) {
         guard let worker, let item = player.currentItem else { return }
         pausedPlayer = player
-        transport.begin(ending:result != nil)
+        transport.surface = surface
+        transport.begin(ending:result != nil,tail:result != nil && player.rate > 0 ? player : nil)
         intro = Task { [weak self, weak player] in
             guard let self, let player else { return }
             await job?.value
@@ -413,7 +538,7 @@ final class SDVXHUD {
             guard let atlas else { return }
             var request: [String:Any] = ["audio":audio,"version":version,"crew":profile.activeCrew]
             var duration: Double
-            var rate = 60.0, latency = 0.0
+            var rate = 60.0, latency = 0.0, pictureEnd = Double.infinity
             if var outcome = result {
                 let durations = atlas.endDurations
                 if outcome == "perfect_s" && durations[outcome] == nil { outcome = "perfect" }
@@ -427,28 +552,51 @@ final class SDVXHUD {
             let reader = RawFrameReader()
             var first = true
             do {
-                while !Task.isCancelled, player.currentItem === item, player.rate == 0 {
+                while !Task.isCancelled, player.currentItem === item, result != nil || player.rate == 0 || transport.scheduled {
                     if !first, transport.paused {
                         await transport.waitUntilPlaying()
                         continue
                     }
+                    transport.alignToCue()
                     let elapsed = transport.elapsed
                     if elapsed >= duration { break }
+                    if elapsed >= pictureEnd {
+                        // No frame requests in the uncovered count-in. The display
+                        // link keeps scrolling while AVPlayer warms the first buffer.
+                        if readyImage != nil {
+                            readyImage = nil
+                            surface?.needsDisplay = true
+                            if player.status == .readyToPlay, item.status == .readyToPlay {
+                                player.preroll(atRate:player.defaultRate) { _ in }
+                            }
+                        }
+                        let remaining = duration-elapsed
+                        if remaining > 0.35 {
+                            try await Task.sleep(for:.seconds(remaining-0.35))
+                        } else {
+                            transport.schedule(player)
+                            try await Task.sleep(for:.seconds(max(0,duration-transport.elapsed)))
+                        }
+                        continue
+                    }
                     let instant = first ? 0 : max(0.000001,elapsed+latency)
                     request["seconds"] = instant
                     let issued = CACurrentMediaTime()
                     let frame = try await worker.request(result == nil ? "sdvx_ready_frame" : "sdvx_end_frame",request)
                     try Task.checkCancellation()
-                    guard player.currentItem === item, player.rate == 0 else { return }
+                    guard player.currentItem === item, result != nil || player.rate == 0 else { return }
                     if transport.paused && !first { continue }
                     if frame["kind"] as? String == "raw" {
                         readyImage = try reader.image(decode(PreviewInfo.self,frame))
-                        surface?.needsDisplay = true
+                        if surface?.isAdvancing != true { surface?.needsDisplay = true }
                     }
                     if first {
                         if let seconds = frame["clip_seconds"] as? Double, seconds > 0, seconds <= 30 { duration = seconds }
                         if let fps = frame["clip_fps"] as? Double { rate = min(240,max(1,fps)) }
-                        transport.start(frame["audio_path"] as? String,duration:duration,player:player)
+                        if result == nil, let seconds = frame["clip_visual"] as? Double, seconds > 0 {
+                            pictureEnd = min(seconds,duration)
+                        }
+                        try await transport.start(frame["audio_path"] as? String,duration:duration,player:player)
                         first = false
                     } else {
                         latency = latency*0.75+min(0.025,CACurrentMediaTime()-issued)*0.25
@@ -473,7 +621,9 @@ final class SDVXHUD {
         worker = nil
         atlas = nil
         prepared = nil
+        transport.prime(nil)
         key = ""
+        awardedItem = nil
         played = false
     }
 
@@ -513,19 +663,30 @@ final class SDVXHUD {
         }
         if combo {
             let style = tuning.display
-            if style.showJudgement, style.judgementPosition > 1, let hit = run?.feedback(time) {
+            let threshold = style.timing * style.milliseconds == 0 ? max(style.timing,style.milliseconds) : min(style.timing,style.milliseconds)
+            let pulse = hud.layout["early_pulse"]
+            let duration = pulse.map { Double(($0.count-1)/3)/$0[0] } ?? 1
+            if style.showJudgement, style.judgementPosition > 1,
+               let hit = run?.feedback(time,threshold:threshold,duration:duration) {
                 ctx.saveGState()
                 ctx.translateBy(x:0,y:Double(3-style.judgementPosition)*32)
                 defer { ctx.restoreGState() }
                 let grade = Int(hit[1])
                 let early = style.judgement == "near" ? style.nearEarly : hit[2] < 0
                 let color = early != style.invertTiming ? "red" : "blue"
-                let age = time-hit[0], alpha = min(1,(0.24-age)*10)
+                let age = time-hit[0], alpha = min(1,(duration-age)*10)
                 if style.timing > 0 && grade >= style.timing {
                     let key = early ? "early" : "late"
                     if let rect = box(key) {
-                        let pulse = max(0,1-age/0.065)
-                        draw(key+"_"+color,rect.insetBy(dx:-3*pulse,dy:-4*pulse),alpha:alpha)
+                        let label = key+"_"+color
+                        if let curve = hud.layout[key+"_pulse"], curve.count >= 4 {
+                            let f = min(curve.count-3,1+3*Int(age*curve[0]))
+                            let inset = (1-curve[f+2])/2
+                            ctx.setBlendMode(.plusLighter)
+                            draw(label,rect,alpha:curve[f])
+                            draw(label,rect.insetBy(dx:rect.width*inset,dy:rect.height*inset),alpha:curve[f+1])
+                            ctx.setBlendMode(.normal)
+                        } else { draw(label,rect,alpha:alpha) }
                     }
                 }
                 if style.milliseconds > 0 && grade >= style.milliseconds {
@@ -577,8 +738,9 @@ final class SDVXHUD {
             draw(panel)
             func digits(_ text:String, _ name:String, _ prefix:String, _ slots:Int) {
                 guard let rect = box(name) else { return }
-                let w = rect.width/CGFloat(slots)
-                var x = rect.maxX
+                let delta = prefix == "delta_"
+                let w = delta ? min(rect.height*0.95,rect.width/CGFloat(text.count)) : rect.width/CGFloat(slots)
+                var x = delta ? rect.midX+w*CGFloat(text.count)/2 : rect.maxX
                 for c in text.reversed() {
                     x -= w
                     draw(prefix+String(c),CGRect(x:x,y:rect.minY,width:w,height:rect.height))

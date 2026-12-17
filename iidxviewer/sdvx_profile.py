@@ -10,7 +10,7 @@ import random
 import re
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainterPath, QPolygonF
 from .sdvx_metadata import crew_title
 from .sdvx_hud import (_Atlas, _archive, _edition, _image, _jacket, _open, _paint,
                        _place, _stamp, _text, _texture, _fonts, _song_data)
@@ -70,6 +70,99 @@ def _cards(data, folder_stamp, db_stamp):
     return files, menu
 
 
+_TITLE_TAG = re.compile(r'\[(/?)(ds|dsc|ol|olc|c)(?::([0-9a-f,]+))?\]',re.I)
+
+
+@lru_cache(maxsize=8)
+def _titles(path, stamp):
+    """Akaname entries are display strings, some with nested colour tags."""
+    raw, menu = {}, []
+    if not stamp or path.is_symlink():
+        return raw, menu
+    try:
+        if path.stat().st_size > 8*1024*1024:
+            return raw, menu
+        data = path.read_bytes()
+        legacy = re.search(rb'shift[-_]?jis|cp932|sjis',data[:120],re.I)
+        doc = ElementTree.fromstring(data.decode('cp932' if legacy else 'utf-8-sig',errors='replace'))
+        for entry in doc.findall('part'):
+            key = entry.get('id','')
+            if not key.isdecimal() or len(key)>8 or not int(key) or int(key) in raw:
+                continue
+            word = entry.findtext('word','').strip()[:512]
+            label = _TITLE_TAG.sub('',word).strip()
+            if label:
+                raw[int(key)] = word
+                menu.append(dict(id=int(key),title=label))
+    except (OSError, ValueError, ElementTree.ParseError):
+        pass
+    return raw, menu
+
+
+def _draw_title(painter, word, rect, faces):
+    from PySide6.QtGui import QBrush, QFontMetricsF, QPen
+    from .render import label_font
+    if not word:
+        return
+    if not _TITLE_TAG.search(word):
+        _text(painter,word,rect,faces,outline=True)
+        return
+    font = label_font(faces)
+    font.setPixelSize(64)
+    metrics = QFontMetricsF(font)
+    colors, runs, bounds = ['fff'], [], QPainterPath()
+    outline, weight, shadow = '000', 0, ''
+    start, advance = 0, 0.0
+    for tag in [*_TITLE_TAG.finditer(word),None]:
+        part = word[start:tag.start() if tag else None]
+        if part:
+            path = QPainterPath()
+            path.addText(advance,0,font,part)
+            advance += metrics.horizontalAdvance(part)
+            runs.append((path,colors[-1]))
+            bounds.addPath(path)
+        if not tag:
+            break
+        close,key,arg = tag.groups()
+        start = tag.end()
+        if key=='c':
+            if close and len(colors)>1: colors.pop()
+            elif arg: colors.append(arg)
+        elif not close and arg:
+            if key=='olc': outline=arg
+            if key=='ol' and arg.isdecimal(): weight=min(4,int(arg[:2]))
+            if key=='dsc': shadow=arg
+    box = bounds.boundingRect()
+    if box.isEmpty():
+        return
+    x,y,w,h = rect
+    sy = min(h/box.height(), w/box.width()/.68)
+    sx = min(w/box.width(),sy)
+
+    def brush(code):
+        stops = code.split(',')[:6]
+        gradient = QLinearGradient(0,box.top(),0,box.bottom())
+        for i,value in enumerate(stops):
+            if len(value) in (3,4): value = ''.join(c*2 for c in value)
+            color = QColor('#'+value) if len(value) in (6,8) else QColor('black')
+            gradient.setColorAt(i/max(1,len(stops)-1),color)
+        return QBrush(gradient)
+
+    painter.save()
+    painter.translate(x,y+(h-box.height()*sy)/2)
+    painter.scale(sx,sy)
+    painter.translate(-box.left(),-box.top())
+    if shadow:
+        painter.fillPath(bounds.translated(1/sx,1/sy),brush(shadow))
+    if weight:
+        pen = QPen(brush(outline),weight/sy)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.strokePath(bounds,pen)
+    for path,color in runs:
+        painter.fillPath(path,brush(color))
+    painter.restore()
+
+
 @lru_cache(maxsize=8)
 def _crews(folder, stamp):
     """Only list player-card cutouts. Alternate poses have their own ID space."""
@@ -102,6 +195,11 @@ def chart_radar(data, audio, difficulty):
     return ()
 
 
+# The card displays PLAYER RADAR, not a chart's EFFECT RADAR. Each axis
+# combines the best 50 chart values (up to 500) divided by 100.
+_PLAYER_RADAR_MAX = 250.0
+
+
 def _draw_radar(p, art, values):
     # Keep the 140px reference ring and spokes on the same scale. The compact
     # nameplate uses the two-line player labels outside that ring.
@@ -115,15 +213,13 @@ def _draw_radar(p, art, values):
     p.setPen(Qt.PenStyle.NoPen)
     _place(p,art.get('radar_player_bg'),slot)
     if len(values)==6:
-        # 100 is the reference ring. Retain headroom for values above it,
-        # without letting custom values extend into the avatar or the ID.
-        peak = min(200,max(0,max(values)))
-        fill = QLinearGradient(cx,cy-90,cx,cy+90)
-        strength = min(1,max(0,(peak-100)/75))
-        fill.setColorAt(0,QColor.fromRgbF(.03+.91*strength,.35-.16*strength,.65-.64*strength,.89))
-        fill.setColorAt(1,QColor.fromRgbF(.05+.84*strength,.48-.12*strength,.74-.73*strength,.87))
+        # 100 is the circular reference ring, not a clipping mask. The
+        # player card uses warm ink even when all values are below 100.
+        fill = QLinearGradient(cx,cy-100,cx,cy+100)
+        fill.setColorAt(0,QColor(214,48,5,223))
+        fill.setColorAt(1,QColor(209,99,5,225))
         p.setBrush(fill)
-        p.drawPolygon(polygon([min(1.76,max(0,v/100)) for v in values]))
+        p.drawPolygon(polygon(min(_PLAYER_RADAR_MAX,max(0,v))/100 for v in values))
     _place(p,art.get('radar_player_top_line'),slot)
     labels = art.get('radar_player_top')
     if labels is not None:
@@ -171,7 +267,7 @@ def _kit(folder, version):
             read('nameplate', ['base_player_info_bg','base_player_info_front'])
             read('radar', ['radar_player_bg','radar_player_top_line','radar_player_top','radar_player_top_diff'],inherit=True)
     read('psd_skill', [f'{prefix}{i:02}' for prefix in ('skill_','skill_back_panel_')
-                       for i in range(len(_RANKS))], inherit=True)
+                       for i in range(len(_RANKS))] + ['skill_none','skill_back_panel_none'], inherit=True)
     return art
 
 
@@ -227,6 +323,10 @@ def _premium(atlas, art, version, challenge, retry):
 
 
 def _skill(art, rank):
+    if rank == 0:
+        unranked = art.get('skill_back_panel_none') or art.get('skill_none')
+        if unranked is not None:
+            return unranked
     return art.get(f'skill_back_panel_{rank:02}') or art.get(f'skill_{rank:02}')
 
 
@@ -235,7 +335,7 @@ def _rank_image(atlas, art, rank):
     if frame is not None and rank > 0:
         frame = frame.copy()
         with _paint(frame) as painter:
-            _text(painter,_RANKS[rank],(52,11,160,42),atlas.text_faces,center=True,outline=True)
+            _text(painter,_RANKS[rank],(56,16,152,32),atlas.text_faces,center=True,outline=True)
     return frame
 
 
@@ -271,28 +371,54 @@ def _force(atlas, art, vf, version):
     return image
 
 
-def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None):
+def _crew_panel(p, art, navigator):
+    # stagemain_mine uses a hexagonal mask for the dynamic crew slot. Its
+    # placeholder bounds include the shoulders, outside the visible bezel.
+    frame = (75,-9,184,200)
+    _place(p,art.get('stagemain_crew_base'),frame)
+    mask = QPainterPath()
+    mask.addPolygon(QPolygonF([QPointF(x,y) for x,y in (
+        (84,91),(126,13),(208,13),(250,91),(208,169),(126,169))]))
+    mask.closeSubpath()
+    p.save()
+    p.setClipPath(mask)
+    # Fit the 520×360 cutout to the authored 311×234 slot around its own
+    # centre, which is offset from the mask. Never stretch the face.
+    scale = min(311/navigator.width(),234/navigator.height())
+    w,h = navigator.width()*scale,navigator.height()*scale
+    _place(p,navigator,(179-w/2,111-h/2,w,h))
+    p.restore()
+    _place(p,art.get('stagemain_crew_i_feb'),frame)
+
+
+def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None, title=""):
     card, navigator = _jacket(icon), _jacket(crew)
     badge = _rank_image(atlas,art,rank)
     force = _force(atlas,art,vf,version)
-    if not (card or name or badge or force or navigator or radar is not None):
+    if not (card or name or title or badge or force or navigator or radar is not None):
         return
     if version == 5:
         frame = (5,694,324,156)
         player = _image(324,156)
-        name_box, picture = (117,28,200,20), (10,25,93,121)
+        title_box = (116,25,201,10)
+        name_box = (117,37,200,14) if title else (117,28,200,20)
+        picture = (10,25,93,121)
         badge_box, vf_box = (112,59,202,56), (163,116,94,39)
     elif version == 6:
         # play_data_small/stagemain_mine: the 212px panel sits 48px below
-        # the crew anchor. Its ID slot includes a second line for the title.
+        # the crew anchor. Keep the ID in the first row unless a title is shown.
         frame = (0,632,336,260)
         player = _image(336,260)
-        name_box, picture = (144,140,150,16), (10,112,98,124)
+        title_box = (147,141,140,14)
+        name_box, picture = (147,164 if title else 140,140,16), (10,112,98,124)
         badge_box, vf_box = (116,200,104,30), (223,194,102,45)
     else:
-        frame = (10,718,260,255)
+        # Both nameplate movies use a 300-square card. The title slot
+        # is (10,4,280,18), the name slot is (23,24,254,40).
+        frame = (9,725,225,225)
         player = _image(300,300)
-        name_box = (18,32,226,16)
+        title_box = (10,5,280,16)
+        name_box = (23,34.5,254,19)
         if radar is not None:
             picture, badge_box, vf_box = (21,81,86,110),(6,196,114,32),(6,229,114,48)
         else:
@@ -302,9 +428,7 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None):
             _place(p,art.get('moni_flame01'),(0,0,324,156))
         elif version == 6:
             if navigator:
-                _place(p,art.get('stagemain_crew_base'),(75,-9,184,200))
-                _place(p,navigator,(23,-6,311,234))
-                _place(p,art.get('stagemain_crew_i_feb'),(75,-9,184,200))
+                _crew_panel(p,art,navigator)
             _place(p,art.get('stagemain_mine_base'),(0,48,336,212))
         else:
             _place(p,art.get('base_player_info_bg'),(0,0,300,300))
@@ -319,33 +443,39 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None):
         _place(p,card,picture)
         _place(p,badge,badge_box)
         _place(p,force,vf_box)
-        _text(p,name,name_box,atlas.player_faces,center=version==7,outline=True,aspect=1.04)
+        _draw_title(p,title,title_box,atlas.text_faces)
+        _text(p,name,name_box,atlas.player_faces,center=version==7,outline=True,
+              aspect=1.14 if version==7 else 1.04)
     atlas.add('profile',player,frame)
 
 
 def build_profile(audio, version, cache, avatar=1, player_id='PLAYER', rank=0, vf=0.0,
-                  challenge='none', retry='none', crew=-1, style='enjoy', difficulty=0, values=()):
+                  challenge='none', retry='none', crew=-1, style='enjoy', difficulty=0, values=(), title=-1):
     version, files = _edition(Path(audio),version)
     hud = files.get('game_hud')
     avatars, ranks, icons, art = [], [], {}, {}
     crews, portraits, radar, chart_values = [], {}, None, ()
-    key = blake2s(str((audio,version,avatar,player_id,rank,vf,challenge,retry,crew,style,difficulty,values)).encode('utf8'),
+    words, titles = {}, []
+    key = blake2s(str((audio,version,avatar,player_id,rank,vf,challenge,retry,crew,style,difficulty,values,title)).encode('utf8'),
                   digest_size=16).hexdigest()
     path = Path(cache)/('profile-'+key+'.bgra')
     if hud:
         data = hud.parents[2]
         art = _kit(hud.parent,version)
+        db = data/'others/akaname_parts.xml'
+        words, titles = _titles(db,_time(db))
         if version >= 6:
             folder = data/'graphics/crew_icon'
             portraits,crews = _crews(folder,_time(folder))
         if version >= 7 and style=='gachi':
             chart_values = chart_radar(data,audio,difficulty)
-            radar = tuple(min(999.99,max(0,float(n))) if math.isfinite(float(n)) else 0
+            radar = tuple(float(n) if math.isfinite(float(n)) else 0
                           for n in values) if len(values)==6 else (0,)*6
         icons, avatars = _cards(data,_time(data/'graphics/ap_card'),_time(data/'others/appeal_card.xml'))
         ranks = [dict(id=i,title=f'{i:02}  {name}'.strip()) for i,name in enumerate(_RANKS)
                  if _skill(art,i) is not None]
     avatar, rank = _choose(avatar,avatars), _choose(rank,ranks)
+    title = _choose(title,titles)
     # The manual choice also controls the voice on the radar card.
     crew = _choose(crew,crews) if crew != 0 else 0
     portrait = None if radar is not None else portraits.get(crew or (70 if version >= 7 else 14))
@@ -355,6 +485,7 @@ def build_profile(audio, version, cache, avatar=1, player_id='PLAYER', rank=0, v
             atlas.player_faces = (atlas.text_faces if version >= 6 else
                                   _fonts(data/'graphics/font',('commaexr.ttf',)) + atlas.text_faces)
             _premium(atlas,art,version,challenge,retry)
-            _player(atlas,art,version,icons.get(avatar),str(player_id).strip()[:24],rank,vf,portrait,radar)
+            _player(atlas,art,version,icons.get(avatar),str(player_id).strip()[:24],rank,vf,portrait,radar,words.get(title))
     return dict(path=str(path),key=key,version=version,sprites=atlas.sprites,layout=atlas.layout,
-                avatars=avatars,ranks=ranks,crews=crews,avatar=avatar,rank=rank,crew=crew,chart_radar=chart_values)
+                avatars=avatars,ranks=ranks,crews=crews,titles=titles,title_id=title,
+                avatar=avatar,rank=rank,crew=crew,chart_radar=chart_values)

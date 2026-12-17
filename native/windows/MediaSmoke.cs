@@ -99,9 +99,78 @@ public sealed partial class MainWindow
             throw new Exception(game + " incomplete chart export");
     }
 
+    // Optional fixture with local READY, results and a full turn before the audio tail.
+    private async Task CheckSdvxScene(string folder) {
+        ContentsList.SelectedItem=contents[0];
+        await AwaitState(()=>songPreviewPane is { IsBusy:false },"SDVX preview");
+        var pane=songPreviewPane!;
+        pane.Player.IsMuted=true;
+        pane.ChartPreview.IsChecked=true;
+        await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline is { Sdvx:true,Play_end:>0 } &&
+            pane.ChartView.Seek.IsEnabled,"SDVX stage");
+        var panel=pane.ChartView!;
+        var chart=panel.Timeline!;
+        panel.ShowSettings();
+        await AwaitState(()=>panel.Options is { ActualHeight:>0 },"SDVX settings");
+        var switches=panel.Options!.Children.OfType<ToggleSwitch>().ToArray();
+        void Set(string name,bool enabled) =>
+            switches.Single(item=>AutomationProperties.GetName(item)==I18n.Tr(name)).IsOn=enabled;
+        Set("准备动画",true);
+        Set("结束动画",true);
+        Set("判定线",false);
+        if (!panel.ManualLoop || pane.Player.IsLoopingEnabled || panel.Tuning.Display.ShowRail)
+            throw new Exception("SDVX timeline controls");
+        Set("判定线",true);
+        var start=panel.PlayFromStart(true);
+        await AwaitState(()=>panel.Transitioning,"READY");
+        await Task.Delay(600);
+        pane.Pause();
+        if (!panel.TransitionPaused) throw new Exception("READY did not pause");
+        panel.PauseTransition(false);
+        await start.WaitAsync(TimeSpan.FromSeconds(45));
+        await AwaitState(()=>!panel.Transitioning && panel.Position>.05,"READY hands off to audio");
+        pane.Pause();
+        var turn=chart.Spins!.Last(row=>Math.Abs(row[3])==1);
+        double mid=turn[0]+turn[1]*3/14;
+        panel.Seek.Value=mid;
+        await AwaitState(()=>Math.Abs(panel.Position-mid)<.05,"seek into SDVX spin");
+        await Task.Delay(250);
+        string shot=Path.Combine(folder,"sdvx-turn.png");
+        File.WriteAllBytes(shot,[]);
+        await CapturePreview(shot,panel);
+        panel.Seek.Value=chart.Play_end-1;
+        await AwaitState(()=>Math.Abs(panel.Position-(chart.Play_end-1))<.05,"seek before last event");
+        pane.Player.Play();
+        await AwaitState(()=>panel.Transitioning,"SDVX award");
+        double awarded=pane.Player.PlaybackSession.Position.TotalSeconds;
+        if (awarded<chart.Play_end-.05 || awarded>=chart.Play_end+.5)
+            throw new Exception($"Result at {awarded}, last event at {chart.Play_end}");
+        pane.Pause();
+        if (!panel.TransitionPaused) throw new Exception("Result did not pause");
+        panel.PauseTransition(false);
+        await AwaitState(()=>!panel.Transitioning,"SDVX result finished");
+        pane.Pause();
+        Set("准备动画",false);
+        Set("结束动画",false);
+    }
+
     private static void CheckSpeedModel() {
         var data=new ChartTimeline("dp",[],[],[],[[0,0,120,2],[1,2,240,4],[2,6,240,0],[3,6,240,4]],120,
             Enumerable.Repeat(300,19).Append(260).ToArray());
+        var roll=data with {
+            Layout="sdvx",Spins=[[1,7,6,1],[9,4,7,-3],[14,1,7,-.5]],
+            Camera=[[0,2,.32,1,2],[15,2,.32,1,2],[17,362,.32,1,2]]
+        };
+        foreach (var (second,degrees) in new[]{(2.5,182),(10.5,-538),(16d,182)}) {
+            var pose=roll.View(second,true);
+            if (Math.Abs(pose.Angle-degrees)>.01 || Math.Abs(pose.Deck)>14 ||
+                (second<15 && Math.Abs(pose.Deck-2)<1) || roll.View(second,false).Deck!=0)
+                throw new Exception("The controller must tilt independently of a full turn");
+        }
+        var simulated=new SdvxRun([],"crash",0,[[],[],[],[],[],[],[1,2]],[[0,2,-499],[.1,1,227],[.2,0,0]]);
+        if (roll.View(2.5,true,simulated).Angle!=2 || roll.View(14.05,true).Deck>=-35 ||
+            simulated.Feedback(.9,2,1)?[2]!=-499 || simulated.Feedback(.9,1,1)?[2]!=227 ||
+            simulated.Feedback(1,2,1)!=null) throw new Exception("SDVX swing, miss or timing feedback drift");
         var sdvx=new ChartTuning("sdvx");
         for (int i=0;i<3;i++) sdvx.SetCover(i,100);
         if (sdvx.Covers.Sum()!=0) throw new Exception("SDVX lane covers must be disabled");

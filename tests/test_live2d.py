@@ -42,6 +42,29 @@ class LiveTests(unittest.TestCase):
                     scene=LiveScene(package,animation);scene.draws(0);scene.draws(min(30,animation.length-1))
                 package.close()
         self.assertTrue({1,2,3,5}.issubset(examples))
+    def test_stage_handoff_keeps_pose_and_does_not_reverse_a_completed_turn(self):
+        from unittest.mock import patch
+        from contextlib import closing
+        from iidxviewer.sdvx_stage import _Actor
+        model = next(ROOT.glob('*/konoha_kiskil_game.model3.json'),None)
+        if not model:
+            self.skipTest('No stage motion fixture')
+        with closing(_Actor(model,[(0,'LIVE2D_IN'),(18,'LIVE2D_IN2')])) as actor:
+            doc = actor.package.archive
+            actor.draws(18-1/60, True)
+            before = doc.core.params.copy()
+            with patch.object(doc,'reload_native',side_effect=AssertionError('reloaded on handoff')):
+                actor.draws(18, True)
+                self.assertLess(np.max(np.abs(doc.core.params-before)),2)
+            if 'Param251' in doc.parameter_ids:
+                index = doc.parameter_ids.index('Param251')
+                end = 18 + actor.periods['in2']/60
+                actor.draws(end-1/60, True)
+                self.assertGreater(doc.core.params[index],359)
+                for frame in range(14):
+                    actor.draws(end+frame/60, True)
+                    self.assertLess(abs(doc.core.params[index]),1)
+
     def test_motion_changes_geometry_and_backward_seek(self):
         animation=next(a for a in self.service.package.animations if a.group=='Idle')
         self.doc.evaluate(animation,0);first=np.concatenate(self.doc.core.positions).copy()

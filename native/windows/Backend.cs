@@ -161,7 +161,7 @@ public sealed record EngineInfo(string Family, GameLibraryInfo? Library)
 }
 public sealed record PreviewReply(string Kind, string? Path, int? Frame, string? Text, List<string>? Warnings, List<AssetItem>? Assets, PackageInfo? Package,
     int? Width = null, int? Height = null, int? Stride = null, long? Offset = null, string? Pixel_format = null, RendererInfo? Renderer = null, string? Audio_path = null,
-    double? Clip_seconds = null, double? Clip_fps = null);
+    double? Clip_seconds = null, double? Clip_fps = null, double? Clip_visual = null);
 public sealed record RendererInfo(bool Hardware, string? Api, string? Device, string? Reason);
 public sealed record ExportReply(string Path);
 public sealed record AudioExportInfo(string Name);

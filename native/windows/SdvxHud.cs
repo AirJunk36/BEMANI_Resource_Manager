@@ -20,9 +20,7 @@ internal sealed partial class SdvxStage
     private readonly ScaleTransform pulse=new();
     private readonly Dictionary<string,WriteableBitmap> hudImages=[];
     private readonly Dictionary<string,Image> hudParts=[];
-    private readonly RectangleGeometry timeClip=new();
     private readonly TranslateTransform pointShift=new(),gaugeShift=new(),timingShift=new();
-    private readonly RectangleGeometry gaugeClip=new();
     private readonly Image[] gaugeDigits=Digits();
     private readonly Image[] scoreDigits=Digits(),tailDigits=Digits(),bestDigits=Digits(),extraDigits=Digits(),deltaDigits=Digits();
     private double[]? lastScore;
@@ -33,7 +31,8 @@ internal sealed partial class SdvxStage
     private bool lastArs;
     private int lastGauge=-1,lastRank;
     private readonly Image[] msDigits=Digits(),nextTempo=Digits(),nextSpeed=Digits();
-    private readonly Image earlyLate=Layer();
+    private readonly Image earlyLate=Layer(),earlyGlow=Layer();
+    private double[]? earlyCurve;
     private (double[]? Hit,int Mode,int Timing,int Offset,bool Swap,bool Late) lastTiming;
     private (double[]? Change,double Speed) preview;
     private readonly Image[] bpmDigits=Digits(),laneDigits=Digits(),chainDigits=Digits();
@@ -93,15 +92,18 @@ internal sealed partial class SdvxStage
                 if (name.StartsWith("rank_",StringComparison.Ordinal) || name is "max_panel" or "max_both" || name.StartsWith("gauge_",StringComparison.Ordinal) || name.StartsWith("score",StringComparison.Ordinal))
                     piece.Visibility=Visibility.Collapsed;
                 if (name=="gauge_tag") piece.RenderTransform=gaugeShift;
-                if (name=="progress") piece.Clip=timeClip;
+                // Each WinUI clip has one owner, even when its fill is hidden at the clear threshold.
+                if (name=="progress" || name.StartsWith("gauge_fill_",StringComparison.Ordinal))
+                    piece.Clip=new RectangleGeometry();
                 if (name=="point") piece.RenderTransform=pointShift;
                 Place(piece,x,y,w,h);
                 hudParts[name]=piece;
                 hud.Children.Add(piece);
             }
-            earlyLate.RenderTransform=timingShift;
+            earlyLate.RenderTransform=earlyGlow.RenderTransform=timingShift;
             foreach (var digit in msDigits) digit.RenderTransform=timingShift;
             hud.Children.Add(earlyLate);
+            hud.Children.Add(earlyGlow);
             foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
                 foreach (var digit in group) hud.Children.Add(digit);
             foreach (var digit in gaugeDigits) {
@@ -133,7 +135,7 @@ internal sealed partial class SdvxStage
         Rates=[];
         lastRate=lastFill=lastFrame=""; lastGauge=-1;
         lastScore=null; lastScoreMode=-1;
-        lastTiming=default; preview=default; earlyLate.Source=null;
+        lastTiming=default; preview=default; earlyLate.Source=earlyGlow.Source=null; earlyCurve=null;
         lastBpm=lastLane=-1;
         foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,chainDigits,gaugeDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
             foreach (var digit in group) digit.Source=null;
@@ -151,8 +153,10 @@ internal sealed partial class SdvxStage
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
         double cell=centered ? w : cells>0 ? w/cells : (layout.Version==5 && field!="gauge_number" ? .875 :
             layout.Version>=6 && field!="gauge_number" ? .70 : .64)*h;
+        bool delta=prefix=="delta_" && text.Length>0;
+        if (delta) cell=Math.Min(h*.95,w/text.Length);
         double total=text.Length*cell-(text.Contains('.') ? cell-.30*h : 0);
-        double left=centered ? x-total/2 : x+w-total;
+        double left=centered ? x-total/2 : delta ? x+(w-total)/2 : x+w-total;
         for (int i=0;i<digits.Length;i++) {
             var view=digits[i];
             if (i>=text.Length) { view.Source=null; continue; }
@@ -224,8 +228,7 @@ internal sealed partial class SdvxStage
         if (oldFrame!=lastFrame) ShowPart(oldFrame,false);
         if (oldFill!=lastFill) ShowPart(oldFill,false);
         if (hudParts.TryGetValue(lastFill,out var fill)) {
-            if (fill.Clip!=gaugeClip) fill.Clip=gaugeClip;
-            gaugeClip.Rect=new(0,fill.Height*remaining,fill.Width,fill.Height*value/100d);
+            fill.Clip.Rect=new(0,fill.Height*remaining,fill.Width,fill.Height*value/100d);
             ShowPart(lastFill,value>0);
         }
         ShowPart(lastFrame,true);
@@ -248,11 +251,14 @@ internal sealed partial class SdvxStage
     private void ShowTiming(SdvxDisplay style,double time) {
         double shift=(3-style.JudgmentPosition)*32;
         if (timingShift.Y!=shift) timingShift.Y=shift;
-        var hit=style.ShowJudgment && style.JudgmentPosition>1 ? run?.Feedback(time) : null;
+        int threshold=style.Timing*style.Milliseconds==0 ? Math.Max(style.Timing,style.Milliseconds) : Math.Min(style.Timing,style.Milliseconds);
+        var sample=layout?.Layout?.GetValueOrDefault("early_pulse");
+        double duration=sample is { Length:>=4 } ? ((sample.Length-1)/3)/sample[0] : 1;
+        var hit=style.ShowJudgment && style.JudgmentPosition>1 ? run?.Feedback(time,threshold,duration) : null;
         var state=(hit,style.Judgment,style.Timing,style.Milliseconds,style.InvertTiming,style.Late);
         if (state!=lastTiming) {
             lastTiming=state;
-            earlyLate.Source=null;
+            earlyLate.Source=earlyGlow.Source=null; earlyCurve=null;
             int grade=(int)(hit?[1] ?? -1);
             bool early=style.Judgment==0 ? !style.Late : hit?[2]<0;
             string label=early ? "early" : "late",color=early!=style.InvertTiming ? "red" : "blue";
@@ -260,25 +266,31 @@ internal sealed partial class SdvxStage
                 layout?.Layout?.GetValueOrDefault(label) is [double x,double y,double w,double h]) {
                 earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
                 Place(earlyLate,x,y,w,h);
+                earlyCurve=layout.Layout.GetValueOrDefault(label+"_pulse");
+                if (earlyCurve is { Length:>=4 }) earlyGlow.Source=earlyLate.Source;
             }
             string ms=style.Milliseconds>0 && grade>=style.Milliseconds ?
                 (early ? "-" : "+")+(Math.Abs(hit![2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms" : "";
             CueDigits(msDigits,"timing_ms",ms,color);
         }
         if (hit is null) return;
-        double alpha=Math.Clamp((hit[0]+.24-time)*10,0,1);
-        if (earlyLate.Opacity!=alpha) {
-            earlyLate.Opacity=alpha;
-            foreach (var digit in msDigits) digit.Opacity=alpha;
-        }
+        double age=time-hit[0],alpha=Math.Clamp((duration-age)*10,0,1);
+        if (earlyCurve is { Length:>=4 } curve) {
+            int f=Math.Min(curve.Length-3,1+3*(int)(age*curve[0]));
+            double scale=curve[f+2],w=earlyLate.Width,h=earlyLate.Height;
+            earlyLate.Opacity=curve[f]; earlyGlow.Opacity=curve[f+1];
+            Place(earlyGlow,Canvas.GetLeft(earlyLate)+w*(1-scale)/2,Canvas.GetTop(earlyLate)+h*(1-scale)/2,w*scale,h*scale);
+        } else if (earlyLate.Opacity!=alpha) earlyLate.Opacity=alpha;
+        if (msDigits[0].Opacity!=alpha) foreach (var digit in msDigits) digit.Opacity=alpha;
     }
 
     internal void DrawHud(ChartTimeline data,double time,double duration,ChartTuning tuning,
                           double bpm,double scroll,ChartVisuals visual) {
         var style=tuning.Display;
         if (!Transitioning && layout is not null && theme?.Id>=5) {
-            if (style.Ending && time>0.5 && duration>0 && duration-time<8)
-                PrepareTransition(EndingResult(data,tuning,duration));
+            double boundary=data.Play_end>0 ? data.Play_end : duration;
+            if (style.Ending && time>0.5 && time<boundary && boundary-time<8)
+                PrepareTransition(EndingResult(data,tuning,boundary));
             else if (style.Ready && time==0) PrepareTransition(null);
         }
         var visibility=style.ShowHud ? Visibility.Visible : Visibility.Collapsed;
@@ -300,7 +312,7 @@ internal sealed partial class SdvxStage
         }
         if (style.ShowInfo && layout.Layout.GetValueOrDefault("progress") is [_,_,double width,double height]) {
             double distance=duration>0 ? width*Math.Clamp(time/duration,0,1) : 0;
-            timeClip.Rect=new(0,0,distance,height);
+            if (hudParts.TryGetValue("progress",out var bar)) bar.Clip.Rect=new(0,0,distance,height);
             pointShift.X=distance;
         }
         if (style.ShowSpeed) {
@@ -381,14 +393,21 @@ internal sealed partial class SdvxStage
         private MediaSource? sound;
         private TaskCompletionSource? resume;
         private bool started;
+        private double correction, previous;
         internal double Seconds {
             get {
-                double wall=clock.Elapsed.TotalSeconds;
-                if (cue is not null && started && cue.PlaybackSession.PlaybackState==Windows.Media.Playback.MediaPlaybackState.Playing) {
-                    double value=cue.PlaybackSession.Position.TotalSeconds;
-                    if (Math.Abs(value-wall)<.25) return Math.Max(0,value);
+                // Keep the playhead continuous between audio buffers, and after
+                // the cue drains. Only correct sustained drift, never rewind.
+                double time=clock.Elapsed.TotalSeconds+correction;
+                if (clock.IsRunning && cue?.PlaybackSession is { PlaybackState:Windows.Media.Playback.MediaPlaybackState.Playing } session) {
+                    double drift=session.Position.TotalSeconds-time;
+                    if (Math.Abs(drift) is >.025 and <.25) {
+                        double adjust=Math.Clamp(drift*.1,-.002,.002);
+                        correction+=adjust;
+                        time+=adjust;
+                    }
                 }
-                return wall;
+                return previous=Math.Max(previous,time);
             }
         }
         internal bool Paused => resume is not null;
@@ -414,7 +433,7 @@ internal sealed partial class SdvxStage
         private void Run() {
             clock.Start();
             if (cue is not null && Seconds<cue.PlaybackSession.NaturalDuration.TotalSeconds) {
-                if (Seconds>0.02) cue.PlaybackSession.Position=clock.Elapsed;
+                if (Seconds>0.02) cue.PlaybackSession.Position=TimeSpan.FromSeconds(Seconds);
                 cue.Play();
             }
         }
@@ -442,7 +461,10 @@ internal sealed partial class SdvxStage
     }
 
     internal bool TransitionPaused => transitionClock?.Paused==true;
-    internal void PauseTransition(bool pause) => transitionClock?.Pause(pause);
+    internal void PauseTransition(bool pause) {
+        transitionClock?.Pause(pause);
+        if (!Ending) redrawIntro();
+    }
 
     internal void CancelTransition() {
         transitionClock?.Dispose();
@@ -453,8 +475,8 @@ internal sealed partial class SdvxStage
         Transition.Source=null;
     }
 
-    // Both bookends have a pausable clock. The player stays at the first
-    // or final audio sample until the clip finishes. Seeking invalidates it.
+    // READY precedes the song. The result has its own clock so it can
+    // overlap the final audio fade and continue after MediaEnded.
     internal async Task<bool> ShowTransition(MediaPlayer player,ChartTimeline? chart=null,ChartTuning? tuning=null,double finalTime=0) {
         if (hudCore is not {} core || catalog is not {} data || theme is not {} edition) return true;
         CancelTransition();
@@ -486,11 +508,20 @@ internal sealed partial class SdvxStage
             if (duration<=0 || duration>30) return true;
             using var reader=new RawFrameReader();
             bool first=true;
-            double fps=60,latency=0;
+            double fps=60,latency=0,pictureEnd=double.PositiveInfinity;
             while (!skipTransition && clock.Seconds<duration) {
                 if (!first) await clock.Wait(token);
                 token.ThrowIfCancellationRequested();
-                double time=first ? 0 : Math.Max(.000001,clock.Seconds+latency);
+                double elapsed=clock.Seconds;
+                if (elapsed>=pictureEnd) {
+                    // Keep scrolling at compositor cadence without polling the
+                    // backend for the last, already transparent, READY frame.
+                    if (Transition.Source!=null) Transition.Source=null;
+                    if (elapsed>=duration) break;
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Min(.04,duration-elapsed)),token);
+                    continue;
+                }
+                double time=first ? 0 : Math.Max(.000001,elapsed+latency);
                 long started=Stopwatch.GetTimestamp();
                 args["seconds"]=time;
                 var frame=await core.Request<PreviewReply>(method,args);
@@ -503,11 +534,12 @@ internal sealed partial class SdvxStage
                 if (first) {
                     if (frame.Clip_seconds is >0 and <=30) duration=frame.Clip_seconds.Value;
                     clipDuration=duration;
+                    if (!Ending && frame.Clip_visual is >0) pictureEnd=Math.Min(duration,frame.Clip_visual.Value);
                     fps=Math.Clamp(frame.Clip_fps ?? 60,1,240);
                     await clock.Start(frame.Audio_path,player,token);
                     first=false;
+                    if (!Ending) redrawIntro();
                 } else latency=latency*.75+Math.Min(.025,Stopwatch.GetElapsedTime(started).TotalSeconds)*.25;
-                if (!Ending && frame.Kind=="raw") redrawIntro();
                 double wait=(Math.Floor(time*fps)+1)/fps-latency-clock.Seconds;
                 if (wait>0) await Task.Delay(TimeSpan.FromSeconds(wait),token);
             }

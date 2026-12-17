@@ -6,8 +6,13 @@ struct SDVXProfile: Codable, Equatable {
     var showRetry = true, retry = "none", vividRetry = "on"
     var avatar = 1, rank = 0, showID = true, id = "PLAYER"
     var showVF = true, vf = 0.0
+    static let radarMax = 250.0
     static let axes = ["NOTES","PEAK","TSUMAMI","TRICKY","HAND TRIP","ONE HAND"]
-    private var style: String?, crewId: Int?, radar: [Double]?
+    private var style: String?, crewId: Int?, titleId: Int?, radar: [Double]?
+    var title: Int {
+        get { titleId ?? -1 }
+        set { titleId = newValue }
+    }
     var cardStyle: String {
         get { style == "gachi" ? "gachi" : "enjoy" }
         set { style = newValue }
@@ -17,7 +22,10 @@ struct SDVXProfile: Codable, Equatable {
         set { crewId = newValue }
     }
     var radarValues: [Double] {
-        get { if let radar, radar.count == 6 { return radar }; return Array(repeating:0,count:6) }
+        get {
+            guard let radar, radar.count == 6 else { return Array(repeating:0,count:6) }
+            return radar.map { min(Self.radarMax,max(0,$0)) }
+        }
         set { radar = newValue }
     }
     struct Choice: Decodable, Identifiable, Equatable {
@@ -33,25 +41,29 @@ private struct ProfileChoiceMenu: View {
     @Binding var value: Int
     @State private var search = ""
     @State private var open = false
+    @State private var previous: Int?
     var body: some View {
         HStack {
-            Toggle(title,isOn:Binding(get:{ value != -1 },set:{ value = $0 ? (items.first?.id ?? 0) : -1 }))
+            Toggle(title,isOn:Binding(get:{ value != -1 },set:{ enabled in
+                if enabled { value = items.first(where:{ $0.id == previous })?.id ?? items.first?.id ?? 0 }
+                else { previous = value; value = -1 }
+            }))
             if value != -1 {
-                Button(items.first(where:{ $0.id == value })?.label ?? String(value)) {
+                Button(items.first(where:{ $0.id == value })?.label ?? items.first?.label ?? "") {
                     search = ""
                     open = true
                 }.lineLimit(1).popover(isPresented:$open) {
                     VStack {
                         TextField(title,text:$search)
                         List {
-                            ForEach(items.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) }) { item in
+                            ForEach(items.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) || String($0.id).contains(search) }) { item in
                                 Button(item.label) { value = item.id; open = false }.buttonStyle(.plain)
                             }
                         }
                     }.padding(10).frame(width:280,height:315)
                 }
                 Spacer(minLength:0)
-                Button { if let next = items.randomElement() { value = next.id } } label: { Image(systemName:"dice") }
+                Button { if let next = items.filter({ $0.id != value }).randomElement() { value = next.id } } label: { Image(systemName:"dice") }
                     .help(tr("重抽")).disabled(items.isEmpty)
             }
         }
@@ -70,7 +82,7 @@ struct ProfileNumberInput: NSViewRepresentable {
     func updateNSView(_ field: ChartNumberInput,context: Context) {
         let factor = axis == nil ? 1000.0 : 100.0
         field.configure(Binding(get:{ value },set:{ input in
-            let n = (min(axis == nil ? 99.999 : 999.99,max(0,input))*factor).rounded()/factor
+            let n = (min(axis == nil ? 99.999 : SDVXProfile.radarMax,max(0,input))*factor).rounded()/factor
             if n != value { value = n }
         }),places:axis == nil ? 3 : 2)
     }
@@ -93,7 +105,7 @@ struct SDVXProfileOptions: View {
         }
         if panel.version >= 7 && p.cardStyle == "gachi" {
             HStack {
-                Text(tr("玩家雷达")).font(.caption)
+                Text(tr("玩家雷达")).font(.caption).help("0–250.00")
                 Spacer()
                 if panel.chartRadar.count == 6 {
                     Button(tr("读取谱面雷达")) { config.radarValues.wrappedValue = panel.chartRadar }
@@ -104,7 +116,7 @@ struct SDVXProfileOptions: View {
                 HStack {
                     Text(SDVXProfile.axes[i]).font(.caption)
                     Spacer()
-                    ProfileNumberInput(value:config.radarValues[i],axis:i).frame(width:82)
+                    ProfileNumberInput(value:config.radarValues[i],axis:i).frame(width:82).help("0–250.00")
                 }
             }
         }
@@ -132,6 +144,10 @@ struct SDVXProfileOptions: View {
                         ProfileChoiceMenu(title:tr("领航员"),items:[.init(id:0,title:tr("系统默认"))]+panel.crews,value:config.crew)
                     }
                     ProfileChoiceMenu(title:tr("头像"),items:panel.avatars,value:config.avatar)
+                    if !panel.titles.isEmpty {
+                        ProfileChoiceMenu(title:tr("称号"),items:panel.titles,value:config.title)
+                            .accessibilityIdentifier("chart.profile.title")
+                    }
                     HStack {
                         Toggle(tr("玩家 ID"),isOn:config.showID)
                         if p.showID {
@@ -180,19 +196,20 @@ struct SDVXProfileOptions: View {
     @Published private(set) var avatars: [SDVXProfile.Choice] = []
     @Published private(set) var ranks: [SDVXProfile.Choice] = []
     @Published private(set) var crews: [SDVXProfile.Choice] = []
+    @Published private(set) var titles: [SDVXProfile.Choice] = []
     @Published private(set) var chartRadar: [Double] = []
     @Published private(set) var version = 0
     private(set) var images: SDVXSkin?
     private(set) var activeCrew = 0
     private var job: Task<Void,Never>?
     private struct Key: Equatable {
-        let path: String, version, avatar, rank: Int
+        let path: String, version, avatar, rank, title: Int
         let id: String, vf: Double, challenge, retry: String
         let crew, difficulty: Int, style: String, radar: [Double]
     }
     private var last: Key?
     func load(_ p:SDVXProfile, audio:String, version:Int, difficulty:Int, core:Backend, view:ChartCanvas) {
-        let key = Key(path:audio,version:version,avatar:p.avatar,rank:p.rank,id:p.showID ? p.id : "",
+        let key = Key(path:audio,version:version,avatar:p.avatar,rank:p.rank,title:p.title,id:p.showID ? p.id : "",
                       vf:p.showVF ? p.vf : -1,challenge:version == 5 && p.challenge == "best" ? "none" : p.challenge,
                       retry:version == 5 ? p.vividRetry : p.retry,crew:p.crew,difficulty:difficulty,
                       style:p.cardStyle,radar:p.radarValues)
@@ -210,7 +227,7 @@ struct SDVXProfileOptions: View {
                 try await Task.sleep(for:.milliseconds(120))
                 let atlas = try await core.decoded(SDVXSkin.Atlas.self,"sdvx_profile",[
                     "audio":audio,"version":version,"avatar":p.avatar,"rank":p.rank,
-                    "player_id":key.id,"vf":key.vf,"challenge":key.challenge,"retry":key.retry,
+                    "player_id":key.id,"title_id":key.title,"vf":key.vf,"challenge":key.challenge,"retry":key.retry,
                     "style":key.style,"crew":key.crew,"difficulty":key.difficulty,"radar":key.radar])
                 try Task.checkCancellation()
                 let sprites = try await Task.detached(priority:.userInitiated) { try SDVXSkin(atlas) }.value
@@ -218,6 +235,7 @@ struct SDVXProfileOptions: View {
                 images = sprites
                 activeCrew = max(0,atlas.crew ?? 0)
                 if self.version != version { self.version = version }
+                if titles != atlas.titles { titles = atlas.titles ?? [] }
                 if crews != atlas.crews { crews = atlas.crews ?? [] }
                 if chartRadar != atlas.chart_radar { chartRadar = atlas.chart_radar ?? [] }
                 if avatars != atlas.avatars { avatars = atlas.avatars ?? [] }

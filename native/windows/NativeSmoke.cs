@@ -414,6 +414,10 @@ public sealed partial class MainWindow
                     "SDVX track loaded");
                 await CheckSongDetails(testRoot, "SDVX");
                 checks["sdvx_details"]=true;
+                if (Environment.GetEnvironmentVariable("BEMANI_SDVX_SCENE")=="1") {
+                    await CheckSdvxScene(testRoot);
+                    checks["sdvx_scene"]=true;
+                }
             }
             string resident = Environment.GetEnvironmentVariable("IIDX_RESIDENT_TITLE") ??
                 System.IO.Path.Combine(dataRoot, "31_EPOLIS", "contents", "data", "graphic", "0", "title.ifs");

@@ -15,7 +15,7 @@ internal sealed record ChartCue(double Time,string Name,string Value);
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
     double[][] Clock, double Reference, int[] Normal, double[][]? Camera=null,double[][]? Visuals=null,
     double[]? Effect_bars=null,ChartCue[]? Cues=null,SdvxCatalog? Stage=null,double[][]? Laser_starts=null,double[]? Chain=null,string? Vox=null,double[][][]? Laser_ends=null,
-    double[][]? Spins=null,double[][]? Blackouts=null)
+    double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0)
 {
     public bool Sdvx => Layout=="sdvx";
     private readonly double[][] tempoChanges=Clock.Zip(Clock.Skip(1))
@@ -37,23 +37,31 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         }
         return Clock[Math.Max(0,low-1)];
     }
-    internal double Turn(double time,SdvxRun? run) {
-        if (Spins is not { Length:>0 }) return 0;
+    private (double Lane,double Deck) Turn(double time,SdvxRun? run) {
+        if (Spins is not { Length:>0 }) return default;
         int low=0,high=Spins.Length;
         while (low<high) {
             int mid=(low+high)/2;
             if (Spins[mid][0]<=time) low=mid+1;
             else high=mid;
         }
-        if (low==0) return 0;
+        if (low==0) return default;
         var e=Spins[low-1];
         double t=(time-e[0])/e[1],turns=e[3];
-        if (t>=1 || run?.Missed((int)e[2],e[0])==true) return 0;
-        if (Math.Abs(turns)<1) return turns*96*Math.Sin(t*2.5*Math.PI)*(1-t)*(1-t);
+        if (t>=1 || run?.Missed((int)e[2],e[0])==true) return default;
+        if (Math.Abs(turns)<1) {
+            double attack=Math.Min(.10,.05/e[1]),hit=Math.Min(1,t/attack);
+            double swing=turns*80*hit*(2-hit)*Math.Clamp(1-(t-attack)/.44,0,1);
+            return (swing,swing);
+        }
         double pivot=Math.Abs(turns)==3 ? .75 : 3d/7;
-        if (t<pivot) return 360*turns*t/pivot;
+        if (t<pivot) {
+            double phase=t/pivot;
+            return (360*turns*phase,Math.Sign(turns)*8*Math.Sin(phase*Math.PI));
+        }
         double u=(t-pivot)/(1-pivot);
-        return Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u);
+        double rebound=Math.Sign(turns)*15*Math.Sin(u*3*Math.PI)*(1-u)*(1-u);
+        return (rebound,rebound);
     }
     internal double LaneOpacity(double time) {
         if (Blackouts!=null) foreach (var w in Blackouts) {
@@ -62,17 +70,19 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         }
         return 1;
     }
-    public (double Angle,double Far,double Scale) View(double time,bool motion,SdvxRun? run=null) {
-        if (!motion || Camera is not { Length:>0 }) return (0,.32,1);
-        var (x,y,z,_)=Sample(Camera,time);
-        return (x+Turn(time,run),y,z);
+    public (double Angle,double Deck,double Far,double Scale) View(double time,bool motion,SdvxRun? run=null) {
+        if (!motion) return (0,0,.32,1);
+        var roll=Turn(time,run);
+        if (Camera is not { Length:>0 }) return (roll.Lane,roll.Deck,.32,1);
+        var (angle,far,scale,tilt,_)=Sample(Camera,time);
+        return (angle+roll.Lane,tilt+roll.Deck,far,scale);
     }
     public ChartVisuals Effects(double time,bool enabled) {
         if (!enabled || Visuals is not { Length:>0 }) return ChartVisuals.Default;
-        var (lane,hud,split,row)=Sample(Visuals,time);
+        var (lane,hud,split,_,row)=Sample(Visuals,time);
         return new(lane,hud,split,(uint)row[4],(uint)row[5]);
     }
-    private static (double,double,double,double[]) Sample(double[][] path,double time) {
+    private static (double,double,double,double,double[]) Sample(double[][] path,double time) {
         int low=0,high=path.Length;
         while (low<high) {
             int mid=(low+high)/2;
@@ -81,15 +91,18 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         var a=path[Math.Max(0,low-1)]; var b=path[Math.Min(low,path.Length-1)];
         double p=Math.Clamp((time-a[0])/Math.Max(.000001,b[0]-a[0]),0,1);
         double Value(int i)=>a[i]+p*(b[i]-a[i]);
-        return (Value(1),Value(2),Value(3),a);
+        double angle=Value(1);
+        return (angle,Value(2),Value(3),a.Length==5 && b.Length==5 ? Value(4) : angle,a);
     }
     public double Beat(double time) {
         var s=Segment(time);
+        if (time<0 && s[3]==0) return time*s[2]/60;
         return s[1]+(time-s[0])*s[3];
     }
     public double Seconds(double beat) {
         // A stop has multiple anchors on the same beat. Use the last one.
         var s=Segment(beat,1);
+        if (beat<0 && s[3]==0) return beat*60/s[2];
         return s[3]>0 ? s[0]+(beat-s[1])/s[3] : double.PositiveInfinity;
     }
 }
@@ -100,7 +113,7 @@ internal sealed record SdvxDisplay(int Judgment=1,int Track=0,bool Combo=true,bo
     bool ShowInfo=true,bool ShowSpeed=true,bool ShowJacket=true,bool Late=false,
     string Gauge="effective",bool Ars=false,bool AutoGauge=true,bool Ending=false,int Score=3,int RandomMode=0,
     bool ShowHud=true,bool ShowJudgment=true,int JudgmentPosition=3,bool Immersive=false,
-    int Timing=1,int Milliseconds=1,bool InvertTiming=false,bool NextBpm=true,int Rank=1)
+    int Timing=1,int Milliseconds=1,bool InvertTiming=false,bool NextBpm=true,int Rank=1,bool ShowRail=true)
 {
     internal SdvxWeights Weights { get; init; }=SdvxWeights.Default;
 }
@@ -170,6 +183,7 @@ internal static class LaserPalette
                     int.TryParse(pair[29],out int offset) && offset is >=0 and <=2 &&
                     int.TryParse(pair[32],out int rank) && rank is >=1 and <=5)
                     Display=Display with {Timing=timing,Milliseconds=offset,InvertTiming=pair[30]=="1",NextBpm=pair[31]!="0",Rank=rank};
+                if (pair.Length>33) Display=Display with { ShowRail=pair[33]!="0" };
                 if (pair.Length>=2 && int.TryParse(pair[0],out int left) && int.TryParse(pair[1],out int right)
                     && (uint)left<Colors.Length && (uint)right<Colors.Length) return [left,right];
             } catch (IOException) { }
@@ -197,7 +211,7 @@ internal static class LaserPalette
                 display.Gauge,display.Ars ? 1 : 0,display.AutoGauge ? 1 : 0,display.Ending ? 1 : 0,
                 display.Score,display.RandomMode,display.Weights.Save(),
                 display.ShowHud ? 1 : 0,display.ShowJudgment ? 1 : 0,display.JudgmentPosition,display.Immersive ? 1 : 0,
-                display.Timing,display.Milliseconds,display.InvertTiming ? 1 : 0,display.NextBpm ? 1 : 0,display.Rank));
+                display.Timing,display.Milliseconds,display.InvertTiming ? 1 : 0,display.NextBpm ? 1 : 0,display.Rank,display.ShowRail ? 1 : 0));
         } catch (IOException) { }
           catch (UnauthorizedAccessException) { }
     }
@@ -576,6 +590,7 @@ internal sealed partial class ChartOptions : StackPanel
             return box;
         }
         if (data.Stage?.Themes.Length>0 || !string.IsNullOrWhiteSpace(data.Vox)) {
+            Children.Add(Flag("判定线","判定线",()=>Value.Display.ShowRail,v=>Value.Display=Value.Display with { ShowRail=v }));
             var judge=Flag("显示判定","显示判定",()=>Value.Display.ShowJudgment,v=>Value.Display=Value.Display with { ShowJudgment=v });
             Children.Add(judge);
             var slot=Choice("判定位置",["OFF","LOWER","NORMAL","UPPER","UPPER+"],()=>Value.Display.JudgmentPosition-1,

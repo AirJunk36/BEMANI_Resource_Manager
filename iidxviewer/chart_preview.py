@@ -176,8 +176,9 @@ def vox_timeline(chart, *, static=False, path=None):
             if len(lasers) >= 200000:
                 raise ValueError
             lasers.append(segment)
-        end = max(chart.end or 0, max((n[1] for n in notes), default=0),
-                  max((s[1] for s in lasers), default=0))
+        # A trailing empty measure or the audio fade is not a playable event.
+        play_end = max(max((n[1] for n in notes), default=0), max((s[1] for s in lasers), default=0))
+        end = max(chart.end or 0, play_end)
         for bar in range(1, 10001):
             start = chart.seconds(chart.tick(f'{bar},1,0'))
             if start > end:
@@ -203,8 +204,15 @@ def vox_timeline(chart, *, static=False, path=None):
         result['meter'] = [(end-start)//max(1,unit)
                            for start,end,unit in zip(chart.measures,chart.measures[1:],chart.beat_ticks)]
         return result
+    # The READY overlay has its own clock. Extend the first written meter
+    # backwards to the downbeat without creating notes, measures or score ticks.
+    # A tempo change inside measure one must not shorten the count-in.
+    period = chart.duration(chart.measures[1],chart.bpms[0])
+    if 0.02 <= period <= 30:
+        result['lead_bars'] = [-i*period for i in range(int(30/period),0,-1)]
     events = scoring_events(path)[0] if path else chain_events(chart, buttons)
     result['chain'] = [event[0] for event in events]
+    result['play_end'] = max(play_end, result['chain'][-1] if result['chain'] else 0)
     if turns := spin_events(chart):
         result['spins'] = turns
     result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + 1.5))

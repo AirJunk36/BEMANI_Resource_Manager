@@ -62,14 +62,19 @@ down from 959 ms, excluding package opening. File cache state affects
 these figures.
 
 The SDVX preview loads versioned textures and display panels separately.
-Timing, scoring and gauge state use the audio clock. Seeking to an uncached
-Live2D scene can still pause the artwork briefly while it loads.
+Timing, scoring and gauge state use the audio clock. macOS schedules audio
+during the count-in. Live2D retains the last pose and physics state across
+motion changes. Seeking to an uncached scene can still pause the artwork
+briefly while it loads.
 
 ## Validation
 
-The macOS core suite passed 298 tests using local IIDX and SDVX fixtures.
+The core suite passed 309 tests on macOS using local IIDX and SDVX fixtures.
 A separate local pass parsed 8,650 VOX charts and checked that the scroll
 clock stayed monotonic across tempo changes, manual speeds and stops.
+A rotation scan found 17,388 single spins and 34 triple spins. It counted
+one continuous curve with 64 repeated markers as one gesture. The controller's
+small tilt during a spin is an approximation.
 The simulated maximum matched the local EX total on all 8,621 charts
 that supplied one. Individual hold and laser tick times remain
 estimates.

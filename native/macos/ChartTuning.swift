@@ -32,7 +32,11 @@ struct ChartTuning: Equatable {
         var score = "score_ex"
         var profile = SDVXProfile()
         // Optional storage keeps the earlier saved display settings readable.
-        private var showEnding, hudEnabled, judgeEnabled, immersiveHUD: Bool?
+        private var showEnding, hudEnabled, judgeEnabled, railEnabled, immersiveHUD: Bool?
+        var showRail: Bool {
+            get { railEnabled ?? true }
+            set { railEnabled = newValue }
+        }
         var immersive: Bool {
             get { immersiveHUD ?? false }
             set { immersiveHUD = newValue }

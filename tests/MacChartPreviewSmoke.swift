@@ -29,8 +29,20 @@ struct MacChartPreviewSmoke {
         for ending in [false,true] {
             if ending {
                 player.pause()
-                await player.seek(to:originalPosition,toleranceBefore:.zero,toleranceAfter:.zero)
-                hud.end(player,display:value.display) {}
+                let end = studio.chartData?.playEnd ?? 0
+                let duration = player.currentItem?.duration.seconds ?? 0
+                if end > 1 && end < duration-0.75 {
+                    await player.seek(to:CMTime(seconds:end-0.8,preferredTimescale:44100),
+                                      toleranceBefore:.zero,toleranceAfter:.zero)
+                    player.play()
+                    try await wait("award overlaps the tail") { clip.active && clip.ending }
+                    let trigger = player.currentTime().seconds
+                    precondition(trigger >= end-0.01 && trigger < end+0.2 && player.rate > 0)
+                    print("PASS last event \(end), award \(trigger), audio \(duration)")
+                } else {
+                    await player.seek(to:originalPosition,toleranceBefore:.zero,toleranceAfter:.zero)
+                    hud.end(player,display:value.display) {}
+                }
                 try await wait("ending frame") { clip.active && clip.elapsed > 0.35 && hud.readyImage != nil }
             }
             let control = studio.model.mediaControls
@@ -48,16 +60,29 @@ struct MacChartPreviewSmoke {
             if ending, let result = hud.performance.run?.result, value.display.gauge.automatic,
                ["ultimate","perfect","perfect_s"].contains(result),
                let split = atlas.endDurations[result], let complete = atlas.endDurations["complete"] {
-                precondition(abs(clip.duration - (split + complete)) < 0.01)
+                precondition(abs(clip.duration - (split + 1.0/3 + complete)) < 0.01)
                 let award = hud.readyImage
                 try await wait("TRACK COMPLETE after award") {
-                    clip.active && clip.elapsed > split + 0.3 && hud.readyImage !== award
+                    clip.active && clip.elapsed > split + 0.6 && hud.readyImage !== award
                 }
                 print("PASS \(result) followed by TRACK COMPLETE, \(clip.duration)s")
             }
-            hud.skipClip()
+            if ending {
+                hud.skipClip()
+                player.pause()
+                await player.seek(to:originalPosition,toleranceBefore:.zero,toleranceAfter:.zero)
+            } else {
+                try await wait("scrolling count-in") { clip.scrolling && hud.readyImage == nil }
+                let lead = clip.introRemaining
+                precondition(lead > 1 && player.rate == 0)
+                control.perform(.pause)
+                let parked = clip.introRemaining
+                try await Task.sleep(for:.milliseconds(100))
+                precondition(clip.introRemaining == parked && !clip.scrolling)
+                control.perform(.toggle)
+                try await wait("start song after count-in") { player.rate > 0 && player.currentTime().seconds > 0.1 }
+            }
             precondition(!clip.active && clip.sound == nil)
-            if !ending { try await wait("resume song") { player.rate > 0 && player.currentTime().seconds > 0.1 } }
         }
         live.tuning = original
         print("SDVX ready, ending and media controls passed")
@@ -127,6 +152,9 @@ struct MacChartPreviewSmoke {
         window.makeFirstResponder(nil)
         try await wait("radar commit on blur") { live.tuning.display.profile.radarValues[2] == 148.57 }
         precondition(live.tuning.display.profile.vf == 17.021)
+        var profile = live.tuning.display.profile
+        profile.radarValues = [-1,0,100,200,249.99,293]
+        precondition(profile.radarValues == [0,0,100,200,249.99,250])
         print("PASS VF and radar editing")
     }
 
@@ -172,6 +200,23 @@ struct MacChartPreviewSmoke {
         let timeline = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:fields))
         precondition(timeline.beat(at:0.5) == 1 && timeline.beat(at:1.5) == 4)
         precondition(timeline.beat(at:2.9) == 6 && timeline.seconds(atBeat:6) == 3 && timeline.seconds(atBeat:8) == 3.5)
+        var motion = fields
+        motion["layout"] = "sdvx"
+        motion["spins"] = [[1.0,7,6,1],[9,4,7,-3],[14,1,7,-0.5]]
+        motion["camera"] = [[0.0,2,0.32,1,2],[15,2,0.32,1,2],[17,362,0.32,1,2]]
+        let roll = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:motion))
+        for (time,expected) in [(2.5,182.0),(10.5,-538.0),(16.0,182.0)] {
+            let pose = roll.view(at:time,motion:true)
+            precondition(abs(pose.angle*180 / .pi-expected)<0.01 && abs(pose.deck)<0.25)
+            if time<15 { precondition(abs(pose.deck-2 * .pi/180)>0.02) }
+            let still = roll.view(at:time,motion:false)
+            precondition(still.angle==0 && still.deck==0)
+        }
+        let miss = SDVXRun(frames:[],result:"crash",max_ex:0,misses:[[],[],[],[],[],[],[1,2]],timing:nil)
+        let missed = roll.view(at:2.5,motion:true,run:miss)
+        let swing = roll.view(at:14.05,motion:true)
+        precondition(missed.angle==missed.deck && abs(missed.angle)<0.05)
+        precondition(swing.angle == swing.deck && swing.deck < -0.6)
         var t = ChartTuning(layout:"dp")
         precondition(t.columns("dp") == Array(0...15))
         t.left.reverse(); t.right.swapAt(1,2)
@@ -387,6 +432,11 @@ struct MacChartPreviewSmoke {
             }
             try await capture(chart.layout)
             if isVox {
+                let cues = SDVXRun(frames:[],result:"complete",max_ex:0,misses:nil,
+                    timing:[[0,2,-499],[0.1,1,227],[0.15,0,0],[0.2,3,0]])
+                precondition(cues.feedback(0.9,threshold:2,duration:1)?[2] == -499)
+                precondition(cues.feedback(0.9,threshold:1,duration:1)?[2] == 227)
+                precondition(cues.feedback(1,threshold:2,duration:1) == nil)
                 let frozen = chart.view(at:position,motion:false)
                 precondition(frozen.angle == 0 && frozen.far == 0.32 && frozen.scale == 1)
                 precondition(chart.effects(at:position,enabled:false).split == 0)

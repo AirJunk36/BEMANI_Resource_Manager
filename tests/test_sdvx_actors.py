@@ -24,6 +24,17 @@ class ActorTests(unittest.TestCase):
         self.assertEqual(a.sample(4, True), (None, 0))
         self.assertEqual(a.sample(2.5, True), (a.motions['in3b'], 30))
 
+    def test_idle_loops_keep_subframe_phase_and_ignore_duplicate_switches(self):
+        a = actor(['idle','idle2'], [(0,'LIVE2D_ON'), (0,'LIVE2D_IDLE2'),
+                                    (.2,'LIVE2D_ON'), (.4,'LIVE2D_IDLE2')])
+        a.periods = {'idle2': 59.5}
+        pose = a.motions['idle2']
+        self.assertEqual(a.sample(.5,True),(pose,30))
+        self.assertEqual(a.sample(10,True),(pose,5))
+        a.non_looping={'idle2'}
+        self.assertEqual(a.sample(10,True),(pose,59))
+        self.assertEqual(a.sample(.5,True),(pose,30))
+
     def test_legacy_cues_do_not_start_an_early_idle(self):
         a = actor(['idle','in','r_good','out'], [(0,'i0'), (2,'i1'), (3,'i9'),
                                                 (5,'i10'), (7,'i5')])

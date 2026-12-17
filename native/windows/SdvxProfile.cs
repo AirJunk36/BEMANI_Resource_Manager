@@ -15,9 +15,10 @@ internal sealed record ProfileChoice(int Id,string Title) {
 internal sealed record SdvxProfile(bool Visible=true,bool Timer=true,int Seconds=600,
     bool ShowChallenge=true,string Challenge="none",bool ShowRetry=true,string Retry="none",string VividRetry="on",
     int Avatar=1,int Rank=0,bool ShowId=true,string Id="PLAYER",bool ShowVF=true,double VF=0,
-    int Crew=0,string CardStyle="enjoy",double[]? Radar=null)
+    int Crew=0,string CardStyle="enjoy",double[]? Radar=null,int TitleId=-1)
 {
-    internal double RadarAt(int index) => Radar is { Length:6 } ? Radar[index] : 0;
+    internal const double RadarMax=250;
+    internal double RadarAt(int index) => Radar is { Length:6 } ? Math.Clamp(Radar[index],0,RadarMax) : 0;
     internal string RetryFor(int edition) => edition==5 ? VividRetry : Retry;
     internal string ChallengeFor(int edition) => edition==5 && Challenge=="best" ? "none" : Challenge;
 }
@@ -167,17 +168,18 @@ internal sealed partial class ChartOptions
         rows.Children.Add(style);
         var radar=new StackPanel { Spacing=3 };
         var copyRadar=Command(Tr("读取谱面雷达"),()=>{
-            if (profileChoices?.Chart_radar is { Length:6 } values) Set(Value.Profile with { Radar=[..values] });
+            if (profileChoices?.Chart_radar is { Length:6 } values) Set(Value.Profile with { Radar=Array.ConvertAll(values,n=>Math.Clamp(n,0,SdvxProfile.RadarMax)) });
         });
         radar.Children.Add(Row(new TextBlock { Text=Tr("玩家雷达") },copyRadar));
         string[] axes=["NOTES","PEAK","TSUMAMI","TRICKY","HAND TRIP","ONE HAND"];
         for (int i=0;i<axes.Length;i++) {
             int axis=i;
-            var input=Numeric(axes[i],$"chart.radar.{i}",2,999.99,()=>Value.Profile.RadarAt(axis),value=>{
+            var input=Numeric(axes[i],$"chart.radar.{i}",2,SdvxProfile.RadarMax,()=>Value.Profile.RadarAt(axis),value=>{
                 var values=Enumerable.Range(0,6).Select(Value.Profile.RadarAt).ToArray();
                 values[axis]=value;
                 Set(Value.Profile with { Radar=values });
             });
+            ToolTipService.SetToolTip(input,"0–250.00");
             radar.Children.Add(Row(new TextBlock { Text=axes[i],FontSize=12,Width=90 },input));
         }
         rows.Children.Add(radar);
@@ -191,12 +193,17 @@ internal sealed partial class ChartOptions
         void Picker(string label, Func<int> current, Func<SdvxSkin.Atlas,ProfileChoice[]?> entries,
                     Func<SdvxSkin.Atlas,int> chosen, Action<int> pick, bool isCrew=false) {
             ProfileChoice[] Choices() => profileChoices is {} atlas ? entries(atlas) ?? [] : [];
-            var flag=Gate(label,()=>current()!=-1,on=>pick(on ? Choices().FirstOrDefault()?.Id ?? 0 : -1));
+            int? previous=null;
+            var flag=Gate(label,()=>current()!=-1,on=>{
+                if (!on) { previous=current(); pick(-1); }
+                else pick(Choices().FirstOrDefault(x=>x.Id==previous)?.Id ?? Choices().FirstOrDefault()?.Id ?? 0);
+            });
             var search=new AutoSuggestBox { TextMemberPath="Label", DisplayMemberPath="Label", Tag="data", Width=216,
                 PlaceholderText=label, FontSize=12 };
             AutomationProperties.SetName(search,label);
             // Keep the suggestion list bounded even for editions with thousands of avatars.
-            IEnumerable<ProfileChoice> Filter(string text) => Choices().Where(x=>x.Label.Contains(text,StringComparison.OrdinalIgnoreCase));
+            IEnumerable<ProfileChoice> Filter(string text) => Choices().Where(x=>
+                x.Label.Contains(text,StringComparison.OrdinalIgnoreCase) || x.Id.ToString().Contains(text));
             search.TextChanged+=(_,args)=>{
                 if (args.Reason!=AutoSuggestionBoxTextChangeReason.UserInput) return;
                 search.ItemsSource=Filter(search.Text.Trim()).Take(50).ToArray();
@@ -217,19 +224,20 @@ internal sealed partial class ChartOptions
             });
             var line=Row(flag,reroll);
             updates.Add(()=>{
-                bool visible=!isCrew || (Edition()>=6 && Choices().Length>0);
+                bool visible=(!isCrew || Edition()>=6) && Choices().Length>0;
                 line.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
                 search.Visibility=visible && flag.IsOn ? Visibility.Visible : Visibility.Collapsed;
                 reroll.IsEnabled=flag.IsOn;
                 int id=current()==-2 && profileChoices is {} atlas ? chosen(atlas) : current();
                 if (search.FocusState==FocusState.Unfocused || id!=current())
-                    search.Text=Choices().FirstOrDefault(x=>x.Id==id)?.Label ?? (id<0 ? "" : id.ToString());
+                    search.Text=Choices().FirstOrDefault(x=>x.Id==id)?.Label ?? (id<0 ? "" : Choices().FirstOrDefault()?.Label ?? "");
             });
             rows.Children.Add(line);
             rows.Children.Add(search);
         }
         Picker(Tr("领航员"),()=>Value.Profile.Crew,a=>[new(0,Tr("系统默认")),..(a.Crews ?? [])],a=>a.Crew,id=>Set(Value.Profile with { Crew=id }),true);
         Picker(Tr("头像"),()=>Value.Profile.Avatar,a=>a.Avatars,a=>a.Avatar,id=>Set(Value.Profile with { Avatar=id }));
+        Picker(Tr("称号"),()=>Value.Profile.TitleId,a=>a.Titles,a=>a.Title_id,id=>Set(Value.Profile with { TitleId=id }));
         var idFlag=Gate(Tr("玩家 ID"),()=>Value.Profile.ShowId,on=>Set(Value.Profile with { ShowId=on }));
         var player=new TextBox { Width=216,MaxLength=24,Tag="data" };
         AutomationProperties.SetName(player,Tr("玩家 ID"));
@@ -257,7 +265,7 @@ internal sealed partial class ChartOptions
 internal sealed partial class SdvxStage
 {
     private sealed record ProfileKey(string Audio,int Version,int Avatar,int Rank,string PlayerId,double VF,string Challenge,string Retry,
-                                     int Crew,string Style,int Difficulty,double[]? Radar);
+                                     int Crew,string Style,int Difficulty,double[]? Radar,int TitleId);
     private readonly Canvas profileLayer=new() { IsHitTestVisible=false };
     private readonly Dictionary<string,Image> profileArt=[];
     private readonly Dictionary<char,WriteableBitmap> timerArt=[];
@@ -278,7 +286,7 @@ internal sealed partial class SdvxStage
         if (next is null || core is null) { ClearProfile(); return; }
         var key=new ProfileKey(data.Audio,next.Id,value.Avatar,value.Rank,value.ShowId ? value.Id : "",
             value.ShowVF ? value.VF : -1,value.ChallengeFor(next.Id),value.RetryFor(next.Id),
-            value.Crew,value.CardStyle,data.Difficulty,value.Radar);
+            value.Crew,value.CardStyle,data.Difficulty,value.Radar,value.TitleId);
         if (key==profileKey) return;
         if (profileKey?.Version!=key.Version) ClearProfile();
         profileKey=key;
@@ -293,7 +301,7 @@ internal sealed partial class SdvxStage
                 if (revision!=profileRevision) return;
                 atlas=await core.Request<SdvxSkin.Atlas>("sdvx_profile",new() {
                     ["audio"]=data.Audio,["version"]=next.Id,["avatar"]=key.Avatar,["rank"]=key.Rank,
-                    ["player_id"]=key.PlayerId,["vf"]=key.VF,["challenge"]=key.Challenge,["retry"]=key.Retry,
+                    ["player_id"]=key.PlayerId,["title_id"]=key.TitleId,["vf"]=key.VF,["challenge"]=key.Challenge,["retry"]=key.Retry,
                     ["crew"]=key.Crew,["style"]=key.Style,["difficulty"]=key.Difficulty,["radar"]=key.Radar ?? []
                 });
                 if (revision!=profileRevision || atlas.Layout is null) return;

@@ -4,6 +4,7 @@ Positions in the public layout use the 1080 × 1920 playfield. Atlas memory is
 premultiplied BGRA and only lives in the preview worker's private directory.
 """
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import blake2s
 from pathlib import Path
@@ -99,7 +100,7 @@ def _fonts(folder, names):
             and (family := _family(*_stamp(p)))]
 
 
-def _text(painter, content, rect, faces, *, center=False, outline=False, aspect=1.0):
+def _text(painter, content, rect, faces, *, center=False, outline=False, aspect=1.0, em=0):
     if not content or not isinstance(QGuiApplication.instance(), QGuiApplication):
         return
     x, y, width, height = rect
@@ -121,6 +122,8 @@ def _text(painter, content, rect, faces, *, center=False, outline=False, aspect=
             sx = min(sx,width/ref.width())
             sy = min(sy,height/ref.height())
     else:
+        if em:
+            sy = min(sy,em/font.pixelSize())
         sy = min(sy,sx/0.76)
         sx = min(sx,sy*aspect)
     painter.save()
@@ -297,7 +300,7 @@ class _Atlas:
                 if digit=='.':
                     painter.fillRect(6, 48 if self.edition>=7 else 51, 12, 12, Qt.GlobalColor.white)
                 else:
-                    box = (4,13,40,46) if self.edition>=7 else (3,8,42,56) if self.edition==6 else (2,9,44,54)
+                    box = (4,13,40,46) if self.edition>=7 else (3,7,42,58) if self.edition==6 else (2,9,44,54)
                     _text(painter,digit,box,self.number_faces,center=True)
             key = 'speed_'+('dot' if digit=='.' else digit)
             if key in self.sprites:
@@ -331,7 +334,7 @@ class _Atlas:
                         x,y,w,h = rect
                         # The AFP field includes the font's ascent/descent
                         # space, while _text fits the visible ink.
-                        inset = 5 if edition==7 else 1
+                        inset = 5 if edition==7 else 0
                         with _paint(plate) as painter:
                             _text(painter,value,(x,y+inset,w,h-2*inset),self.number_faces,center=True,aspect=1.17)
                         return plate
@@ -359,8 +362,13 @@ class _Atlas:
                 self.add(f'score_small_{i}', _texture(digits, f'num_score_small_{i}'))
                 self.add(f'ex_small_{i}', _texture(digits, f'num_exscore_{i}'))
                 self.add(f'ex_main_{i}', _texture(digits, f'num_mmscore_{i}'))
-                self.add(f'delta_{i}', _texture(digits, f'num_score_small_yellow_{i}'))
-            self.add('delta_-', _texture(digits, 'num_score_minus'))
+                self.add(f'delta_{i}', _texture(digits, f'num_score_small_{i}'))
+            minus = _texture(digits,'num_score_minus')
+            if minus is not None:
+                glyph = _image(24,22)
+                with _paint(glyph) as p:
+                    _place(p,minus,(4,5,16,12))
+                self.add('delta_-',glyph)
             for key in ('early','late'):
                 prompt = _image(100,40)
                 with _paint(prompt) as painter:
@@ -376,6 +384,30 @@ class _Atlas:
             for name, tex in [('early','hud_1early'),('late','hud_1rate')]:
                 self.feedback_masks[name] = _texture(hud,tex)
                 self.add(name,self.feedback_masks[name],art.get(tex,(482,1040,123,21)))
+
+    def timing_animation(self, package, movies):
+        # Read the two additive passes of push_early / push_late once. Reuse
+        # the tinted label masks at playback instead of caching bitmap frames.
+        for key in ('early','late'):
+            anim = movies.get('push_'+key)
+            if not anim or not 1 <= anim.movie.fps <= 240:
+                continue
+            count = len(anim.timeline.frames)
+            if not 0 < count <= anim.movie.fps*3:
+                continue
+            curve = [anim.movie.fps]
+            with closing(SceneRenderer(package,anim)) as renderer:
+                renderer.scene.playback.driven = True
+                for frame in range(count):
+                    draws = [d for d in renderer.scene.draws(frame) if d.texture and d.vertices]
+                    solid = draws[0].multiply[3] if draws else 0
+                    glow, scale = 0, 1
+                    if len(draws) > 1:
+                        glow = draws[1].multiply[3]
+                        scale = _bounds(draws[1])[2]/max(1,_bounds(draws[0])[2])
+                    curve.extend((round(min(1,max(0,solid)),4),round(min(1,max(0,glow)),4),
+                                  round(min(3,max(0,scale)),4)))
+            self.layout[key+'_pulse'] = curve
 
     def feedback(self):
         # Bake small reusable glyphs once. These overlays do not allocate
@@ -617,7 +649,8 @@ class _Atlas:
         self.add('speed', image, (x,y,image.width(),image.height()))
         if len(fields) >= 2:
             for name, (left,top,w,h) in zip(('bpm','lane'),sorted(fields,key=lambda item:item[1])):
-                self.layout[name]=[x+left,y+top,w,h]
+                # Right-align before the bevel at the end of each window.
+                self.layout[name]=[x+left-(11 if self.edition>=7 else 13),y+top,w,h]
 
     def current(self, hud, movies, title, jacket, level, track, gauge_path):
         modern = 'tex/hudtime_bar.png' in hud.files
@@ -643,7 +676,7 @@ class _Atlas:
                 _place(painter,_texture(hud,label),anchor)
                 tx,ty,tw,th = next((f for f in fields if 300 < f[2] < 600), (382,262,450,30))
                 left = max(tx,anchor[0]+anchor[2]+1)
-                _text(painter,title,(left,ty+th/2-7,tx+tw-left,14),self.text_faces,outline=True)
+                _text(painter,title,(left,ty+th/2-7,tx+tw-left,14),self.text_faces,outline=True,em=15)
             self.add('title',plate,title_rect)
             cover = _image(200,180)
             with _paint(cover) as painter:
@@ -678,7 +711,8 @@ class _Atlas:
             with _paint(plate) as painter:
                 _place(painter,_texture(hud,'hud_info_base'),(x,y,w,h))
                 _place(painter,_texture(hud,f'hud_track_{track:02}'),shapes.get('hud_track_01',(149,21,188,26)))
-                _text(painter,title,(390,46,570,16),self.text_faces)
+                tx,ty,tw,th = next((f for f in fields if 400 < f[2] < 600),(392,42,570,22))
+                _text(painter,title,(tx,ty+th/2-8,tw,16),self.text_faces,em=17)
             self.add('title',plate,(0,y0,1080,94))
             cover = _image(137,170)
             with _paint(cover) as painter:
@@ -811,6 +845,44 @@ class _Atlas:
 _ENDINGS = ('complete', 'crash', 'saved', 'ultimate', 'perfect', 'perfect_s', 'finish')
 
 
+@dataclass(frozen=True)
+class _ClipTiming:
+    start: int
+    end: int
+    fps: float
+    cut: int = 0
+    skip: int = 0
+    scroll: float = 0
+    cue_delay: float = 0
+
+    @property
+    def picture_seconds(self):
+        return (self.end-self.start-self.skip)/self.fps
+
+    @property
+    def duration(self):
+        return self.picture_seconds+self.scroll
+
+    def frame(self, seconds):
+        frame = self.start + int(min(self.end-self.start, max(0,seconds)*self.fps))
+        if frame >= self.cut:
+            frame += self.skip
+        return min(self.end-1,frame)
+
+
+def _ready_timing(start, end, fps, labels):
+    # A solo preview has no matchmaking wait. VI resumes at the matching
+    # exit, VII plays main_ready over the background exit instead. Both
+    # reveal the scrolling chart two seconds before music time zero.
+    cut = labels.get('matching_in',0)
+    modern = 'start' in labels
+    resume = labels.get('bg_out' if modern else 'matching_out',0)
+    if start < cut < resume < end:
+        delay = 0 if modern else (cut-start)/fps
+        return _ClipTiming(start,end,fps,cut,resume-cut,2,delay)
+    return _ClipTiming(start,end,fps,scroll=2)
+
+
 def _clip_timing(package, name):
     """Only read the AFP label table. Decode geometry when the cue is played."""
     script = package.files.get('afp/bsi/'+name)
@@ -837,7 +909,9 @@ def _clip_timing(package, name):
         end = count
     if not 0 <= start < end <= count or (end-start)/fps > 30:
         raise ValueError('请选择有效谱面')
-    return start, end, fps
+    if name in ('ready','x_game_start'):
+        return _ready_timing(start,end,fps,labels)
+    return _ClipTiming(start,end,fps)
 
 
 @lru_cache(maxsize=12)
@@ -872,7 +946,7 @@ def _clips(files, archive):
 
 def _durations(files, archive):
     _, timings = _clips(files, archive)
-    return {name:(end-start)/fps for name,(start,end,fps) in timings.items()}
+    return {name:t.duration for name,t in timings.items()}
 
 
 def build_hud(audio, chart, version, cache, track=0):
@@ -904,10 +978,11 @@ def build_hud(audio, chart, version, cache, track=0):
                 atlas.digits()
             return reply
         with _open(hud_path) as hud:
-            requested = {'chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud_score_max','hud'}
+            requested = {'push_early','push_late','chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud_score_max','hud'}
             if version == 6:
                 requested.add('top_frame')
             movies = _movies(hud,requested)
+            atlas.timing_animation(hud,movies)
             if 'hud_track_base' in movies:
                 atlas.current(hud,movies,title,_jacket(jacket),level,track,_archive(hud_path.parent,'gauge'))
             elif top_path:
@@ -931,7 +1006,8 @@ class _Transition:
         name = next((key for key in choices if key in timings), None)
         if not path or not name:
             raise ValueError('未找到配套素材')
-        self.start,self.end,self.fps = timings[name]
+        self.timing = timings[name]
+        self.fps = self.timing.fps
         self.outcome = name
         self.data = path.parents[2]
         self.standby = None
@@ -966,7 +1042,7 @@ class _Transition:
     def render(self, seconds, size=(432,768)):
         if not math.isfinite(seconds):
             return None
-        frame = self.start + int(min(self.end-self.start-1, max(0, seconds)*self.fps))
+        frame = self.timing.frame(seconds)
         if self.previous == (frame,size):
             return None
         try:
@@ -994,7 +1070,8 @@ class _Transition:
 
     def sound(self,cache):
         from .sdvx import transition_sound
-        return transition_sound(self.data,self.version,self.outcome,cache,(self.end-self.start)/self.fps)
+        return transition_sound(self.data,self.version,self.outcome,cache,self.timing.duration,
+                                cue_delay=self.timing.cue_delay)
 
     def close(self):
         for item in (self.renderer,self.gpu,self.package):
@@ -1004,7 +1081,7 @@ class _Transition:
 
 
 class Ready(_Transition):
-    """Pre-roll. Audio starts after the caller displays the final frame."""
+    """Pre-roll. Keep the chart moving through the uncovered count-in."""
     def __init__(self, audio, version=0):
         super().__init__(audio, version, 'ready', ('ready',))
 
@@ -1029,9 +1106,14 @@ class TransitionSequence:
                 self.followup = Ending(audio,version,'complete')
             except (ValueError,OSError,RuntimeError,struct.error):
                 pass
-        self.split = (self.first.end-self.first.start)/self.first.fps
         tail = self.followup
-        self.duration = self.split + ((tail.end-tail.start)/tail.fps if tail else 0)
+        # Keep a short, uncovered beat between the award and TRACK COMPLETE.
+        # Use the same offset for picture, system cue and navigator.
+        self.award_end = self.first.timing.duration
+        self.split = self.award_end + (1/3 if tail else 0)
+        self.in_gap = False
+        self.duration = self.split + (tail.timing.duration if tail else 0)
+        self.picture_seconds = self.duration - self.first.timing.scroll
         self.fps = max(self.first.fps,tail.fps) if tail else self.first.fps
 
     def sound(self, cache, crew):
@@ -1039,7 +1121,8 @@ class TransitionSequence:
         if self.sound_key != (cache,crew):
             clip = self.first
             self.sound_path = transition_sound(clip.data,clip.version,clip.outcome,cache,
-                                               self.split,crew,followup=self.duration-self.split)
+                                               self.split,crew,followup=self.duration-self.split,
+                                               cue_delay=clip.timing.cue_delay)
             self.sound_key = cache,crew
         return self.sound_path
 
@@ -1049,9 +1132,16 @@ class TransitionSequence:
             if self.followup:
                 self.followup.render(0)
                 self.followup.previous = None
-        self.sound(cache,crew)
+        return self.sound(cache,crew)
 
     def render(self, seconds):
+        if self.followup and self.award_end <= seconds < self.split:
+            if self.in_gap:
+                return None
+            self.in_gap = True
+            self.first.previous = self.followup.previous = None
+            return _image(432,768)
+        self.in_gap = False
         if seconds == 0:
             self.first.previous = None
             if self.followup:

@@ -280,14 +280,18 @@ internal sealed class ChartSurface : IDisposable
             Buffer.BlockCopy(pixels,0,background,0,pixels.Length);
             cachedCursor=cursor; cachedEdges=edges; cachedVisuals=visual; cachedArt=art;
         } else Buffer.BlockCopy(background,0,pixels,0,pixels.Length);
-        var bars=effects ? data.Effect_bars ?? data.Bars : data.Bars;
-        for (int bar=ChartTrack.LowerBound(bars,time);bar<bars.Length && bars[bar]<=end;bar++) {
-            double y=Y(bars[bar]);
+        void DrawBars(double[] bars) {
+            for (int bar=ChartTrack.LowerBound(bars,time);bar<bars.Length && bars[bar]<=end;bar++)
+                DrawLine(Y(bars[bar]));
+        }
+        void DrawLine(double y) {
             if (skin?["line_01_shou"] is {} line) {
                 double w=width*Depth(y), left=(width-w)/2, h=Math.Max(1,w*.021);
                 Texture(line,left,left+w,left,left+w,y-h/2,y+h/2,.63);
             } else Band(4,width-4,y,y+1,white,.45);
         }
+        if (time<0 && data.Lead_bars is {} lead) DrawBars(lead);
+        DrawBars(effects ? data.Effect_bars ?? data.Bars : data.Bars);
         int pressed=0;
         double size=Math.Clamp(height*.016,3.5,9);
         void Cap(double a,double b,double y,double h,uint color,bool fx,bool hold,bool tail=false,bool stacked=false) {
@@ -458,7 +462,7 @@ internal sealed class ChartSurface : IDisposable
             bool down=(pressed&(1<<i))!=0;
             if (down) Box(Edge(i),cursor-12,Edge(i+1,true)-Edge(i),12,colors[tones[i]],.38);
         }
-        if (skin?["hantei_line01"] is null) {
+        if ((!sdvx || tuning.Display.ShowRail) && skin?["hantei_line01"] is null) {
             Box(0,cursor-4,width,4,marker,.37);
             Box(0,cursor-2,width,2,marker);
             Box(0,cursor-1,width,1,white,.8);
