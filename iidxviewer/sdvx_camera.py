@@ -161,6 +161,10 @@ def _roll(modes, manual, left, right, end):
     # changing velocity discontinuously when reaching a stop or reversing.
     frequency, damping = 64., .48
     stiffness, drag = frequency*frequency, 2*damping*frequency
+    # The last written zoom may finish during the result. Do not integrate
+    # an idle tilt spring through that extra time, or drop a late manual cue.
+    last_input = max(modes[-1][0] if modes else 0.,
+                     *(curve.rows[-1][1] if curve.rows else 0. for curve in (manual,left,right)))
     for frame in range(math.ceil(end * hz) + 1):
         t = frame / hz
         while index < len(modes) and modes[index][0] <= t:
@@ -199,6 +203,8 @@ def _roll(modes, manual, left, right, end):
             if abs(angle-tilt) < .0001 and abs(velocity) < .005:
                 tilt, velocity = angle, 0.
         yield t, tilt
+        if t >= last_input and not (smoothed or angle or velocity or tilt):
+            break
 
 
 def spin_events(chart):

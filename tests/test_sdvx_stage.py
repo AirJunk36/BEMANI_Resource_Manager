@@ -1,11 +1,12 @@
 """Independent camera, VOX visuals and local per-version rendering."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
 from iidxviewer.chart_preview import vox_timeline
 from iidxviewer.sdvx_camera import camera_path
-from iidxviewer.sdvx_chart import Chart
+from iidxviewer.sdvx_chart import Chart, read_chart
 from iidxviewer.sdvx_stage import Stage, stage_catalog
 from tests.test_sdvx import VOX
 
@@ -94,6 +95,41 @@ class CameraTests(unittest.TestCase):
         self.assertGreater(.35*at(path,.75,5),1)
         self.assertLess(at(path,.75,6),.25)
         self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.17,1,1,1))
+
+    def test_final_zoom_continues_with_result_without_delaying_score(self):
+        # The radius key starts at END POSITION and runs four seconds.
+        chart = Chart(VOX + """#SPCONTROLER
+004,01,00 CAM_Radi 2 192 f40 f80
+#END
+""")
+        preview = vox_timeline(chart)
+        original = vox_timeline(Chart(VOX))
+        for key in ('play_end','chain','clock','tail_bars'):
+            self.assertEqual(preview[key],original[key])
+        for elapsed in (0,1.5,2.5,4,8):
+            width = at(preview['camera'],chart.end+elapsed,4)
+            self.assertAlmostEqual(width,60.12/min(80,40+10*elapsed),delta=.0003)
+
+    @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional local SDVX archives')
+    def test_666_first_cut_camera_is_difficulty_specific_but_second_cut_is_shared(self):
+        music = Path(os.environ['SDVX_GAME_ROOT'])/'data/music'
+        charts = {p.stem[-2:]:p for p in music.glob('1580*666*/*.vox')}
+        if not {'5m','3e'} <= charts.keys():
+            self.skipTest('666 MXM and EXH unavailable')
+        for difficulty in ('5m','3e'):
+            with self.subTest(difficulty=difficulty):
+                data = vox_timeline(read_chart(charts[difficulty]))
+                first = next(cue['time'] for cue in data['cues']
+                             if cue['name']=='EXBG' and cue['value']=='EX3_IN')
+                camera = data['camera']
+                if difficulty=='5m':
+                    self.assertGreater(at(camera,first,3),.99)
+                    self.assertGreater(at(camera,first,5),2.8)
+                else:
+                    self.assertAlmostEqual(at(camera,first,3),.17)
+                self.assertAlmostEqual(at(camera,first+1,5),1)
+                self.assertAlmostEqual(at(data['visuals'],86,3),.2)
+                self.assertAlmostEqual(at(data['visuals'],117,3),0)
 
     def test_camera_ranges_are_local_and_typed_keys_bypass_them(self):
         from iidxviewer.sdvx_camera import _controls

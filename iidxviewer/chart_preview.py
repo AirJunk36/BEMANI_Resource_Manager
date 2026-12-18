@@ -230,16 +230,19 @@ def vox_timeline(chart, *, static=False, path=None):
     # Keep scrolling during the result, without changing the number of
     # written measures, the chart sheet or the scoring window. Use the
     # next written barline as the anchor, even with a final BPM change.
+    # The camera shares the barline post-roll. A written pan can still be
+    # active after END POSITION, especially during a fast export.
+    tail_seconds = 60
     if start > end:
         measure = chart.measures[-1]-chart.measures[-2]
         interval = chart.duration(measure,chart.bpms[-1])
         if .02 <= interval <= 30:
-            result['tail_bars'] = [start+i*interval for i in range(1+int(60/interval))]
+            result['tail_bars'] = [start+i*interval for i in range(1+int(tail_seconds/interval))]
     events = scoring_events(path)[0] if path else chain_events(chart, buttons)
     result['chain'] = [event[0] for event in events]
     result['play_end'] = max(play_end, result['chain'][-1] if result['chain'] else 0)
     if turns := spin_events(chart):
         result['spins'] = turns
-    result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + 1.5))
+    result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + tail_seconds))
     result.update(visual_controls(chart, result['bars'], MAX_SECONDS, result['play_end']))
     return result
