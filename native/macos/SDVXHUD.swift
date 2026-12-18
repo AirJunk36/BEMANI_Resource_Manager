@@ -27,6 +27,12 @@ struct SDVXGauge: Codable, Equatable {
         guard mode == "effective" else { return 100 }
         return min(100,count * 1000 / max(1,total * 7))
     }
+    static func percentage(_ value: Double, version: Int) -> String {
+        let hp = Int(min(100,max(0,value))*100+1e-7)
+        if version < 6 || hp == 10000 { return String(hp/100) }
+        if hp >= 1000 { return "\(hp/100).\(hp/10%10)" }
+        return "\(hp/100).\(hp/10%10)\(hp%10)"
+    }
     static func label(_ mode: String) -> String {
         switch mode {
         case "excessive": return tr("EXCESSIVE RATE（挑战）")
@@ -801,6 +807,21 @@ final class SDVXHUD {
         }
         func number(_ text:String,_ name:String, offset:Double = 0) {
             guard let r = box(name) else { return }
+            if name == "gauge_number", let cells = hud.layout["gauge_cells"], cells.count == 3 {
+                // Reserve the width of the widest case (99.9) so digits
+                // stay the same size at both precision changes.
+                let unit = r.width/(2+cells[1]+cells[2])
+                var x = r.maxX
+                let decimal = text.firstIndex(of:".") ?? text.endIndex
+                for i in text.indices.reversed() {
+                    let slot = i == decimal ? 1 : i > decimal ? 2 : 0
+                    let w = unit*cells[slot]
+                    x -= w
+                    let key = slot == 1 ? "gauge_num_dot" : (slot == 2 ? "gauge_frac_" : "gauge_num_")+String(text[i])
+                    draw(key,CGRect(x:x,y:r.minY+offset,width:w,height:r.height))
+                }
+                return
+            }
             var x = r.maxX
             for char in text.reversed() {
                 let w = r.height*(char == "." ? 0.30 : version == 5 && name != "gauge_number" ? 0.875 : version >= 6 && name != "gauge_number" ? 0.70 : 0.64)
@@ -879,15 +900,7 @@ final class SDVXHUD {
             }
             let offset = (1-fraction)*(box("gauge_travel")?.height ?? (version == 5 ? 496 : 500))
             if let tag = box("gauge_tag") { draw("gauge_tag",tag.offsetBy(dx:0,dy:offset)) }
-            let gaugeText: String
-            if version >= 6 {
-                // The Exgate gauge formats its percent as %2d.%1d.
-                let tenths = Int(min(100,max(0,percent))*10+0.0000001)
-                gaugeText = "\(tenths/10).\(tenths%10)"
-            } else {
-                gaugeText = String(Int(percent.rounded(.down)))
-            }
-            number(gaugeText,"gauge_number",offset:offset)
+            number(SDVXGauge.percentage(percent,version:version),"gauge_number",offset:offset)
         }
         profile.draw(tuning.display.profile,time:time,premium:tuning.display.track == 0,context:ctx)
         if tuning.display.speed {

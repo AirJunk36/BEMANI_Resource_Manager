@@ -168,6 +168,21 @@ internal sealed partial class SdvxStage
 
     private void Number(Image[] digits,string field,string text,string prefix,bool centered=false,int cells=0) {
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
+        if (field=="gauge_number" && layout.Layout.GetValueOrDefault("gauge_cells") is [_,double dot,double fraction]) {
+            double unit=w/(2+dot+fraction),right=x+w;
+            int pointIndex=text.IndexOf('.');
+            for (int i=digits.Length-1;i>=0;i--) {
+                var view=digits[i];
+                if (i>=text.Length) { view.Source=null; continue; }
+                bool small=pointIndex>=0 && i>pointIndex;
+                double width=unit*(i==pointIndex ? dot : small ? fraction : 1);
+                right-=width;
+                string key=i==pointIndex ? "gauge_num_dot" : (small ? "gauge_frac_" : prefix)+text[i];
+                view.Source=hudImages.GetValueOrDefault(key);
+                Place(view,right,y,width,h);
+            }
+            return;
+        }
         double cell=centered ? w : cells>0 ? w/cells : (layout.Version==5 && field!="gauge_number" ? .875 :
             layout.Version>=6 && field!="gauge_number" ? .70 : .64)*h;
         bool delta=prefix=="delta_" && text.Length>0;
@@ -235,14 +250,7 @@ internal sealed partial class SdvxStage
         lastGauge=value; lastArs=ars; lastRate=name;
         ShowPart("gauge_back",name!="");
         ShowPart("gauge_tag",name!="");
-        string gaugeText="";
-        if (name!="") {
-            if (layout.Version>=6) {
-                // The Exgate gauge formats its percent as %2d.%1d.
-                int tenths=(int)Math.Floor(Math.Clamp(value,0,100)*10+1e-7);
-                gaugeText=string.Format(CultureInfo.InvariantCulture,"{0}.{1}",tenths/10,tenths%10);
-            } else gaugeText=((int)Math.Floor(value)).ToString(CultureInfo.InvariantCulture);
-        }
+        string gaugeText=name=="" ? "" : SdvxRate.Percentage(value,layout.Version);
         Number(gaugeDigits,"gauge_number",gaugeText,"gauge_num_");
         if (name=="") { ShowPart(lastFill,false); ShowPart(lastFrame,false); return; }
         // On the original HUD the percentage tab moves with the top of the bar.

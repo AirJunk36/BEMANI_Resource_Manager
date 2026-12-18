@@ -298,6 +298,11 @@ struct MacChartPreviewSmoke {
         precondition(settings.result == "complete")
         settings.gauge.percent = 0
         precondition(settings.result == "crash")
+        for (hp,text) in [(0.0,"0.00"),(0.05,"0.05"),(9.09,"9.09"),(9.999,"9.99"),
+                          (10.0,"10.0"),(99.99,"99.9"),(100.0,"100")] {
+            for version in [6,7] { precondition(SDVXGauge.percentage(hp,version:version) == text) }
+        }
+        precondition(SDVXGauge.percentage(9.99,version:5) == "9")
         let gauge = SDVXGauge()
         precondition(gauge.value(count:0,total:0) == 0)
         precondition(gauge.value(count:49,total:100) == 70)

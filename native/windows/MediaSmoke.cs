@@ -221,6 +221,11 @@ public sealed partial class MainWindow
             SdvxRate.Automatic("effective",70,100)!=100 || SdvxRate.Automatic("effective",100,100)!=100 ||
             SdvxRate.Automatic("maxxive",0,100)!=100)
             throw new Exception("Automatic rate must be independent of CHAIN visibility");
+        foreach (var (hp,text) in new[] { (0d,"0.00"),(.05,"0.05"),(9.09,"9.09"),(9.999,"9.99"),
+                                         (10d,"10.0"),(99.99,"99.9"),(100d,"100") })
+            if (SdvxRate.Percentage(hp,6)!=text || SdvxRate.Percentage(hp,7)!=text)
+                throw new Exception($"Incorrect rate percentage at {hp}");
+        if (SdvxRate.Percentage(9.99,5)!="9") throw new Exception("Incorrect legacy rate percentage");
         if (SdvxRate.Cleared("effective",69) || !SdvxRate.Cleared("effective",70) ||
             SdvxRate.Cleared("excessive",0) || !SdvxRate.Cleared("maxxive",1))
             throw new Exception("Result threshold disagrees with the active rate");

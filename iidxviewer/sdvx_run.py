@@ -289,8 +289,7 @@ def simulate(events, mode='critical', weights=None, gauge='effective', ars=False
             hp = _gauge_step('effective',hp,j,chip,heavy,unit)
         elif hp > 0:
             hp = _gauge_step(gauge,hp,j,chip,heavy,unit,variation)
-        # Keep fractional life for the native fill animation. HUD digits are
-        # formatted independently as whole percentages.
+        # Keep fractional life for the native fill and version-specific percentage.
         run.append([time,j,combo,points*5000000//total,ex,float(hp),switched,best,lane,max_ex-ex,int(worst==3)])
     passed = hp>=70 if effective else hp>0
     if mode == 'clear' and not passed:

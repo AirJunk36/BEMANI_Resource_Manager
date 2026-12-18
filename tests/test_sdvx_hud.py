@@ -56,6 +56,29 @@ class HudTests(unittest.TestCase):
             self.assertEqual(factory.call_count, 2)
             clip.prepare.assert_called_with(self.tmp, 3)
 
+    def test_gauge_glyphs_have_their_own_font_metrics_and_baseline(self):
+        stream = BytesIO()
+        atlas = _Atlas(stream,self.tmp,7)
+        atlas.layout['gauge_number'] = [8,8,38,14]
+        atlas.digits()
+        whole, dot, frac = atlas.layout['gauge_cells']
+        self.assertLess(dot,frac)
+        self.assertAlmostEqual(frac/whole,22/27)
+        def ink(key):
+            offset, w, h = atlas.sprites[key]
+            image = QImage(stream.getvalue()[offset:offset+4*w*h], w, h,
+                           QImage.Format.Format_ARGB32_Premultiplied).copy()
+            pixels = [(y,c.red()) for y in range(h) for x in range(w)
+                      if (c := image.pixelColor(x,y)).alpha() == 255 and c.red()>160]
+            return min(y for y,_ in pixels),max(y for y,_ in pixels),max(v for _,v in pixels)
+        top,bottom,color = ink('gauge_num_8')
+        small,base,gray = ink('gauge_frac_8')
+        self.assertGreater(small,top)
+        self.assertLessEqual(abs(base-bottom),1)
+        self.assertEqual((color,gray),(255,213))
+        self.assertGreater(ink('gauge_num_dot')[0],small)
+        self.assertIn('speed_dot',atlas.sprites)
+
     def test_track_typeface_and_overflow_are_separate_from_the_number_plate(self):
         from iidxviewer.sdvx_hud import _image, _paint
         font = self.tmp / 'DF-HeiSeiMaruGothic-W4.ttc'

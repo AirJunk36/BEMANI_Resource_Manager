@@ -158,6 +158,23 @@ class Animation:
         return length
 
 
+def _placement_contour(data, offset, ext):
+    """Read a single closed AP2 mask. Unsupported extensions stay opaque to the reader."""
+    if ext not in (8, 24) or offset+8 > len(data):
+        return None
+    count, flags, n = struct.unpack_from('<IHH',data,offset)
+    if count != 1 or flags & ~0x803b or not flags & 0x8000 or not 3 <= n <= 4096:
+        return None
+    # Coordinates are twips, optionally followed by the two relative
+    # Bezier tangents. An initial placement also carries the canvas size.
+    point = struct.Struct('<'+('ii' if flags & 1 else 'hh')*(3 if flags & 16 else 1))
+    offset += 8
+    end = offset+n*point.size
+    if end + (8 if ext & 16 else 0) != len(data):
+        return None
+    return tuple(tuple(x/20 for x in item) for item in point.iter_unpack(data[offset:end]))
+
+
 class AP2:
     def __init__(self, data, name):
         self.r = Reader(data)
@@ -256,6 +273,11 @@ class AP2:
             self.warnings.add("三维变换仅预览二维部分")
         if flags & 0x20000000:
             self.warnings.add("HSV 颜色变换尚未还原")
+        if ext & 8:
+            contour = _placement_contour(data,p,ext)
+            if contour:
+                out['contour'] = contour
+                ext &= ~24
         if ext & ~2:
             self.warnings.add("扩展控制器或曲线尚未还原")
         return out

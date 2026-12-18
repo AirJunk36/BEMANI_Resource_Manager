@@ -15,7 +15,7 @@ import struct
 from xml.etree import ElementTree
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import (QColor, QFontDatabase, QGuiApplication, QImage,
+from PySide6.QtGui import (QColor, QFontDatabase, QFontMetricsF, QGuiApplication, QImage,
                            QImageReader, QPainter, QPainterPath, QPen, QTransform)
 
 from .afp import AP2, load_animations, restore
@@ -294,8 +294,46 @@ class _Atlas:
             self.layout[name] = list(frame)
         self.output.write(image.constBits())
 
+    def _gauge_digits(self):
+        # The percentage field uses face 11 (Continuum Medium), 27/22 px
+        # with an 80% vertical scale. Keep one baseline, including the dot.
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return
+        font = label_font(self.number_faces)
+        scale = 4
+        font.setPixelSize(27*scale)
+        metrics = QFontMetricsF(font)
+        advance = metrics.horizontalAdvance('0')
+        point = metrics.horizontalAdvance('.') / advance
+        small = 22/27
+        self.layout['gauge_cells'] = [1., point, small]
+        reference = QPainterPath()
+        reference.addText(0, 0, font, '0')
+        cap = reference.boundingRect().height()*.8
+        border = 2*scale
+        height = math.ceil(cap+2*border)
+        for prefix, chars, size, ink in (
+            ('gauge_num_', '0123456789.', 1., QColor('white')),
+            ('gauge_frac_', '0123456789', small, QColor('#d5d5d5')),
+        ):
+            for char in chars:
+                width = math.ceil(advance*(point if char=='.' else size))
+                path = QPainterPath()
+                path.addText(0, 0, font, char)
+                image = _image(width, height)
+                with _paint(image) as painter:
+                    painter.translate(width/2, cap+border)
+                    painter.scale(size, .8*size)
+                    painter.translate(-path.boundingRect().center().x(), 0)
+                    painter.strokePath(path, QPen(QColor('#535353'), 2*border/size, Qt.PenStyle.SolidLine,
+                                                  Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    painter.fillPath(path, ink)
+                self.add(prefix+('dot' if char=='.' else char), image)
+
     def digits(self):
         self.feedback()
+        if self.edition >= 6 and 'gauge_number' in self.layout:
+            self._gauge_digits()
         for digit in '0123456789.':
             symbol = _image(24 if digit=='.' else 48, 72)
             with _paint(symbol) as painter:
@@ -306,7 +344,8 @@ class _Atlas:
                     _text(painter,digit,box,self.number_faces,center=True)
             key = 'speed_'+('dot' if digit=='.' else digit)
             if key in self.sprites:
-                self.add('gauge_num_'+digit,symbol)
+                if self.edition < 6:
+                    self.add('gauge_num_'+digit,symbol)
             else:
                 self.add(key,symbol)
 

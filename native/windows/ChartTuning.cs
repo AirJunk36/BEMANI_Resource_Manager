@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -135,6 +136,12 @@ internal static class SdvxRate
     internal static string[] Available(Func<string,bool> hasSprite) =>
         Ordered.Where(id=>hasSprite("gauge_"+id) && hasSprite("gauge_fill_"+id)).ToArray();
     internal static bool SupportsArs(string name) => name is "excessive" or "maxxive";
+    internal static string Percentage(double value,int version) {
+        int hp=(int)(Math.Clamp(value,0,100)*100+1e-7);
+        if (version<6 || hp==10000) return (hp/100).ToString(CultureInfo.InvariantCulture);
+        return hp<1000 ? FormattableString.Invariant($"{hp/100}.{hp%100:D2}")
+                       : FormattableString.Invariant($"{hp/100}.{hp/10%10}");
+    }
     internal static string Title(string name) => name switch {
         ""=>English ? "Off" : "关闭",
         "excessive"=>Tr("EXCESSIVE RATE（挑战）"),

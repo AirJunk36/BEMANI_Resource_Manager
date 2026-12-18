@@ -5,6 +5,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 import math
 import re
+import struct
 
 from .sdvx_chart import read_chart
 from .sdvx_metadata import Catalog, deck_title
@@ -191,9 +192,10 @@ class _Clip:
         draws = [d for d in scene.draws(frame)
                  if d.multiply[3] or d.add[3] or d.blend == 11]
         if self.animation.name == 'mixxion':
-            # The post movie is shown over the game. Drop only the opaque
-            # reference matte; the crack and bullet sprites have real dark pixels.
-            draws = [d for d in draws if d.texture or not d.layer.endswith(':173/1:172/1:171')]
+            from .sdvx_post import Glass
+            if self.image is None:
+                self.image = Glass()
+            return self.image.prepare(self.drawing,frame,size,draws)
         state = size,draws,scene.masks
         if self.last_frame != state:
             self.image = self.drawing.render(frame,size,draws=draws)
@@ -344,7 +346,36 @@ def _mixxion_labels(chart, marks):
                 continue
 
 
-def _foreground_frame(marks, cue, elapsed, fps, length):
+def _loop_exits(anim):
+    """A driven post movie can jump back before its unused cleanup frames."""
+    from .actions import Program, Ref
+    timeline = anim.timeline
+    targets = {name:f for f,name in timeline.labels if name.endswith('_loop')}
+    exits = {}
+    if not targets:
+        return exits
+    for frame,(first,count) in enumerate(timeline.frames):
+        for tag,data in timeline.tags[first:first+count]:
+            if tag != 122:
+                continue
+            try:
+                ops = list(Program(data,anim.movie.string).actions.values())
+            except (ValueError,TypeError,IndexError,KeyError,OverflowError,RecursionError,struct.error):
+                continue
+            # Only unconditional aeplib.gotoAndPlay(this, label) actions
+            # delimit holds. Arbitrary strings in other actions do not.
+            if (len(ops)<4 or [op for op,_,_ in ops[:4]] != [67,14,67,50]
+                    or ops[2][1]!=['gotoAndPlay']):
+                continue
+            args = ops[0][1]
+            if len(args)==4 and args[1:]==[Ref('this'),2,'aeplib'] and isinstance(args[0],str):
+                name = args[0]
+                if name in targets and targets[name]<frame:
+                    exits.setdefault(name,frame)
+    return exits
+
+
+def _foreground_frame(marks, cue, elapsed, fps, length, exits=None):
     if cue not in marks:
         return None
     start = marks[cue]
@@ -357,12 +388,16 @@ def _foreground_frame(marks, cue, elapsed, fps, length):
     if loop is not None:
         # Keep cycling inside the matching hold, never back to the impact.
         end = min((i for i in boundaries if loop<i<length),default=length)
+        if exits:
+            end = min(end,exits.get(cue+'_loop',end))
         if loop < end:
             return loop + (frame-loop) % (end-loop)
     return None
 
 
 class _Backdrop:
+    loop_exits = None
+
     def __init__(self, path, chart, gpu):
         from .resources import open_package
         patterns = ['gmbg_diver_tex*.ifs']
@@ -384,6 +419,7 @@ class _Backdrop:
         self.main = _background_root(self.roots,path.stem)
         self.labels = list(_background_labels(chart,self.main,self.marks))
         if 'mixxion' in self.marks:
+            self.loop_exits = _loop_exits(self.roots['mixxion'])
             self.labels.extend(_mixxion_labels(chart,self.marks['mixxion']))
         self.labels.sort(key=lambda e:e[0])
         self.underlay = None
@@ -414,8 +450,11 @@ class _Backdrop:
         # Published duration may include nested sprites which outlive the
         # controlled root (e.g. 7,200 vs 1,560 frames in VN26's clear FX).
         marks, fps, length = self.marks[key], anim.movie.fps, len(anim.timeline.frames)
-        frame = (_foreground_frame if key in ('cutline','cutin','mixxion')
-                 else _cue_frame)(marks, cue, when, fps, length)
+        if key in ('cutline','cutin','mixxion'):
+            exits = self.loop_exits if key == 'mixxion' else None
+            frame = _foreground_frame(marks, cue, when, fps, length, exits)
+        else:
+            frame = _cue_frame(marks, cue, when, fps, length)
         if frame is None:
             return
         if key not in self.clips:
@@ -938,7 +977,7 @@ class Stage:
         if not math.isfinite(seconds):
             return None
         t = max(0,seconds)
-        key = (self.visuals, self.actor_scale, self.actor_offset, int(t*60))
+        key = (self.visuals, self.actor_scale, self.actor_offset, int(t*60+1e-7))
         if self.frame_key==key:
             return None
         w,h=self.width,self.height
@@ -958,7 +997,7 @@ class Stage:
         finally:
             painter.end()
         if self.visuals and self.post:
-            self.post.apply(out,t)
+            self.bg.foreground = self.post.apply(out,t,self.bg.foreground)
         self.frame_key=key
         return out
 
