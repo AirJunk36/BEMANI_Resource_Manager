@@ -182,9 +182,14 @@ public sealed partial class MainWindow
         foreach (var (t,state) in new[]{(1.049,1),(1.05,0),(1.10,1),(1.075,0)})
             if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
                 throw new Exception("SDVX held laser phase or miss state mismatch");
+        var down=ChartVisuals.Default with { Lane=.25 };
+        var up=ChartVisuals.Default with { Lane=-.25 };
+        if (down.LaneCut(1,1,0)!=.25 || up.LaneCut(1,1,0)!=.75 ||
+            down.LaneCut(.17,1,0)>=.06 || down.LaneCut(1,.5,0)!=0)
+            throw new Exception("LaneY ignored direction, depth or the clipped view");
         var roll=data with {
             Layout="sdvx",Spins=[[1,7,6,1],[9,4,7,-3],[14,1,7,-.5]],
-            Camera=[[0,2,2,.17,1,1],[15,2,2,.17,1,1],[17,362,2,.17,1,1],[18,362,2,.21,.91,1.14]]
+            Camera=[[0,2,2,.17,1,1],[15,2,2,.17,1,1],[17,362,2,.17,1,1],[18,362,2,.21,.91,1.14,1],[19,452,2,1.01,.5,3,.65]]
         };
         foreach (var (second,degrees) in new[]{(1.75,92),(2.5,182),(3.25,272),(10.5,-538),(16d,182)}) {
             var pose=roll.View(second,true);
@@ -197,6 +202,10 @@ public sealed partial class MainWindow
         if (Math.Abs(distant.Width-.91)>.001 || Math.Abs(distant.Length-1.14)>.001 || Math.Abs(distant.Far-.21)>.001 ||
             still.Angle!=0 || still.Width!=1 || still.Length!=1)
             throw new Exception("The authored projection or the track effects switch was ignored");
+        var vertical=roll.View(19,true);
+        if (vertical.Travel!=.65 || vertical.Far<=1 || vertical.Length!=3 || distant.Travel!=1 ||
+            Math.Abs(roll.View(18.5,true).Travel-.825)>.0001 || roll.View(18.5,false).Travel!=1)
+            throw new Exception("The projected lane and visible note interval are out of sync");
         if (roll.View(1.5,true).Deck<31 || roll.View(4.5,true).Deck>-8.5)
             throw new Exception("Missing controller kick or rebound");
         foreach (double time in new[]{1d,4,8,9,12,13}) {

@@ -346,7 +346,7 @@ internal sealed partial class SdvxStage
             bool fx=lane>=4;
             int col=fx ? (lane-4)*2 : slots[lane];
             double offset=(col+(fx ? 1 : .5))/4;
-            double x=center+width*(544d/768)*(offset*(1-visual.Split)+(col>=2 ? visual.Split : 0)-.5);
+            double x=center+width*((544d/768)*(offset-.5)+(col>=2 ? .5 : -.5)*visual.Split);
             int step=steps[lane];
             int mode=modes[lane];
             string? burst=step>=0 && col>=0 ? hits[mode][step] : null;

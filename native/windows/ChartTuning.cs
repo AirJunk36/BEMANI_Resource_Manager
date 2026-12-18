@@ -10,9 +10,15 @@ namespace IIDXResourceViewer;
 
 internal readonly record struct ChartVisuals(double Lane,double Hud,double Split,uint Tint,uint Clear) {
     internal static readonly ChartVisuals Default=new(0,0,0,0xffffffff,0);
+    // Project the translated edge of the backing plane, leaving notes alone.
+    internal double LaneCut(double far,double travel,double behind) {
+        double end=1/travel,offset=Math.Abs(Lane)*(end-behind);
+        double z=Math.Clamp(Lane>0 ? end-offset : behind+offset,behind,1);
+        return 1-z/(far+(1-far)*z);
+    }
 }
 internal sealed record ChartCue(double Time,string Name,string Value);
-internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length) {
+internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length,double Travel=1) {
     internal static readonly SdvxCameraView Neutral=new(0,0,0,.17,1,1);
     internal static (double Rail,double Lane) Bounds(double height,bool deck,double position,double length) =>
         (height*(deck ? position/100 : .951),height*(length/100+(deck ? 0 : .201)));
@@ -24,6 +30,10 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
     double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0,double[]? Tail_bars=null)
 {
     public bool Sdvx => Layout=="sdvx";
+    // Size the overscan once per chart instead of reallocating the surface
+    // on every zoom frame. The deck is rendered on a separate layer.
+    internal readonly double MaxLaneLength=Camera is { Length:>0 }
+        ? Camera.Max(p=>p.Length>=6 ? Math.Abs(p[5]) : 1) : 1;
     // Use chart time for the 50 ms ON/LP cycle, including paused and exported frames.
     internal static int HeldLaser(double time,bool missed) =>
         missed ? 2 : (Math.Max(0,time)*20+1e-8)%2 < 1 ? 1 : 0;
@@ -81,10 +91,11 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         var roll=Turn(time,run);
         if (Camera is { Length:>0 }) {
             var (a,b,p)=Sample(Camera,time);
-            if (a.Length==6 && b.Length==6) {
+            if (a.Length>=6 && b.Length>=6) {
                 double Value(int i)=>a[i]+p*(b[i]-a[i]);
                 double tilt=Value(2);
-                return new(Value(1)+roll.Lane,tilt,tilt+roll.Deck,Value(3),Value(4),Value(5));
+                return new(Value(1)+roll.Lane,tilt,tilt+roll.Deck,Value(3),Value(4),Value(5),
+                    a.Length>6 && b.Length>6 ? Value(6) : 1);
             }
         }
         return SdvxCameraView.Neutral with { Angle=roll.Lane,Deck=roll.Deck };

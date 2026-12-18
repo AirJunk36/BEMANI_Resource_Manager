@@ -342,8 +342,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         UpdateWidth();
     }
     private void UpdateWidth() {
-        double lane=(stage.Skin?["lane"]?.Width ?? 540)/1080d;
-        double limit=Timeline?.Sdvx==true ? Math.Max(52,portrait.Width*Math.Min(.8,lane)) : columns.Length*50;
+        double lane=stage.Skin?["lane"] is null ? 544d/960 : 768d/960;
+        double limit=Timeline?.Sdvx==true ? Math.Max(52,portrait.Width*lane) : columns.Length*50;
         if (field.MaxWidth!=limit) field.MaxWidth=labels.MaxWidth=limit;
     }
 
@@ -491,22 +491,22 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
             double radians=view.Angle*Math.PI/180,tilt=view.Tilt*Math.PI/180;
             double entrance=Math.Clamp(intro/1.35,0,1);
-            span=height*view.Length*(1-.14*entrance*entrance);
-            // First turn the lane about its far end. Then tilt the whole
-            // scene about the optical center, as on the deck and hit layers.
-            double x=portrait.Width/2,pivot=height-1.08*span,middle=portrait.Height/2-highway.Margin.Top;
+            span=height*Math.Max(.10,Math.Abs(view.Length))*(1-.14*entrance*entrance);
+            fade.Body*=Math.Min(1,Math.Abs(view.Length)/.10);
+            // Local Y=0 is the neutral horizon. A camera zoom must never
+            // carry the turn pivot off screen along with the projected lane.
+            double x=portrait.Width/2,middle=portrait.Height/2-highway.Margin.Top;
             double a=Math.Cos(radians),b=Math.Sin(radians);
-            double dx=(middle-pivot)*Math.Sin(tilt);
-            double dy=(middle-pivot)*(1-Math.Cos(tilt));
-            var matrix=new Matrix(a,b,-b,a,x+dx-a*x+b*pivot,pivot+dy-b*x-a*pivot);
+            double dx=middle*Math.Sin(tilt),dy=middle*(1-Math.Cos(tilt));
+            double facing=view.Length<0 ? -1 : 1,flip=height*(1-facing);
+            var matrix=new Matrix(a,b,-b*facing,a*facing,x+dx-a*x-b*flip,dy-b*x+a*flip);
             if (!camera.Matrix.Equals(matrix)) camera.Matrix=matrix;
             stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,view,visual,fade.Body);
             under=stage.HasDeck ? (stage.Skin?["lane_mask"]?.Height ?? 300)*portrait.Width/1080 : portrait.Height*.049;
-            over=height*.48;
+            // Clip overscan outside the portrait, never at the neutral horizon.
+            over=Math.Clamp(height*(data.MaxLaneLength-1),0,Math.Max(0,portrait.Height*1.16-height));
             offset=over+height-span;
-            // Enclose the maximum projected width and height once; only the
-            // measured rows in this backing surface change with the camera.
-            padding=Math.Ceiling(width*.5*(1.23*(1+under/(height*.53))-1)+3);
+            padding=Math.Ceiling(Math.Max(0,portrait.Width*1.6-width)*.5+3);
         } else if (force) camera.Matrix=Matrix.Identity;
         surface.Resize(width,height,scale,under,padding,over);
         if (image.Source!=surface.Bitmap) image.Source=surface.Bitmap;
@@ -518,7 +518,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             image.Height=imageHeight;
         }
         int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far : 1,
-            visual,stage.HasArt && StageReady,stage.Skin,stage.Run,under,width*view.Width,span,offset,fade.Body,fade.Edges);
+            visual,stage.HasArt && StageReady,stage.Skin,stage.Run,under,width*view.Width,span,offset,fade.Body,fade.Edges,view.Travel);
         int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
             if ((changedKeys&(1<<i))==0) continue;

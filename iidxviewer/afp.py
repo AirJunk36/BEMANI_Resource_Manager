@@ -160,7 +160,7 @@ class Animation:
 
 def _placement_contour(data, offset, ext):
     """Read a single closed AP2 mask. Unsupported extensions stay opaque to the reader."""
-    if ext not in (8, 24) or offset+8 > len(data):
+    if ext not in (0x08, 0x18, 0x28) or offset+8 > len(data):
         return None
     count, flags, n = struct.unpack_from('<IHH',data,offset)
     if count != 1 or flags & ~0x803b or not flags & 0x8000 or not 3 <= n <= 4096:
@@ -170,7 +170,7 @@ def _placement_contour(data, offset, ext):
     point = struct.Struct('<'+('ii' if flags & 1 else 'hh')*(3 if flags & 16 else 1))
     offset += 8
     end = offset+n*point.size
-    if end + (8 if ext & 16 else 0) != len(data):
+    if end + (8 if ext & 0x30 else 0) != len(data):
         return None
     return tuple(tuple(x/20 for x in item) for item in point.iter_unpack(data[offset:end]))
 
@@ -277,7 +277,11 @@ class AP2:
             contour = _placement_contour(data,p,ext)
             if contour:
                 out['contour'] = contour
-                ext &= ~24
+                if ext & 0x20:
+                    # Image character, source width/height and padding. Later
+                    # geometry-only keys retain the original image binding.
+                    out['contour_texture'] = struct.unpack_from('<H',data,len(data)-8)[0]
+                ext &= ~0x38
         if ext & ~2:
             self.warnings.add("扩展控制器或曲线尚未还原")
         return out

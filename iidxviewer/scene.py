@@ -1,5 +1,6 @@
 """Prepare ordered triangles; GPU resources and pixel operations live elsewhere."""
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import math
 
 from .afp import read_shape
@@ -42,6 +43,60 @@ def title_backdrop(draw, spec, length):
             and len(draw.vertices) == 6
             and {(x, y) for x, y, _, _ in draw.vertices} == {(0, 0), (1280, 0), (0, 720), (1280, 720)}):
         draw.matrix = (1.5, 0, 0, 1.5, 0, 0)
+
+
+@lru_cache(maxsize=24)
+def contour_path(points):
+    from PySide6.QtGui import QPainterPath
+    path = QPainterPath()
+    path.moveTo(*points[0][:2])
+    for i,a in enumerate(points):
+        b = points[(i+1)%len(points)]
+        if len(a)==6 and any((a[4],a[5],b[2],b[3])):
+            path.cubicTo(a[0]+a[4],a[1]+a[5],b[0]+b[2],b[1]+b[3],b[0],b[1])
+        else:
+            path.lineTo(b[0],b[1])
+    path.closeSubpath()
+    return path
+
+
+@lru_cache(maxsize=64)
+def clip_sprite(vertices, contour):
+    """Clip a textured AP2 quad once, in its local coordinate system.
+
+    A crack can have a concave Bezier outline. Between consecutive vertex
+    heights each filled interval is a trapezoid. Clip the original triangles
+    against those strips to preserve UVs on the CPU and GPU without per-frame
+    mask textures or readbacks.
+    """
+    if len(vertices)!=6 or not contour or len(contour)>1024:
+        return vertices
+    points = [(p.x(),p.y()) for p in contour_path(contour).toFillPolygon()]
+    if len(points)>1024:
+        return vertices
+    levels = sorted({y for _,y in points})
+    edges = [(x,y,(u-x)/(v-y),v) for (x,y),(u,v) in zip(points,points[1:]) if v!=y]
+    result = []
+    triangles = vertices[:3],vertices[3:]
+    # Bound work for malformed, repeatedly self-intersecting outlines.
+    budget = 4096
+    for top,bottom in zip(levels,levels[1:]):
+        mid = (top+bottom)/2
+        hits = sorted((x+(mid-y)*m,x+(top-y)*m,x+(bottom-y)*m)
+                      for x,y,m,v in edges if min(y,v)<mid<max(y,v))
+        budget -= len(hits)//2
+        if budget<0:
+            return vertices
+        for (_,a,c),(_,b,d) in zip(hits[::2],hits[1::2]):
+            bounds = mask_edges(((a,top),(b,top),(d,bottom),(c,bottom)))
+            for tri in triangles:
+                poly = clip_edges(tri,bounds)
+                for i in range(1,len(poly)-1):
+                    a0,b0,c0 = poly[0],poly[i],poly[i+1]
+                    area = (b0[0]-a0[0])*(c0[1]-a0[1])-(b0[1]-a0[1])*(c0[0]-a0[0])
+                    if abs(area)>1e-8:
+                        result.extend((a0,b0,c0))
+    return tuple(result)
 
 
 def mask_edges(polygon):
@@ -289,6 +344,9 @@ class Scene:
                     key = texture_key(child.layer_key, name) if name else child.layer_key
                     if self.controls and key in self.controls.hidden:
                         continue
+                    if name and 'contour_texture' in obj:
+                        vertices = clip_sprite(vertices,obj['contour'])
+                        if not vertices: continue
                     tint = mul if name else tuple(a*b for a,b in zip(mul,color))
                     if spatial:
                         vertices = afp_projection.project(vertices,spatial,self.camera)

@@ -70,6 +70,65 @@ class ActorLayoutTests(unittest.TestCase):
 
 
 class CameraTests(unittest.TestCase):
+    def test_realize_maps_endpoints_before_interpolation(self):
+        from iidxviewer.sdvx_camera import _controls
+        chart = Chart(VOX + """#SPCONTROLER
+001,01,00 Realize 3 0 10.12 60.12 220.12 0
+001,01,00 Realize 4 0 0.55 0.72 1.57 0
+001,01,00 CAM_Radi 2 48 0.25 -0.25 0 0
+001,01,00 CAM_RotX 2 48 0 1 0 0
+001,02,00 CAM_Radi 2 48 -0.25 -0.25 0 0
+001,02,00 CAM_RotX 2 48 1 1 0 0
+001,03,00 CAM_RotX 2 3 1 0 0 0
+001,03,00 CAM_Radi 2 3 -0.25 0 0 0
+#END
+""")
+        _, curves = _controls(chart)
+        self.assertAlmostEqual(curves['CAM_Radi'][0][2],89.8075)
+        self.assertAlmostEqual(curves['CAM_Radi'][0][3],37.3075)
+        self.assertAlmostEqual(curves['CAM_RotX'][0][3],1.57)
+        path = camera_path(chart, [], 2)
+        self.assertAlmostEqual(at(path,.25,4),60.12/63.5575,delta=.0003)
+        self.assertGreater(at(path,.75,3),.995)
+        self.assertGreater(.8*at(path,.75,4),1)
+        self.assertGreater(.35*at(path,.75,5),1)
+        self.assertLess(at(path,.75,6),.25)
+        self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.17,1,1,1))
+
+    def test_camera_ranges_are_local_and_typed_keys_bypass_them(self):
+        from iidxviewer.sdvx_camera import _controls
+        chart = Chart(VOX + """#SPCONTROLER
+001,01,00 Realize 3 0 20 60 210 0
+001,01,00 CAM_Radi 2 48 -1 1 0 0
+001,02,00 Realize 3 0 40 60 120 0
+001,02,00 Realize 3 0 nan 0 1 0
+001,02,00 CAM_Radi 2 48 -1 1 0 0
+001,03,00 CAM_Radi 2 48 f60 f90 0 0
+001,03,00 CAM_RotX 2 48 d90 f0.72 0 0
+#END
+""")
+        _, curves = _controls(chart)
+        self.assertEqual([r[2:] for r in curves['CAM_Radi']],[(20,210),(40,120),(60,90)])
+        self.assertAlmostEqual(curves['CAM_RotX'][0][2],1.57079633)
+        self.assertAlmostEqual(curves['CAM_RotX'][0][3],.72)
+        neutral = Chart(VOX + "#SPCONTROLER\n001,01,00 CAM_Radi 2 0 0 0\n#END\n")
+        self.assertEqual(camera_path(neutral,[],1)[0][3:],(.17,1,1,1))
+        self.assertFalse(camera_path(Chart(VOX + "#SPCONTROLER\n001,01,00 Realize 3 0 20 60 210 0\n#END\n"),[],1))
+
+    def test_projected_notes_keep_depth_when_the_horizon_is_outside_the_view(self):
+        import math
+        from iidxviewer.sdvx_camera import _projection, _PLANE_LENGTH, _BASE_RISE
+        for angle in (0, .72, 1.57, math.pi/2, 2.03, math.pi, 4.03, 8.03):
+            for distance in (17, 60.12, 220.12):
+                ratio,width,height,travel = _projection(angle,distance)
+                self.assertTrue(0 < ratio <= 3.00001 and 0 < travel <= 1)
+                self.assertTrue(abs(height) <= 3.00001 and width > 0)
+                for fraction in (.1, .5, .9):
+                    z = fraction*travel*_PLANE_LENGTH
+                    depth = distance+z*math.cos(angle)
+                    y = height*fraction/(ratio+(1-ratio)*fraction)
+                    self.assertAlmostEqual(y, z*math.sin(angle)/depth/_BASE_RISE)
+
     def test_interrupted_locked_rotation_inherits_the_sampled_angle(self):
         from iidxviewer.sdvx_camera import _controls
         chart = Chart(VOX + """#LOCKED_SPCONTROLER
@@ -183,7 +242,22 @@ class CameraTests(unittest.TestCase):
 #END
 """)
         self.assertEqual(vox_timeline(chart)['spins'],
-                         [(0,1.5,6,-1), (.5,1.5,6,1), (1,1.5,6,-1)])
+                         [(0,1.5,6,1), (.5,1.5,6,-1), (1,1.5,6,1)])
+
+    def test_signed_lane_split_crosses_and_restores_without_changing_beats(self):
+        split = vox_timeline(Chart(VOX + """#SPCONTROLER
+001,01,00 Morphing2 1 0 0 0
+001,02,00 Morphing2 2 24 0 .8
+001,02,24 Morphing2 2 24 .8 0
+001,03,00 Morphing2 2 48 0 -2.82
+001,04,00 Morphing2 2 48 -2.82 0
+#END
+"""))
+        self.assertEqual([round(key[3], 4) for key in split['visuals']],
+                         [0, 0, .2, 0, -.705, 0])
+        original = vox_timeline(Chart(VOX))
+        for key in ('clock','bars','notes','lasers','chain'):
+            self.assertEqual(split[key],original[key])
 
     def test_locked_turn_retains_follow_and_a_reset_does_not_spin_backwards(self):
         chart = Chart(VOX + """#LOCKED_SPCONTROLER

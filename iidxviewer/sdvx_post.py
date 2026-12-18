@@ -1,7 +1,6 @@
 """The VOX background post-effect tracks. Time is measured in audio seconds."""
 from bisect import bisect_right
 from collections import defaultdict
-from functools import lru_cache
 import math
 
 
@@ -69,6 +68,7 @@ class Glass:
     def compose(self, scene, time, strength):
         from PySide6.QtCore import QRectF, Qt
         from PySide6.QtGui import QImage, QPainter, QTransform
+        from .scene import contour_path
         output = QImage(scene.size(),QImage.Format.Format_ARGB32_Premultiplied)
         output.fill(Qt.GlobalColor.transparent)
         distorted = None
@@ -80,7 +80,7 @@ class Glass:
                     painter.drawImage(0,0,part)
                     continue
                 clean, contour, transform, opacity = part
-                path = (QTransform(*transform)*scale).map(_contour_path(contour))
+                path = (QTransform(*transform)*scale).map(contour_path(contour))
                 if not path.boundingRect().intersects(output.rect().toRectF()):
                     continue
                 if not clean and distorted is None:
@@ -107,24 +107,10 @@ class Glass:
                 for contour, transform, opacity in self.facets:
                     painter.setWorldTransform(QTransform(*transform)*scale)
                     painter.setOpacity(opacity)
-                    painter.setClipPath(_contour_path(contour))
+                    painter.setClipPath(contour_path(contour))
                     painter.drawImage(QRectF(0,0,1080,1920),source)
         return output
 
-
-@lru_cache(maxsize=24)
-def _contour_path(points):
-    from PySide6.QtGui import QPainterPath
-    path = QPainterPath()
-    path.moveTo(*points[0][:2])
-    for i,a in enumerate(points):
-        b = points[(i+1)%len(points)]
-        if len(a)==6 and any((a[4],a[5],b[2],b[3])):
-            path.cubicTo(a[0]+a[4],a[1]+a[5],b[0]+b[2],b[1]+b[3],b[0],b[1])
-        else:
-            path.lineTo(b[0],b[1])
-    path.closeSubpath()
-    return path
 
 
 def _noise(image, time, strength):
@@ -196,11 +182,13 @@ class PostEffects:
         crt = self.value('active', time) >= .5
         chroma = min(.08, max(0., self.value('chroma', time)))
         strength = self.value('noise', time)
-        noise = min(1.,max(0.,strength/32768))
         shake = min(40., max(0., self.value('shake', time)))
-        glass = isinstance(foreground,Glass)
+        glass = isinstance(foreground, Glass)
+        # A post movie uses SimpleNoise as a capture texture. Only its named
+        # slots sample it, even when strength stays high through the ending.
+        noise = 0. if glass else min(1., max(0., strength/32768))
         if not (crt or chroma or noise or shake):
-            return foreground.compose(image,time,0) if glass else foreground
+            return foreground.compose(image,time,strength) if glass else foreground
         import numpy as np
         w, h = image.width(), image.height()
         if self._geometry is None or self._geometry[0] != (w, h):
@@ -219,10 +207,11 @@ class PostEffects:
             q = frame*2.39996323
             amp = shake*w/1080
             dx, dy = round(math.sin(q)*amp), round(math.cos(q*1.73)*amp)
-            seed = (rows.astype(np.uint32)*1103515245 + (frame*2654435761 & 0xffffffff))
-            stripes = (((seed ^ (seed >> 17)) >> 12) & 255).astype(np.int16)-128
-            jitter = np.rint(stripes*(w*.022*noise/128)).astype(np.int16)
-            xx = columns+dx+jitter
+            xx = columns+dx
+            if noise:
+                seed = rows.astype(np.uint32)*1103515245 + (frame*2654435761 & 0xffffffff)
+                stripes = (((seed ^ (seed >> 17)) >> 12) & 255).astype(np.int16)-128
+                xx = xx + np.rint(stripes*(w*.022*noise/128)).astype(np.int16)
             yy = np.clip(rows+dy,0,h-1)
             # Gather a complete premultiplied pixel at once, then only
             # sample the two shifted channels from the unmodified source.

@@ -11,9 +11,10 @@ os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtGui import QGuiApplication, QImage
 
 from iidxviewer.afp import AP2, apply_placement
+from iidxviewer.scene import clip_sprite
 from iidxviewer.sdvx_chart import Chart
 from iidxviewer.sdvx_post import Glass, PostEffects
-from iidxviewer.sdvx_stage import Stage, _foreground_frame, _loop_exits
+from iidxviewer.sdvx_stage import Stage, _cue_frame, _foreground_frame, _loop_exits, _return_loops
 from tests.test_sdvx import VOX
 
 
@@ -39,6 +40,34 @@ class PostMovieTests(unittest.TestCase):
             self.assertNotIn('contour',reader.placement(invalid))
         self.assertTrue(reader.warnings)
 
+    def test_glass_art_clips_the_texture_without_stretching_it(self):
+        reader = AP2.__new__(AP2)
+        reader.warnings = set()
+        # L-shaped image mask with the lower-right quarter removed.
+        data = struct.pack('<IHHIIHH12h4H',0x80000000,1,60,40,1,0x8008,6,
+                           0,0,200,0,200,100,100,100,100,200,0,200,165,10,10,0)
+        initial = reader.placement(data)
+        self.assertEqual(initial['contour_texture'],165)
+        vertices = ((0,0,0,0),(10,0,1,0),(0,10,0,1),(0,10,0,1),(10,0,1,0),(10,10,1,1))
+        for outline in (initial['contour'],initial['contour'][::-1]):
+            clipped = clip_sprite(vertices,outline)
+            total = 0
+            for x,y,u,v in clipped:
+                self.assertAlmostEqual(10*u,x)
+                self.assertAlmostEqual(10*v,y)
+                self.assertTrue(x<=5 or y<=5)
+            for a,b,c in zip(clipped[::3],clipped[1::3],clipped[2::3]):
+                area = (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+                self.assertGreater(abs(area),0)
+                total += abs(area)/2
+            self.assertAlmostEqual(total,75)
+        key = struct.pack('<IHHIIHH6h',0x80000001,1,60,8,1,0x8008,3,0,0,200,0,200,200)
+        moved = apply_placement(initial,reader.placement(key),12)
+        self.assertEqual(moved['contour_texture'],165)
+        self.assertNotEqual(moved['contour'],initial['contour'])
+        self.assertFalse(reader.warnings)
+        self.assertNotIn('contour_texture',reader.placement(data[:-1]))
+
     def test_unconditional_loop_skips_invisible_cleanup_frames(self):
         labels = {'cut':1, 'cut_end':3, 'cut_loop':3}
         # Synthetic AP2 command with a local string pool.
@@ -57,6 +86,16 @@ class PostMovieTests(unittest.TestCase):
             return _foreground_frame(labels,'cut',i/60,60,len(frames),exits)
         self.assertEqual([sample(i) for i in range(11)],[1,2,3,4,5,3,4,5,3,4,5])
         self.assertEqual(sample(602),3)
+
+        # Only a real jump from out_end keeps the background behind the glass.
+        for end in (4,5,6):
+            marks = {'cut_loop':0,'cut_loop_end':2,'out':3,'out_end':end}
+            loops = _return_loops(SimpleNamespace(timeline=timeline,movie=movie),marks)
+            playback = [_cue_frame(marks,'out',i/60,60,12,loops) for i in range(8)]
+            if end==6:
+                self.assertEqual(playback,[3,4,5,0,1,0,1,0])
+            else:
+                self.assertIsNone(playback[3])
 
     def test_last_break_is_opaque_even_over_a_transparent_stage(self):
         background = QImage(180,320,QImage.Format.Format_ARGB32_Premultiplied)
@@ -84,7 +123,9 @@ class PostMovieTests(unittest.TestCase):
         glass = Glass()
         glass.layers = [(False,((0,0),(540,0),(540,1920),(0,1920)),(1,0,0,1,0,0),1)]
         def result(t):
-            overlay = fx.apply(frame.copy(),t,glass)
+            background = frame.copy()
+            overlay = fx.apply(background,t,glass)
+            self.assertTrue(np.array_equal(pixels(background),raw))
             return pixels(overlay).copy()
         noisy = result(2.12)
         self.assertGreater(np.count_nonzero(result(2.16) != noisy),20000)
@@ -92,6 +133,15 @@ class PostMovieTests(unittest.TestCase):
         self.assertTrue(np.array_equal(noisy[:,:90,1:],raw[:,:90,1:]))
         self.assertFalse(noisy[:,90:].any())
         self.assertTrue(np.array_equal(result(1.95),result(2.9)))
+        # The first full-screen burst still affects the background. Later
+        # captures can reveal a sharp area above the highway at the same gain.
+        glass.whole = 1
+        background = frame.copy()
+        fx.apply(background,2.12,glass)
+        self.assertFalse(np.array_equal(pixels(background),raw))
+        glass.whole = 0
+        glass.layers[0] = (True,*glass.layers[0][1:])
+        self.assertTrue(np.array_equal(result(2.12)[:,:90],raw[:,:90]))
 
     def test_filter_preserves_premultiplied_channels_after_resize(self):
         fx = PostEffects(Chart(VOX+"""#POSTEFFECT
@@ -125,6 +175,7 @@ class PostMovieTests(unittest.TestCase):
         with closing(Stage(request)) as stage:
             self.assertTrue(stage.bg,stage.warnings)
             self.assertLess(stage.bg.loop_exits['in2_loop'],len(stage.bg.roots['mixxion'].timeline.frames))
+            self.assertIn('out',stage.bg.returns['bg_top'])
             stage.render(63.95)
             self.assertIsNotNone(stage.foreground)
             self.assertGreater(stage.post.value('noise',63.95),0)
@@ -136,6 +187,11 @@ class PostMovieTests(unittest.TestCase):
                 overlay = pixels(stage.foreground)
                 self.assertTrue(np.all(overlay[108:129,82:98,3]==255),t)
                 self.assertLess(overlay[192:211,82:98,3].mean(),110,t)
+                if t>116.5:
+                    # The blue orb returns behind the opening. A missing
+                    # loop is black here, an unclipped glass quad is white.
+                    b,_,r,_ = overlay[71:100,77:103].mean(axis=(0,1))
+                    self.assertGreater(b-r,100,t)
             stage.visuals = False
             stage.render(117.65)
             self.assertIsNone(stage.foreground)

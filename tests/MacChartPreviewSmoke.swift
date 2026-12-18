@@ -204,10 +204,15 @@ struct MacChartPreviewSmoke {
             precondition(ChartTimeline.heldLaser(at:t,missed:false) == expected)
             precondition(ChartTimeline.heldLaser(at:t,missed:true) == "miss")
         }
+        let down = ChartVisuals(lane:0.25), up = ChartVisuals(lane:-0.25)
+        precondition(down.laneCut(far:1,travel:1,behind:0) == 0.25)
+        precondition(up.laneCut(far:1,travel:1,behind:0) == 0.75)
+        precondition(down.laneCut(far:0.17,travel:1,behind:0) < 0.06)
+        precondition(down.laneCut(far:1,travel:0.5,behind:0) == 0)
         var motion = fields
         motion["layout"] = "sdvx"
         motion["spins"] = [[1.0,7,6,1],[9,4,7,-3],[14,1,7,-0.5]]
-        motion["camera"] = [[0.0,2,2,0.17,1,1],[15,2,2,0.17,1,1],[17,362,2,0.17,1,1],[18,362,2,0.21,0.91,1.14]]
+        motion["camera"] = [[0.0,2,2,0.17,1,1],[15,2,2,0.17,1,1],[17,362,2,0.17,1,1],[18,362,2,0.21,0.91,1.14,1],[19,452,2,1.01,0.5,3,0.65]]
         let roll = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:motion))
         for (time,expected) in [(1.75,92.0),(2.5,182.0),(3.25,272.0),(10.5,-538.0),(16.0,182.0)] {
             let pose = roll.view(at:time,motion:true)
@@ -218,6 +223,10 @@ struct MacChartPreviewSmoke {
         }
         let distant = roll.view(at:18,motion:true)
         precondition(abs(distant.width-0.91)<0.001 && abs(distant.length-1.14)<0.001 && abs(distant.far-0.21)<0.001)
+        let vertical = roll.view(at:19,motion:true)
+        precondition(vertical.travel == 0.65 && vertical.far > 1 && vertical.length == 3)
+        precondition(abs(roll.view(at:18.5,motion:true).travel-0.825) < 0.0001)
+        precondition(roll.view(at:18.5,motion:false).travel == 1 && distant.travel == 1)
         precondition(roll.view(at:1.5,motion:true).deck > 0.54)
         precondition(roll.view(at:4.5,motion:true).deck < -0.15)
         for time in [1.0,4.0,8.0,9.0,12.0,13.0] {

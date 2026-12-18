@@ -224,7 +224,7 @@ def _drive_hatch(playback, hatch, frame):
         node.playing = target != loop
 
 
-def _cue_frame(marks, cue, elapsed, fps, length):
+def _cue_frame(marks, cue, elapsed, fps, length, returns=None):
     """Run an entrance once, then wrap its own authored loop, never the exit."""
     if cue in ('off','non') or length <= 0:
         return None
@@ -247,9 +247,12 @@ def _cue_frame(marks, cue, elapsed, fps, length):
     stop=min([stop]+[v for v in loops if v>repeat])
     if cue.startswith('out') and loops:
         stop=repeat
-    frame=start+int(max(0,elapsed)*fps)
+    frame=start+int(max(0,elapsed)*fps+1e-7)
     if frame>=stop:
         if cue.startswith('out'):
+            if returns and cue in returns and marks.get(cue+'_end')==stop:
+                first,last = returns[cue]
+                return first+(frame-stop)%(last-first)
             return None
         if not loops and cue.startswith('in') and cue+'_end' in marks and 'non' in marks:
             return max(start,stop-1)
@@ -346,33 +349,53 @@ def _mixxion_labels(chart, marks):
                 continue
 
 
-def _loop_exits(anim):
-    """A driven post movie can jump back before its unused cleanup frames."""
+def _jump_target(anim, frame):
+    """Read literal aeplib.gotoAndPlay(this, label) calls only."""
     from .actions import Program, Ref
     timeline = anim.timeline
-    targets = {name:f for f,name in timeline.labels if name.endswith('_loop')}
+    if not 0 <= frame < len(timeline.frames):
+        return None
+    first,count = timeline.frames[frame]
+    for tag,data in timeline.tags[first:first+count]:
+        if tag != 122:
+            continue
+        try:
+            ops = list(Program(data,anim.movie.string).actions.values())
+        except (ValueError,TypeError,IndexError,KeyError,OverflowError,RecursionError,struct.error):
+            continue
+        if (len(ops)<4 or [op for op,_,_ in ops[:4]] != [67,14,67,50]
+                or ops[2][1]!=['gotoAndPlay']):
+            continue
+        args = ops[0][1]
+        if len(args)==4 and args[1:]==[Ref('this'),2,'aeplib'] and isinstance(args[0],str):
+            return args[0]
+    return None
+
+
+def _loop_exits(anim):
+    """A driven post movie can jump back before its unused cleanup frames."""
+    targets = {name:f for f,name in anim.timeline.labels if name.endswith('_loop')}
     exits = {}
-    if not targets:
-        return exits
-    for frame,(first,count) in enumerate(timeline.frames):
-        for tag,data in timeline.tags[first:first+count]:
-            if tag != 122:
-                continue
-            try:
-                ops = list(Program(data,anim.movie.string).actions.values())
-            except (ValueError,TypeError,IndexError,KeyError,OverflowError,RecursionError,struct.error):
-                continue
-            # Only unconditional aeplib.gotoAndPlay(this, label) actions
-            # delimit holds. Arbitrary strings in other actions do not.
-            if (len(ops)<4 or [op for op,_,_ in ops[:4]] != [67,14,67,50]
-                    or ops[2][1]!=['gotoAndPlay']):
-                continue
-            args = ops[0][1]
-            if len(args)==4 and args[1:]==[Ref('this'),2,'aeplib'] and isinstance(args[0],str):
-                name = args[0]
-                if name in targets and targets[name]<frame:
-                    exits.setdefault(name,frame)
+    if targets:
+        for frame,(_,count) in enumerate(anim.timeline.frames):
+            if count and (name := _jump_target(anim,frame)) in targets and targets[name]<frame:
+                exits.setdefault(name,frame)
     return exits
+
+
+def _return_loops(anim, marks):
+    """Some OUT animations return to an earlier scene instead of disappearing."""
+    loops = {}
+    for label,frame in marks.items():
+        if not label.startswith('out') or not label.endswith('_end'):
+            continue
+        target = _jump_target(anim,frame)
+        if target:
+            first = marks.get(target.casefold())
+            stop = marks.get(target.casefold()+'_end')
+            if first is not None and stop is not None and 0<=first<stop<=frame:
+                loops[label[:-4]] = (first,stop)
+    return loops
 
 
 def _foreground_frame(marks, cue, elapsed, fps, length, exits=None):
@@ -416,6 +439,7 @@ class _Backdrop:
             self.package.close()
             raise ValueError('未找到背景动画')
         self.marks = {k: {name.casefold(): f for f, name in v.timeline.labels} for k, v in self.roots.items()}
+        self.returns = {k:_return_loops(v,self.marks[k]) for k,v in self.roots.items() if self.marks[k]}
         self.main = _background_root(self.roots,path.stem)
         self.labels = list(_background_labels(chart,self.main,self.marks))
         if 'mixxion' in self.marks:
@@ -454,7 +478,8 @@ class _Backdrop:
             exits = self.loop_exits if key == 'mixxion' else None
             frame = _foreground_frame(marks, cue, when, fps, length, exits)
         else:
-            frame = _cue_frame(marks, cue, when, fps, length)
+            returns = self.returns.get(key) if cue.startswith('out') else None
+            frame = _cue_frame(marks, cue, when, fps, length, returns)
         if frame is None:
             return
         if key not in self.clips:

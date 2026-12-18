@@ -1,11 +1,56 @@
 """Seekable VOX camera shared by the live and offline native renderers.
 
 Rows contain time, lane roll, shared tilt, far/near width ratio, near width
-scale, and projected length scale. Angles are in screen degrees.
+scale, signed projected length, and visible fraction of the lane. Angles are
+in screen degrees.
 """
 from bisect import bisect_right
 from collections import defaultdict
 import math
+
+
+# Perspective is calibrated to the preview's neutral lane dimensions. Realize
+# specifies the physical samples for normalized controller values -1, 0 and 1.
+_BASE_DISTANCE = 60.12
+_BASE_PITCH = .72  # radians
+_BASE_FAR = .17
+_PLANE_LENGTH = _BASE_DISTANCE * (1/_BASE_FAR - 1) / math.cos(_BASE_PITCH)
+_BASE_RISE = _PLANE_LENGTH * math.sin(_BASE_PITCH) * _BASE_FAR / _BASE_DISTANCE
+_LENS_NAMES = {'3':'CAM_Radi', '4':'CAM_RotX'}
+# Fallback polynomials used when a VOX has no calibration block.
+_DEFAULT_LENSES = {'CAM_Radi': (_BASE_DISTANCE, 46.5, 3.5),
+                   'CAM_RotX': (math.radians(41.28), .6414085, .2050762)}
+
+
+def _lens_key(value, coefficients):
+    # Typed values bypass the normalized curve. Degree values become radians.
+    if value.startswith('d'):
+        return math.radians(float(value[1:]))
+    if value.startswith('f'):
+        return float(value[1:])
+    x = float(value)
+    middle, linear, quadratic = coefficients
+    return middle + x*(linear + x*quadratic)
+
+
+def _projection(pitch, radius):
+    """Project the lane, clipping its far end in world space before division.
+
+    A near-vertical view can extend several screens past the visible playfield.
+    Shorten the sampled beat interval by exactly the same fraction as the plane.
+    This keeps notes fixed to the moving lane and avoids a singularity when a
+    scripted pitch takes the far end behind the camera.
+    """
+    near = max(10., min(1000., radius))
+    z, y = _PLANE_LENGTH*math.cos(pitch), _PLANE_LENGTH*math.sin(pitch)
+    limit = 3*_BASE_RISE  # clears the full viewport even at 35% track length
+    travel = 1.
+    if abs(y) > limit*(near+z):
+        travel = limit*near / (abs(y)-limit*z)
+    if z*travel < -near*2/3:
+        travel = -near*2/(3*z)
+    far = near + z*travel
+    return near/far, _BASE_DISTANCE/near, y*travel/(far*_BASE_RISE), travel
 
 
 class _Curve:
@@ -35,12 +80,27 @@ def _controls(chart):
         except (ValueError, OverflowError):
             continue
     rows = []
+    lenses = _DEFAULT_LENSES.copy()
     for row in chart.camera_rows:
         try:
             point, name, kind, duration, first, last, *tail = row.split()
             tick = chart.tick(point)
+            # Calibration is a parser setting. Convert both endpoints in file
+            # order, before sorting controls or interpolating camera motion.
+            if name == 'Realize':
+                if kind in _LENS_NAMES and tail:
+                    low, middle, high = map(float,(first,last,tail[0]))
+                    if all(math.isfinite(v) and abs(v) <= 36000 for v in (low,middle,high)):
+                        lenses[_LENS_NAMES[kind]] = middle, (high-low)/2, (high+low)/2-middle
+                continue
             a, b = chart.seconds(tick), chart.seconds(tick + max(0, int(duration)))
-            x, y = (float(s.removeprefix('d')) for s in (first, last))
+            if name in lenses:
+                x, y = (_lens_key(s,lenses[name]) for s in (first,last))
+            elif name == 'BIL_RotZ':
+                x, y = (float(s[1:]) if s.startswith('d') else math.degrees(float(s.removeprefix('f')))
+                        for s in (first,last))
+            else:
+                x, y = (float(s.removeprefix('f')) for s in (first,last))
             if not all(map(math.isfinite, (a, b, x, y))) or max(abs(x), abs(y)) > 36000:
                 continue
             cue = int(float(tail[0])) if name == 'Tilt' and tail else 1
@@ -172,7 +232,9 @@ def spin_events(chart):
             if duration <= 0:
                 continue
             turns = 3 if kind == 4 else .5 if kind in (5,7) else 1
-            if delta > 0 or (not delta and side == 0):
+            # Screen Y increases downwards. A rightward slam swings the near
+            # end left around the horizon (clockwise), and vice versa.
+            if delta < 0 or (not delta and side == 1):
                 turns = -turns
             # A simultaneous two-knob gesture triggers one camera, not two.
             event = chart.seconds(p.tick), duration, side+6, turns
@@ -198,25 +260,6 @@ def _blackouts(cues):
             # bg_puchun runs at 60 fps. The aperture reopens ~60 frames after OUT.
             yield (start, min(start+.12,switch), t+1., t+1.24)
             start = switch = None
-
-
-# Cabinet scene defaults. The lane uses a flat plane, projected before roll.
-_BASE_DISTANCE = 60.12
-_BASE_PITCH = math.radians(41.28)
-_BASE_FAR = .17
-_PLANE_LENGTH = _BASE_DISTANCE * (1/_BASE_FAR - 1) / math.cos(_BASE_PITCH)
-_BASE_RISE = _PLANE_LENGTH * math.sin(_BASE_PITCH) * _BASE_FAR / _BASE_DISTANCE
-
-
-def _projection(pitch, radius):
-    # Convert the normalized VOX controls to a pitch and a camera distance.
-    # The neutral view and the controller mount are calibrated in portrait
-    # screen coordinates; the user settings scale that view independently.
-    angle = math.radians(max(21., min(62., 41.28 + 8*pitch)))
-    near = max(49., min(86., _BASE_DISTANCE + 9*radius))
-    far = near + _PLANE_LENGTH*math.cos(angle)
-    rise = _PLANE_LENGTH * math.sin(angle) / far
-    return near/far, _BASE_DISTANCE/near, max(.62, min(1.48, rise/_BASE_RISE))
 
 
 def _tilt_path(modes, manual, left, right, end):
@@ -265,7 +308,7 @@ def camera_path(chart, lasers, end):
                     times.add(start-.00001)
 
     def lens(t):
-        return _projection(pitch.at(t,hold=True),radius.at(t,hold=True))
+        return _projection(pitch.at(t,_BASE_PITCH,hold=True),radius.at(t,_BASE_DISTANCE,hold=True))
 
     rows = []
     def append(t, projection):
@@ -273,10 +316,11 @@ def camera_path(chart, lasers, end):
         rows.append((t,base+spin.at(t,hold=True),base,*projection))
 
     def subdivide(a, b, start, stop):
-        if b-a > .006:
+        if b-a > .002:
             midpoint = (a+b)*.5
             there = lens(midpoint)
-            if any(abs(m-(x+y)*.5) > .00022 for m,x,y in zip(there,start,stop)):
+            if (any(abs(m-(x+y)*.5) > .00022 for m,x,y in zip(there,start,stop)) or
+                    abs(pitch.at(b,_BASE_PITCH,hold=True)-pitch.at(a,_BASE_PITCH,hold=True)) > .3):
                 subdivide(a,midpoint,start,there)
                 subdivide(midpoint,b,there,stop)
                 return
@@ -361,7 +405,9 @@ def visual_controls(chart, bars, limit, play_end=0.):
                     continue
                 if name in ('Morphing2', 'Morphing3'):
                     name = 'split'
-                    x, y = max(0, min(1, x))*.25, max(0, min(1, y))*.25
+                    # Signed separation in lane widths. A negative interval
+                    # crosses the two pairs of keys instead of squeezing them.
+                    x, y = max(-4, min(4, x))*.25, max(-4, min(4, y))*.25
                 else:
                     unit = 1024 if name == 'LaneY' else 800
                     x, y = max(-1, min(1, x/unit)), max(-1, min(1, y/unit))

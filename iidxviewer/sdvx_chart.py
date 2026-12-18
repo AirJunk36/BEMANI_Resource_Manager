@@ -130,7 +130,7 @@ class Chart:
             fields = row.split(None, 2)
             if len(fields) < 2:
                 continue
-            if fields[1] in ('Tilt', 'CAM_RotX', 'CAM_Radi', 'BIL_RotZ'):
+            if fields[1] in ('Realize', 'Tilt', 'CAM_RotX', 'CAM_Radi', 'BIL_RotZ'):
                 self.camera_rows.append(row)
             elif fields[1] in ('LaneY', 'HudY', 'BAR', 'BAROFF', 'Morphing2', 'Morphing3', 'SpecialN'):
                 self.effect_rows.append(row)

@@ -33,6 +33,15 @@ func lowerBound(_ count: Int, _ matches: (Int) -> Bool) -> Int {
 struct ChartVisuals {
     var lane = 0.0, hud = 0.0, split = 0.0
     var tint: UInt32 = 0xffffffff, clear: UInt32 = 0
+
+    // LaneY translates the backing plane along the highway, leaving all
+    // playable objects in place. Return the edge in projected lane heights.
+    func laneCut(far:Double, travel:Double, behind:Double) -> Double {
+        let end = 1/travel
+        let offset = abs(lane)*(end-behind)
+        let z = max(behind,min(1,lane > 0 ? end-offset : behind+offset))
+        return 1-z/(far+(1-far)*z)
+    }
 }
 struct ChartCue: Decodable {
     let time: Double
@@ -42,7 +51,7 @@ struct ChartCue: Decodable {
 
 struct SDVXCameraView {
     var angle = 0.0, tilt = 0.0, deck = 0.0
-    var far = 0.17, width = 1.0, length = 1.0
+    var far = 0.17, width = 1.0, length = 1.0, travel = 1.0
 
     static func bounds(in height: Double, deck: Bool, position: Double, length: Double) -> (rail: Double, lane: Double) {
         let rail = height * (deck ? position/100 : 0.951)
@@ -159,12 +168,13 @@ final class ChartTimeline: Decodable {
         var view = SDVXCameraView(angle:roll.lane*radians,deck:roll.deck*radians)
         if !camera.isEmpty {
             let (a,b,p) = sample(camera,at:time)
-            if a.count == 6 && b.count == 6 {
+            if a.count >= 6 && b.count >= 6 {
                 func value(_ i: Int) -> Double { a[i]+p*(b[i]-a[i]) }
                 view.angle += value(1)*radians
                 view.tilt = value(2)*radians
                 view.deck += view.tilt
                 view.far = value(3); view.width = value(4); view.length = value(5)
+                if a.count > 6 && b.count > 6 { view.travel = value(6) }
             }
         }
         return view
@@ -670,11 +680,14 @@ final class ChartCanvas: NSView {
         let effects = sdvx && tuning.chartVisuals
         let fx = data.effects(at:position,enabled:effects)
         let hudShift = tuning.display.immersive ? fx.hud : 0
-        let fade = effects ? data.laneFade(at:position) : (body:1.0,edges:0.0)
+        var fade = effects ? data.laneFade(at:position) : (body:1.0,edges:0.0)
+        // At an edge-on view the plane collapses. Keep a finite working
+        // surface for clipping, while the console stays at the rail.
+        fade.body *= min(1,abs(view.length)/0.10)
         // The console's transparent top lip sits behind the judgement line.
         let viewport = SDVXCameraView.bounds(in:stageHeight,deck:deck,position:tuning.trackPosition,length:tuning.trackLength)
         let entrance = min(1,remaining/1.35)
-        let spanY = viewport.lane * view.length * (1-0.14*entrance*entrance)
+        let spanY = viewport.lane * max(0.10,abs(view.length)) * (1-0.14*entrance*entrance)
         let horizon = viewport.rail-spanY
         let hudHorizon = max(0,viewport.rail-viewport.lane)
         if sdvx {
@@ -726,8 +739,10 @@ final class ChartCanvas: NSView {
         let top = height * Double(tuning.top)/1000
         let bottom = cursor - height * Double(tuning.bottom)/1000
         let available = Double(bounds.width)-20
-        let laneWidth = Double(skin?["lane"]?.width ?? 540)/1080
-        let width = sdvx ? stageWidth*min(0.8,laneWidth)*view.width :
+        // The projected field spans 768 of 960 units at the rail. Without
+        // a lane texture draw only the 544-unit playable part of the field.
+        let laneWidth = skin?["lane"] == nil ? 544.0/960 : 768.0/960
+        let width = sdvx ? stageWidth*laneWidth*view.width :
             min(available,max(180,height*0.78) * (dual ? 2 : 1))
         let center = Double(bounds.midX), left = center-width/2
         let farRatio = sdvx ? view.far : 1
@@ -777,16 +792,21 @@ final class ChartCanvas: NSView {
             ctx.translateBy(x:-center,y:-axis)
         }
         let cameraPivot = field.midY-horizon
-        // Tilt the whole scene around the optical center. An authored turn
-        // pivots the lane near its far end; the rail stays on the controller.
+        // Keep the turn axis at the neutral horizon. The projected far end
+        // can move off screen when a VOX rotates a vertical lane.
         ctx.saveGState()
         rotatePlane(view.tilt,around:cameraPivot)
-        rotatePlane(view.angle-view.tilt,around:-height*0.08)
+        rotatePlane(view.angle-view.tilt,around:hudHorizon-horizon)
+        if view.length < 0 {
+            ctx.translateBy(x:0,y:2*cursor)
+            ctx.scaleBy(x:1,y:-1)
+        }
         let unit = stageWidth/1080
-        let extensionHeight = sdvx ? (deck ? Double(skin?["lane_mask"]?.height ?? 300)*unit :
+        let apron = sdvx ? (deck ? Double(skin?["lane_mask"]?.height ?? 300)*unit :
             max(0,stageHeight-viewport.rail)) : 0
+        let extensionHeight = min(apron,0.90*height/max(0.001,abs(1-farRatio)))
         let noteBottom = sdvx ? cursor+extensionHeight : bottom
-        let beat = data.beat(at:position), span = (sdvx ? 8 : 174000.0/36000) / tuning.speed(data)
+        let beat = data.beat(at:position), span = (sdvx ? 8*view.travel : 174000.0/36000) / tuning.speed(data)
         // Invert the same projection behind the rail, up to the visible
         // edge of the cabinet. The denominator stays positive past that edge.
         let behind = -extensionHeight*farRatio/(height+(1-farRatio)*extensionHeight)
@@ -794,19 +814,31 @@ final class ChartCanvas: NSView {
         let start = max(0,min(position-0.065,earlier)), end = data.seconds(atBeat:beat + span)
         func y(_ t: Double) -> Double {
             let z = (data.beat(at:t)-beat)/span
-            return cursor - height * (sdvx ? z/(farRatio+(1-farRatio)*max(behind,z)) : z)
+            return cursor - height * (sdvx ? z/(farRatio+(1-farRatio)*min(1,max(behind,z))) : z)
         }
         func laserContact(_ x:Double) -> (x:Double,y:Double) {
             (x,cursor)
         }
         func depth(_ row: Double) -> Double { sdvx ? 1-(1-farRatio)*(cursor-row)/height : 1 }
+        // The atlas already contains a taper. Above 90 degrees its wide
+        // end moves to the horizon. Mirror the same sample for lane and holds.
+        let reversed = farRatio > 1
+        let wideDepth = max(farRatio,depth(noteBottom))
+        let textureHeight = height*0.95*wideDepth/max(0.0005,abs(1-farRatio))
+        func tapered(_ image:CGImage, x:Double, width:Double, alpha:Double) {
+            if reversed { ctx.scaleBy(x:1,y:-1) }
+            texture(image,CGRect(x:x,y:(reversed ? 0 : noteBottom)-textureHeight,
+                                 width:width,height:textureHeight),opacity:alpha)
+            if reversed { ctx.scaleBy(x:1,y:-1) }
+        }
         func project(_ x: Double, _ y: Double) -> Double {
             sdvx ? center + (x-center)*depth(y) : x
         }
+        let separation = fx.split*0.5*(skin?["lane"] == nil ? 768.0/544 : 1)
         func edge(_ i: Int, end: Bool = false) -> Double {
-            let offset = i > 2 || (i == 2 && !end) ? fx.split : 0
-            let position = edges[i]*(1-fx.split)+offset
-            return sdvx && skin?["lane"] != nil ? left+width*(112+544*position)/768 : left+position*width
+            let right = i > 2 || (i == 2 && !end)
+            let position = sdvx && skin?["lane"] != nil ? (112+544*edges[i])/768 : edges[i]
+            return left+width*(position+(right ? separation : -separation))
         }
         func rect(_ color: NSColor, _ x: Double, _ y: Double, _ w: Double, _ h: Double, _ opacity: Double = 1) {
             guard w > 0, h > 0 else { return }
@@ -828,10 +860,17 @@ final class ChartCanvas: NSView {
         // LaneY withdraws the lane texture, revealing LANECLEARCOL behind
         // the keys. Its motion never changes note positions or the deck.
         let line = sdvx ? Self.lasers[0] : Self.caps[2]
-        let laneAlpha = fade.body * (1-min(1,abs(fx.lane)))
+        let laneAlpha = fade.body
         if fx.clear >> 24 != 0 {
             strip(NSColor(rgb:Int(fx.clear & 0xffffff)),left,left+width,0,cursor,
                   Double(fx.clear>>24)/255*fade.body)
+        }
+        ctx.saveGState()
+        if sdvx && fx.lane != 0 {
+            let cut = height*fx.laneCut(far:farRatio,travel:view.travel,behind:behind)
+            let startY = fx.lane > 0 ? cut : 0, endY = fx.lane > 0 ? noteBottom : cut
+            let clip = ctx.boundingBoxOfClipPath
+            ctx.clip(to:CGRect(x:clip.minX,y:startY,width:clip.width,height:max(0,endY-startY)))
         }
         if let lane = skin?["lane"] {
             let opacity = Double(fx.tint>>24)/255*laneAlpha
@@ -839,28 +878,26 @@ final class ChartCanvas: NSView {
             // Let the lane continue behind the knobs. The note clock and the
             // active hit line still stop at the original judgement point.
             let endY = sdvx ? noteBottom : cursor
-            let half = width*depth(endY)/2
-            ctx.clip(to:CGRect(x:center-half,y:0,width:half*2,height:endY))
-            let full = cursor*0.95*depth(endY)/(1-farRatio)
-            let laneRect = CGRect(x:center-half,y:endY-full,width:half*2,height:full)
+            let half = width*wideDepth/2
+            let extent = half*(1+abs(fx.split))
+            ctx.clip(to:CGRect(x:center-extent,y:0,width:extent*2,height:endY))
             func laneHalf(_ direction:Double) {
                 ctx.saveGState()
                 if direction != 0 {
-                    // Project each half through the same mapping as the keys.
-                    // The old screen-space mask left both internal dividers behind.
-                    let offset = direction*fx.split*width*272/768
+                    // Translate both halves in lane space. The spacing of
+                    // the dividers and keys within a half must stay fixed.
+                    let offset = direction*separation*width
                     let shear = offset*(1-farRatio)/height
-                    ctx.concatenate(CGAffineTransform(a:1-fx.split,b:0,c:shear,d:1,
-                        tx:center*fx.split+offset*depth(0),ty:0))
+                    ctx.concatenate(CGAffineTransform(a:1,b:0,c:shear,d:1,tx:offset*depth(0),ty:0))
                     ctx.clip(to:CGRect(x:direction < 0 ? center-half : center,y:0,width:half,height:endY))
                 }
-                texture(lane,laneRect,opacity:opacity)
+                tapered(lane,x:center-half,width:half*2,alpha:opacity)
                 if fx.tint & 0xffffff != 0xffffff {
                     strip(NSColor(rgb:Int(fx.tint & 0xffffff)),left,left+width,0,endY,opacity*0.45)
                 }
                 ctx.restoreGState()
             }
-            if fx.split > 0 { laneHalf(-1); laneHalf(1) }
+            if fx.split != 0 { laneHalf(-1); laneHalf(1) }
             else { laneHalf(0) }
             ctx.restoreGState()
         } else {
@@ -876,18 +913,19 @@ final class ChartCanvas: NSView {
                 }
             }
             if i > 0 { strip(.white,edge(i)-0.4,edge(i)+0.4,0,cursor,0.17) }
-            if i == 2 && fx.split > 0 {
+            if i == 2 && fx.split != 0 {
                 let mid = edge(i,end:true)
                 strip(.white,mid-0.4,mid+0.4,0,cursor,0.17)
             }
         }
         for side in 0...1 {
-            let a = side == 0 ? left - 4 : left + width
+            let a = side == 0 ? left-width*separation-4 : left+width*(1+separation)
             strip(.black,a,a+4,0,cursor)
             strip(sdvx ? Self.lasers[side] : .lightGray,a+0.5,a+3.5,0,cursor,0.82)
             strip(.white,a+1,a+2,0,cursor,0.7)
         }
         }
+        ctx.restoreGState()
         if sdvx, fade.edges > 0, skin?["lane"] != nil {
             for side in 0...1 {
                 let x = edge(side == 0 ? 0 : edges.count-1)
@@ -901,8 +939,8 @@ final class ChartCanvas: NSView {
         let authored = stage?.authoredDeck == true
         var active = 0
         ctx.saveGState()
-        ctx.clip(to:CGRect(x:sdvx ? center-width*depth(noteBottom) : 0,y:top,
-                           width:sdvx ? 2*width*depth(noteBottom) : bounds.width,
+        ctx.clip(to:CGRect(x:sdvx ? center-width*wideDepth : 0,y:top,
+                           width:sdvx ? 2*width*wideDepth : bounds.width,
                            height:max(0,noteBottom-top)+(!sdvx && tuning.bottom == 0 ? 3 : 0)))
         if fade.body < 1 {
             ctx.setAlpha(fade.body)
@@ -917,9 +955,9 @@ final class ChartCanvas: NSView {
         }
         func drawLine(_ row:Double) {
             if let line = skin?["line_01_shou"] {
-                let w = width*depth(row), h = max(1,w*0.021)
+                let w = width*depth(row)*(1+max(0,fx.split)), h = max(1,width*depth(row)*0.021)
                 texture(line,CGRect(x:center-w/2,y:row-h/2,width:w,height:h),opacity:0.84)
-            } else { strip(.white,left,left+width,row,row+1,0.42) }
+            } else { strip(.white,left-width*max(0,separation),left+width*(1+max(0,separation)),row,row+1,0.42) }
         }
         if position < 0 { drawBars(data.leadBars) }
         drawBars(effects ? data.effectBars ?? data.bars : data.bars)
@@ -928,8 +966,6 @@ final class ChartCanvas: NSView {
         // shear maps diagonal lasers to the same perspective as long notes.
         func band(_ image:CGImage,_ u:Double,_ v:Double,_ x0:Double,_ x1:Double,_ half:Double,_ alpha:Double,edge:Int=0) {
             guard v-u > 0.0001 else { return }
-            let scaleAtBottom = depth(noteBottom)
-            let full = height*0.95*scaleAtBottom/(1-farRatio)
             // CG rounds the outside of a fractional clip. Snap both copies
             // of a shared edge to the same scanline before drawing the band.
             var first = u, last = v
@@ -941,12 +977,12 @@ final class ChartCanvas: NSView {
             guard last > first else { return }
             ctx.saveGState()
             ctx.setShouldAntialias(false)
-            ctx.clip(to:CGRect(x:center-width,y:first,width:width*2,height:last-first))
+            ctx.clip(to:CGRect(x:center-width*wideDepth,y:first,width:width*2*wideDepth,height:last-first))
             ctx.setShouldAntialias(true)
             let slope = (x1-x0)/(v-u)
             ctx.concatenate(CGAffineTransform(a:edge<0 ? -1:1,b:0,c:slope,d:1,tx:x0-slope*u,ty:0))
-            let w = half*2*scaleAtBottom
-            texture(image,CGRect(x:edge==0 ? -w/2:0,y:noteBottom-full,width:w,height:full),opacity:alpha)
+            let w = half*2*wideDepth
+            tapered(image,x:edge==0 ? -w/2:0,width:w,alpha:alpha)
             ctx.restoreGState()
         }
         let notes = data.notes.visible(from:start,to:end)
@@ -1026,7 +1062,7 @@ final class ChartCanvas: NSView {
             let segments = data.lasers.visible(from:start,to:end)
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
             let plane = segments.isEmpty ? nil :
-                beginLasers(in:ctx,center:center,width:width*depth(noteBottom),height:noteBottom)
+                beginLasers(in:ctx,center:center,width:width*wideDepth,height:noteBottom)
             if let plane { ctx = plane.context }
             ctx.saveGState()
             ctx.setBlendMode(.plusLighter)
@@ -1210,7 +1246,7 @@ final class ChartCanvas: NSView {
             ctx.saveGState()
             ctx.setBlendMode(.multiply)
             texture(mask,CGRect(x:center-w/2,y:cursor,width:w,height:Double(mask.height)*unit),
-                    opacity:laneAlpha*max(0,cos(view.angle-view.deck)))
+                    opacity:laneAlpha*(1-min(1,abs(fx.lane)))*max(0,cos(view.angle-view.deck)))
             ctx.restoreGState()
         }
         if let image = stage?.deck {
