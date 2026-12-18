@@ -30,13 +30,13 @@ Open **Song details** below **Full song preview** in the package list. Choose an
 Open a full song and turn on **Chart preview**. The right panel controls the portrait view. It reads local, versioned resources and selects the newest available interface. Older installations can have only a lane or lack some animations. The viewer does not distribute playfield assets.
 
 - Adjust track movement, visual effects, audio effects, background, Live2D and NEMSYS separately. The automatic laser warning uses the animation's loop and exit labels. Its lead time is adjustable. On supported charts, **Immersive Live2D** lets a scene hide the information panels. Leave it off to keep the panels visible.
-- During a full spin the lanes turn independently. NEMSYS tilts independently and the judgment line stays attached. Turn off **Judgment line** to hide it without changing hit timing.
-- Held lasers alternate between the local contact and idle textures every 50 ms of chart time. A miss uses a separate texture. Preview and export use the same phase. Display brightness is calibrated from reference frames.
+- The chart controls the lane's pitch, distance and tilt. During a full spin the lanes turn separately from NEMSYS, and the judgment line stays attached to NEMSYS. Holds and lasers can extend below the line. Turn off **Judgment line** to hide it without changing hit timing.
+- Held lasers cycle between contact and idle textures every 50 ms, preserve the cabinet atlas colors, and keep a continuous texture position through curves. A miss uses a separate texture. Preview and export use the same phase.
 - Choose a fixed judgment or a random preset. Custom weights are normalized across enabled outcomes. **Reroll** generates another run. Seeking and changing score panels keep the same judgments.
 - The default panel shows the normal score, EX score and the EX gap from the maximum so far. Choose EX alone or hide the panel. The timeline preserves chip times and uses the local EX maximum, when available, to adjust the number of continuous ticks. These are simulated results. Hold and laser ticks, gauge recovery and some visual timings are estimates.
 - Choose the judgment position from OFF, LOWER, NORMAL, UPPER and UPPER+. EARLY/LATE and the millisecond offset have separate visibility settings. The simulated offset stays within the selected judgment window. BPM warnings indicate the direction of the next change.
 - Chart effects follow judgments. Missed holds and lasers drop their effects until the next successful tick. Turning off judgment text leaves scoring and audio active.
-- **ARS** switches an empty EXCESSIVE or MAXXIVE gauge to EFFECTIVE. Turn off automatic gauge control to set a value manually. Special gauges follow the selected interface. VARIATIVE offers ranks I through V.
+- **ARS** switches an empty EXCESSIVE gauge to EFFECTIVE, or MAXXIVE through EXCESSIVE to EFFECTIVE. Without ARS, the selected gauge never switches. Turn off automatic gauge control to set a value manually. Special gauges follow the selected interface. VARIATIVE offers ranks I through V.
 - **INFINITY TRACK** adds a configurable timer, challenge and retry settings. Choose or randomize the avatar, ID and rank. Search local player titles by name or ID, pick one at random, or hide the title. VF is editable.
 - On version 7, choose an ENJOY card with a navigator or a GACHI card with six editable radar values. Enter 0–250.00 or use **Copy chart radar**. The circle marks 100. Press Return or leave the field to apply changes.
 - Measure lines scroll during the intro. The background and chart continue moving through the ending. Normal clears and failures pause briefly before TRACK COMPLETE or TRACK CRASH. UC, PUC and S-PUC lead into TRACK COMPLETE after a short gap when available. The default voice fills in for a missing navigator clip. Pause, skip or disable either sequence. Looping waits for the ending. Version 5 uses its standard score panel for EX and its PUC animation for S-PUC.
@@ -73,13 +73,13 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 在完整乐曲里打开**谱面预览**，右栏可调整竖屏画面。界面默认选用本机最新一代的素材。部分旧版仅有轨道，或缺少个别动画。程序不附带游戏画面素材。
 
 - 轨道、谱面特效、音效、背景、Live2D 和 NEMSYS 可独立开关。旋钮预告按动画标签估算提前量，也可手动调整。部分谱面可开启**沉浸式Live2D**，让动画暂时隐藏信息面板。默认保留面板。
-- 整圈旋转时轨道单独转动，NEMSYS 独立摆动，判定线跟随机台。关闭**判定线**不影响判定时机。
-- 旋钮命中时，光条每隔 50 毫秒谱面时间切换一次贴图。漏接时显示另一张贴图。预览和导出按同一时间切换，亮度按参考画面校准。
+- 轨道的俯仰、距离和倾斜跟随谱面。整圈时轨道独立于 NEMSYS 转动，判定线跟随机台，长条和激光可延伸到线下。关闭**判定线**不影响判定时机。
+- 旋钮长押时，光条每隔 50 毫秒谱面时间切换一次原版贴图，弯道处保持纹理连续。漏接时显示专用贴图。预览和导出使用 HDD 原始颜色和相同状态。
 - 可选固定判定、随机预设或自定义。自定义会将勾选项的权重换算成百分比。点**重抽**生成新结果，拖进度或切换分数显示保留原判定。
 - 默认显示普通分数、EX 分数和距当前 EX 满分的差值，可切换为仅 EX 或关闭。程序保留短键时刻，按本机曲库记录的 EX 满分校准持续判定数。预览结果为模拟值，长押和激光计数、血量及部分特效时序为估算。
 - 判定位置有 OFF、LOWER、NORMAL、UPPER、UPPER+ 五档。EARLY/LATE 和毫秒数可分别开关。模拟的毫秒数限定在对应判定范围内。变速前会提示 BPM 升降方向。
 - 谱面音效跟随判定。长条或激光漏判时，音效中断，到下一次命中恢复。关闭判定文字仍保留计分和音效。
-- EXCESSIVE 和 MAXXIVE 可启用 **ARS**，归零后切到 EFFECTIVE。关闭自动血量即可手动调整。特殊血条按所选版本列出。VARIATIVE 可选 I 至 V 级。
+- EXCESSIVE 和 MAXXIVE 可启用 **ARS**：EXCESSIVE 归零后切到 EFFECTIVE，MAXXIVE 依次切到 EXCESSIVE、EFFECTIVE。未启用 ARS 时血条不切换。关闭自动血量即可手动调整。特殊血条按所选版本列出。VARIATIVE 可选 I 至 V 级。
 - **INFINITY TRACK** 可设置剩余时间、挑战目标和重试条件。头像、ID、段位可自选或随机，VF 可手填。称号支持按名称或编号搜索、随机选择和关闭。
 - 7 代资料卡可选带领航员的 ENJOY 或带雷达的 GACHI。六项数值可填 0–250.00，圆环对应 100，也可点**读取谱面雷达**。按回车或离开输入框提交。
 - 准备时小节线滚动，结算时背景和轨道继续移动。普通通关或失败稍后显示 TRACK COMPLETE 或 TRACK CRASH。素材齐全时，UC、PUC 和 S-PUC 后稍作停顿再显示 TRACK COMPLETE。缺少领航员语音时尝试默认语音。开场和结算均可暂停、跳过或关闭。循环时先播完结算。5 代用普通分数板显示 EX，用 PUC 动画显示 S-PUC。

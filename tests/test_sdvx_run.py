@@ -36,10 +36,38 @@ class RunTests(unittest.TestCase):
         for gauge in ['excessive','maxxive','permissive']:
             run = simulate(self.events,'custom',[0,0,0,50],gauge,ars=True)
             self.assertEqual(run['result'],'crash')
-            self.assertEqual(run['frames'][-1][2:8],[0,0,0,0,int(gauge!='permissive'),0])
+            stage = 0 if gauge == 'permissive' else 1 if gauge == 'excessive' else 2
+            self.assertEqual(run['frames'][-1][2:8],[0,0,0,0,stage,0])
         run = simulate(self.events,'custom',[1,1,0,0])
         self.assertEqual({e[1] for e in run['frames']},{0,1})
         self.assertEqual(run['frames'][-1][7],2000)
+
+    def test_ars_switches_maxxive_through_excessive_and_requires_opt_in(self):
+        errors = [(i*.02,i%6,True) for i in range(100)]
+        effective = simulate(errors,'custom',[0,0,0,1],'effective')
+        excessive = simulate(errors,'custom',[0,0,0,1],'excessive')
+        maxxive = simulate(errors,'custom',[0,0,0,1],'maxxive',ars=True)
+        first = next(i for i,frame in enumerate(maxxive['frames']) if frame[6] == 1)
+        second = next(i for i,frame in enumerate(maxxive['frames']) if frame[6] == 2)
+        self.assertLess(first,second)
+        self.assertAlmostEqual(maxxive['frames'][first][5],excessive['frames'][first][5])
+        self.assertAlmostEqual(maxxive['frames'][second][5],effective['frames'][second][5])
+        self.assertTrue(all(frame[6] == 0 for frame in simulate(errors,'custom',[0,0,0,1],'maxxive')['frames']))
+
+        for gauge in ('excessive','maxxive'):
+            regular = simulate(errors,'custom',[0,0,0,1],gauge,ars=False)
+            self.assertEqual(regular['result'],'crash')
+            self.assertFalse(any(frame[6] for frame in regular['frames']))
+
+            ars = simulate(errors,'custom',[0,0,0,1],gauge,ars=True)
+            switch = next(i for i,frame in enumerate(ars['frames']) if frame[6])
+            self.assertLess(switch,50)
+            if gauge == 'excessive':
+                self.assertEqual(ars['frames'][switch][6],1)
+                self.assertAlmostEqual(ars['frames'][switch][5],effective['frames'][switch][5])
+
+        unsupported = simulate(errors,'custom',[0,0,0,1],'permissive',ars=True)
+        self.assertFalse(any(frame[6] for frame in unsupported['frames']))
 
     def test_ex_deficit_chain_break_and_timing_share_the_same_grades(self):
         chips = [(i*.2,i%6,True) for i in range(1,201)]
@@ -68,10 +96,13 @@ class RunTests(unittest.TestCase):
 
     def test_variative_five_ranks_and_slam_weights(self):
         events = [(0,0,True),(.1,7,False),(.2,6,False)]
-        for rank,remaining in enumerate(((97,96,94),(94,92,86),(90,88,78),(85,81,66),(90,85,75)),1):
+        expected = ((97.5,96.875,94.375),(94,92.5,86.5),(90.5,88.125,78.625),
+                    (85,81.25,66.25),(90,85,75))
+        for rank,remaining in enumerate(expected,1):
             gauge = f'variative_{rank}'
             run = simulate(events,'custom',[0,0,0,1],gauge,slams={(.2,6)})
-            self.assertEqual(tuple(row[5] for row in run['frames']),remaining)
+            for actual,want in zip((row[5] for row in run['frames']),remaining):
+                self.assertAlmostEqual(actual,want)
             clear = simulate(self.events,'clear',gauge=gauge,seed=67)
             self.assertEqual(clear['result'],'complete')
             self.assertGreater(clear['frames'][-1][5],0)
@@ -80,7 +111,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(simulate(taps,'critical',gauge='variative_4')['result'],'perfect')
         self.assertEqual(simulate(taps,'near',gauge='variative_4')['result'],'crash')
         self.assertEqual(simulate(taps,'near',gauge='maxxive')['result'],'ultimate')
-        self.assertEqual(simulate(taps,'custom',[0,0,0,1],gauge='maxxive',ars=True)['frames'][4][5:7],[0,1])
+        self.assertEqual(simulate(taps,'custom',[0,0,0,1],gauge='maxxive',ars=True)['frames'][4][5:7],[55.0,1])
 
     @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional SDVX data')
     def test_slow_charts_use_the_scoring_grid_reported_by_the_database(self):

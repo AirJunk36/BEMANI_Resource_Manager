@@ -18,7 +18,9 @@ struct SDVXGauge: Codable, Equatable {
     var supportsARS: Bool { mode == "excessive" || mode == "maxxive" }
     mutating func update() {
         percent = min(100,max(0,percent.rounded()))
-        if supportsARS && ars && !automatic && percent == 0 { mode = "effective" }
+        if supportsARS && ars && !automatic && percent == 0 {
+            mode = mode == "maxxive" ? "excessive" : "effective"
+        }
     }
     func value(count: Int, total: Int) -> Int {
         guard automatic else { return Int(percent) }
@@ -706,8 +708,8 @@ final class SDVXHUD {
         let run = performance.run
         let row = run?.current(time)
         let count = run != nil ? Int(row?[2] ?? 0) : lowerBound(data.chain.count) { data.chain[$0] > time }
-        func coloredNumber(_ text:String, _ name:String, _ color:String, alpha:Double = 1) {
-            guard let r = box(name) else { return }
+        func coloredNumber(_ text:String, _ name:String, _ color:String, alpha:Double = 1, yOffset:Double = 0) {
+            guard let r = box(name)?.offsetBy(dx:0,dy:yOffset) else { return }
             var x = r.maxX
             let advance = name.hasPrefix("timing_ms") ? r.width/4.5 : r.height
             for c in text.reversed() {
@@ -718,6 +720,13 @@ final class SDVXHUD {
         }
         if combo {
             let style = tuning.display
+            let cueOffset:Double = switch style.judgementPosition {
+            case 2: 228
+            case 3: -1
+            case 4: -264
+            case 5: -489
+            default: 0
+            }
             let threshold = style.timing * style.milliseconds == 0 ? max(style.timing,style.milliseconds) : min(style.timing,style.milliseconds)
             let pulse = hud.layout["early_pulse"]
             let duration = pulse.map { Double(($0.count-1)/3)/$0[0] } ?? 1
@@ -731,7 +740,7 @@ final class SDVXHUD {
                 let age = time-hit[0], alpha = min(1,(duration-age)*10)
                 if word {
                     let key = early ? "early" : "late"
-                    if let rect = box(offset ? key+"_pair" : key) {
+                    if let rect = box(offset ? key+"_pair" : key)?.offsetBy(dx:0,dy:cueOffset) {
                         let label = key+"_"+color
                         if let curve = hud.layout[key+"_pulse"], curve.count >= 4 {
                             let f = min(curve.count-3,1+3*Int(age*curve[0]))
@@ -745,7 +754,7 @@ final class SDVXHUD {
                 }
                 if offset {
                     let ms = Int(abs(hit[2]))
-                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms",word ? "timing_ms_pair" : "timing_ms",color,alpha:alpha)
+                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms",word ? "timing_ms_pair" : "timing_ms",color,alpha:alpha,yOffset:cueOffset)
                 }
             }
             guard tuning.display.combo, count > 0 || version >= 5, let slot = box("count") else { return }
@@ -838,11 +847,22 @@ final class SDVXHUD {
             if panel == "score_ex" { digits(ex,"score_extra",hud["ex_small_0"] == nil ? "score_small_" : "ex_small_",5) }
         }
         var gauge = tuning.display.gauge
-        if gauge.automatic && row?[6] == 1 { gauge.mode = "effective" }
+        let arsEnabled = gauge.ars && gauge.supportsARS
+        let initialGauge = gauge.mode
+        if arsEnabled && gauge.automatic, let row {
+            let stage = Int(row[6])
+            if initialGauge == "maxxive" {
+                gauge.mode = stage >= 2 ? "effective" : stage == 1 ? "excessive" : initialGauge
+            } else if initialGauge == "excessive", stage >= 1 {
+                gauge.mode = "effective"
+            }
+        }
         if !gauge.mode.isEmpty, hud["gauge_"+gauge.mode] != nil {
-            let percent = gauge.automatic && row != nil ? Int(row![5]) : gauge.value(count:count,total:data.chain.count)
-            let fraction = Double(percent)/100
-            let ars = gauge.ars && gauge.supportsARS && hud["gauge_"+gauge.mode+"_ars"] != nil
+            let percent = gauge.automatic && row != nil
+                ? (run?.gauge(time,initial:initialGauge == "effective" ? 0 : 100) ?? row![5])
+                : Double(gauge.value(count:count,total:data.chain.count))
+            let fraction = percent/100
+            let ars = arsEnabled && gauge.mode != "effective" && hud["gauge_"+gauge.mode+"_ars"] != nil
             let mode = gauge.mode + (ars ? "_ars" : "")
             let fill = mode == "effective" && percent >= 70 ? "clear" : mode
             let key = "gauge_fill_" + (hud["gauge_fill_"+fill] == nil ? gauge.mode : fill)
@@ -859,7 +879,15 @@ final class SDVXHUD {
             }
             let offset = (1-fraction)*(box("gauge_travel")?.height ?? (version == 5 ? 496 : 500))
             if let tag = box("gauge_tag") { draw("gauge_tag",tag.offsetBy(dx:0,dy:offset)) }
-            number(String(percent),"gauge_number",offset:offset)
+            let gaugeText: String
+            if version >= 6 {
+                // The Exgate gauge formats its percent as %2d.%1d.
+                let tenths = Int(min(100,max(0,percent))*10+0.0000001)
+                gaugeText = "\(tenths/10).\(tenths%10)"
+            } else {
+                gaugeText = String(Int(percent.rounded(.down)))
+            }
+            number(gaugeText,"gauge_number",offset:offset)
         }
         profile.draw(tuning.display.profile,time:time,premium:tuning.display.track == 0,context:ctx)
         if tuning.display.speed {

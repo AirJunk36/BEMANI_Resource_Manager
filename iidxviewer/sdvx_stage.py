@@ -190,6 +190,10 @@ class _Clip:
         scene = self.drawing.scene
         draws = [d for d in scene.draws(frame)
                  if d.multiply[3] or d.add[3] or d.blend == 11]
+        if self.animation.name == 'mixxion':
+            # The post movie is shown over the game. Drop only the opaque
+            # reference matte; the crack and bullet sprites have real dark pixels.
+            draws = [d for d in draws if d.texture or not d.layer.endswith(':173/1:172/1:171')]
         state = size,draws,scene.masks
         if self.last_frame != state:
             self.image = self.drawing.render(frame,size,draws=draws)
@@ -326,6 +330,38 @@ def _background_labels(chart,main,marks):
             yield t,key,cue
 
 
+def _mixxion_labels(chart, marks):
+    for row in chart.post_effect_rows:
+        fields = row.split()
+        # The MixxioN archive binds post-effect movie slot 0,0 to `mixxion`.
+        if len(fields) < 7 or fields[3:6] != ['SetFrameLabel','0','0']:
+            continue
+        cue = fields[6].casefold()
+        if cue in marks:
+            try:
+                yield chart.seconds(chart.tick(fields[0])), 'mixxion', cue
+            except (ValueError, OverflowError):
+                continue
+
+
+def _foreground_frame(marks, cue, elapsed, fps, length):
+    if cue not in marks:
+        return None
+    start = marks[cue]
+    loop = marks.get(cue+'_loop')
+    boundaries = [i for label,i in marks.items() if i>start and not label.endswith('_end')]
+    stop = marks.get(cue+'_end',min(boundaries,default=length))
+    frame = start+int(max(0,elapsed)*fps+1e-7)
+    if frame < min(stop,length):
+        return frame
+    if loop is not None:
+        # Keep cycling inside the matching hold, never back to the impact.
+        end = min((i for i in boundaries if loop<i<length),default=length)
+        if loop < end:
+            return loop + (frame-loop) % (end-loop)
+    return None
+
+
 class _Backdrop:
     def __init__(self, path, chart, gpu):
         from .resources import open_package
@@ -346,7 +382,10 @@ class _Backdrop:
             raise ValueError('未找到背景动画')
         self.marks = {k: {name.casefold(): f for f, name in v.timeline.labels} for k, v in self.roots.items()}
         self.main = _background_root(self.roots,path.stem)
-        self.labels = sorted(_background_labels(chart,self.main,self.marks),key=lambda e:e[0])
+        self.labels = list(_background_labels(chart,self.main,self.marks))
+        if 'mixxion' in self.marks:
+            self.labels.extend(_mixxion_labels(chart,self.marks['mixxion']))
+        self.labels.sort(key=lambda e:e[0])
         self.underlay = None
         # Planet 20 is an EXBG overlay. Its NON segment is transparent,
         # and the planets in IN1 are cued partway through the music.
@@ -375,11 +414,8 @@ class _Backdrop:
         # Published duration may include nested sprites which outlive the
         # controlled root (e.g. 7,200 vs 1,560 frames in VN26's clear FX).
         marks, fps, length = self.marks[key], anim.movie.fps, len(anim.timeline.frames)
-        if key == 'cutline':
-            # Kureha's two slashes stop at independent *_end labels.
-            if cue not in marks or when*fps >= marks.get(cue+'_end',length)-marks[cue]:
-                return
-        frame = _cue_frame(marks, cue, when, fps, length)
+        frame = (_foreground_frame if key in ('cutline','cutin','mixxion')
+                 else _cue_frame)(marks, cue, when, fps, length)
         if frame is None:
             return
         if key not in self.clips:
@@ -487,6 +523,11 @@ class _Backdrop:
             show('bg_on_raindrop','')
         show(self.actor,'')
         show(self.overlay,'ex2')
+        if self.overlay=='bg_mixxion_eff':
+            if 'mixxion' in active:
+                self.foreground = self._frame(rect,'mixxion',*active['mixxion'])
+            if self.foreground is None and 'ex3' in active:
+                self.foreground = self._frame(rect,'cutin',*active['ex3'])
         if 'bg_1and2' in self.roots:
             show('bg_1and2','ex2')
         if 'bg_grace_on' in self.roots:
@@ -837,6 +878,7 @@ class Stage:
         root = _data_root(audio)/'graphics'
         vox = read_chart(chart)
         self.visuals = bool(request.get('visuals',True))
+        self.post = None
         self.width = min(1080 if movie else 720,max(180,int(request.get('width',432))))
         self.height = round(self.width*16/9)
         bg, model = request.get('background',''), request.get('model','')
@@ -849,6 +891,9 @@ class Stage:
         if bg in catalog['backgrounds']:
             try:
                 self.bg = _Backdrop(root/'game_bg'/(bg+'.ifs'),vox,self.gpu)
+                if self.bg.overlay == 'bg_mixxion_eff':
+                    from .sdvx_post import PostEffects
+                    self.post = PostEffects(vox)
             except Exception as exc:
                 self.warnings.append(str(exc))
         self.cast_exit = None
@@ -912,6 +957,8 @@ class Stage:
                     self.cast.draw(painter,t,self.visuals,self.actor_scale,self.actor_offset)
         finally:
             painter.end()
+        if self.visuals and self.post:
+            self.post.apply(out,t)
         self.frame_key=key
         return out
 

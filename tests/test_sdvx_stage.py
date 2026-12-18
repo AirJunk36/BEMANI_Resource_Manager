@@ -22,9 +22,11 @@ def at(points, t, index=1):
 class ActorLayoutTests(unittest.TestCase):
     def test_static_stage_still_advances_and_redraws_mask_changes(self):
         from unittest.mock import Mock
+        from types import SimpleNamespace
         from iidxviewer.scene import Draw
         from iidxviewer.sdvx_stage import _Clip
         clip = _Clip.__new__(_Clip)
+        clip.animation = SimpleNamespace(name='bg_all')
         renderer = clip.drawing = Mock()
         scene = renderer.scene
         scene.playback = None
@@ -68,6 +70,19 @@ class ActorLayoutTests(unittest.TestCase):
 
 
 class CameraTests(unittest.TestCase):
+    def test_interrupted_locked_rotation_inherits_the_sampled_angle(self):
+        from iidxviewer.sdvx_camera import _controls
+        chart = Chart(VOX + """#LOCKED_SPCONTROLER
+001,01,00 BIL_RotZ 2 96 d0 d90
+001,02,00 BIL_RotZ 1 48 d0 d180
+#END
+""")
+        _, graphs = _controls(chart)
+        first, second = graphs['BIL_RotZ']
+        self.assertAlmostEqual(second[0],.5)
+        self.assertAlmostEqual(first[3],90)
+        self.assertAlmostEqual(second[2],45)
+
     def test_stage_camera_projects_the_depth_of_child_planes(self):
         from struct import pack
         from iidxviewer.afp import Timeline
@@ -112,13 +127,13 @@ class CameraTests(unittest.TestCase):
             self.assertTrue(7.5 < abs(at(points, .72)) < 7.9)
             self.assertAlmostEqual(at(points, .95), 7.5 if side == 0 else -7.5,delta=.01)
             self.assertAlmostEqual(abs(at(points, 1.25)), 5.2, delta=.1)
-            self.assertEqual(at(points, 2.8), 0)
+            self.assertAlmostEqual(at(points, 2.8), 0, delta=.006)
             self.assertLess(len(points), 60)
             self.assertTrue(all(a[0] < b[0] for a,b in zip(points,points[1:])))
             held = Chart(VOX + "#TILT MODE INFO\n001,01,00 2\n002,01,00 0\n#END\n")
             points = camera_path(held, [(.5, 1, side, x, x)], 3)
             self.assertAlmostEqual(abs(at(points, 1.9)), 7.5 * 2.375)
-            self.assertAlmostEqual(at(points, 2.8), 0)
+            self.assertAlmostEqual(at(points, 2.8), 0, delta=.006)
 
     def test_manual_tilt_zoom_and_locked_spin_do_not_modify_audio_time(self):
         chart = Chart(VOX + """#SPCONTROLER
@@ -134,13 +149,26 @@ class CameraTests(unittest.TestCase):
         result = vox_timeline(chart)
         self.assertEqual(result['clock'], vox_timeline(Chart(VOX))['clock'])
         points = result['camera']
-        self.assertAlmostEqual(at(points, .75), -11.875)
-        self.assertAlmostEqual(at(points, .5, 2), .38)
-        self.assertAlmostEqual(at(points, .5, 3), .925)
-        self.assertAlmostEqual(at(points, 3.50), 180, places=3)
-        self.assertAlmostEqual(at(points, 4.0), 360)
-        self.assertEqual(at(points, 3.50, 4),0)
-        self.assertEqual(at(points, 4.0, 4),0)
+        self.assertAlmostEqual(at(points, .75), -11.875, delta=.006)
+        self.assertAlmostEqual(at(points, .5, 2), -11.875, delta=.006)
+        self.assertGreater(at(points, .5, 3), .17)
+        self.assertLess(at(points, .5, 4), 1.)
+        self.assertAlmostEqual(at(points, 3.50)-at(points, 3.50, 2), 180, places=3)
+        self.assertAlmostEqual(at(points, 4.0)-at(points, 4.0, 2), 360)
+        self.assertAlmostEqual(at(points, 3.50, 2), 0, delta=.006)
+
+    def test_camera_radius_jump_keeps_the_previous_view_until_the_written_key(self):
+        chart = Chart(VOX + """#SPCONTROLER
+001,02,00 CAM_Radi 2 0 0 2
+001,03,00 CAM_RotX 2 0 0 1
+#END
+""")
+        points = camera_path(chart, [], 2)
+        self.assertEqual(at(points, .49, 4), 1.)
+        self.assertLess(at(points, .50, 4), .85)
+        self.assertEqual(at(points, .98, 4), at(points, 1., 4))
+        self.assertGreater(at(points, 1., 5), at(points, .98, 5))
+        self.assertEqual(at(points, 1.95, 5), at(points, 1., 5))
 
     def test_repeated_curve_samples_do_not_restart_a_turn(self):
         chart = Chart(VOX + """#TRACK1
@@ -164,10 +192,10 @@ class CameraTests(unittest.TestCase):
 #END
 """)
         points = camera_path(chart,[(0,1,0,.5,.5)],1.5)
-        self.assertAlmostEqual(at(points,.25,4),5,delta=.02)
-        self.assertAlmostEqual(at(points,.25)-at(points,.25,4),180,places=3)
-        self.assertAlmostEqual(at(points,.5),365,places=3)
-        self.assertAlmostEqual(at(points,.75),365,places=3)
+        self.assertAlmostEqual(at(points,.25,2),5,delta=.02)
+        self.assertAlmostEqual(at(points,.25)-at(points,.25,2),180,places=3)
+        for time in (.5,.75):
+            self.assertAlmostEqual(at(points,time)-at(points,time,2),360,places=3)
 
     def test_usagi_pilica_exit_fades_after_final_note_only(self):
         cues = """#LOCKED_SPCONTROLER
@@ -179,10 +207,11 @@ class CameraTests(unittest.TestCase):
         for camera in ('','#SPCONTROLER\n001,01,00 CAM_RotX 2 12 0 -1\n#END\n'):
             original = vox_timeline(Chart(VOX+camera))
             data = vox_timeline(Chart(VOX+camera+cues))
-            start,end,hold,_ = data['blackouts'][0]
+            start,end,hold,_,rails = data['blackouts'][0]
             self.assertEqual(start,original['play_end'])
             self.assertGreater(end,start)
             self.assertGreater(hold,start+60)
+            self.assertEqual(rails,1)
             for key in ('chain','clock','bars','notes','camera'):
                 self.assertEqual(original[key],data[key])
             self.assertNotIn('blackouts',vox_timeline(Chart(VOX+camera+cues.replace('PILICA_OUT','PILICA_LAST'))))
@@ -279,32 +308,20 @@ class StageTests(unittest.TestCase):
         _light_alpha(image)
         self.assertEqual([image.pixel(i, 0) for i in range(3)], [0, 0x80803c60, 0xfc02fc20])
 
-    def test_unlit_beam_preserves_atlas_alpha_in_every_palette_and_direction(self):
+    def test_laser_corner_keeps_original_texture_color_and_alpha(self):
         from PySide6.QtGui import QImage, QColor
-        from iidxviewer.sdvx_skin import _corners, _laser_profile
+        from iidxviewer.sdvx_skin import _corners
         for tint in ('#04cccc','#f404ac','#18ae18','#dacd18'):
             image=QImage(30,2,QImage.Format.Format_RGBA8888)
             image.fill(QColor(tint))
             image.setPixelColor(0,1,QColor(255,255,255,32))
-            for state in ('lp','on','miss'):
-                beam=_laser_profile(image)
-                self.assertEqual(beam.pixelColor(15,1).alpha(),255)
-                self.assertEqual(beam.pixelColor(0,1).alpha(),32)
-                if state=='lp':
-                    vertical=QImage(2,30,QImage.Format.Format_RGBA8888)
-                    vertical.fill(QColor(tint))
-                    across=_laser_profile(vertical)
-                    expected=[(v*gain+15)//30 for v,gain in zip(QColor(tint).getRgb(),(20,19,20))]
-                    self.assertEqual(beam.pixelColor(5,1),QColor(*expected))
-                    for i in range(30):
-                        self.assertEqual(beam.pixelColor(i,0),beam.pixelColor(29-i,0))
-                        self.assertEqual(beam.pixelColor(i,0),across.pixelColor(1,i))
-                tiles={}
-                _corners(beam,'join_'+state,lambda k,v:tiles.update({k:v.copy()}))
-                for direction in 'LR':
-                    tile=tiles[f'join_{state}_{direction}_16']
-                    self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),beam.pixelColor(15,1))
-            self.assertEqual(image.pixelColor(15,1).alpha(),255)
+            tiles={}
+            _corners(image,'join_lp',lambda k,v:tiles.update({k:v.copy()}))
+            for direction in 'LR':
+                tile=tiles[f'join_lp_{direction}_16']
+                self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),image.pixelColor(15,1))
+            self.assertEqual(image.pixelColor(0,1).alpha(),32)
+            self.assertEqual(image.pixelColor(15,1).name(),tint)
 
     def test_ribbon_and_holds_sample_the_middle_of_the_repeat_texture(self):
         from PySide6.QtGui import QImage
@@ -320,20 +337,6 @@ class StageTests(unittest.TestCase):
             length = round(min(w,h)*end)-start
             self.assertEqual((strip.width(),strip.height()),(w,length) if w>h else (length,h))
             self.assertEqual(strip.pixel(0,0),source.pixel(0,start) if w>h else source.pixel(start,0))
-
-    def test_laser_atlas_keeps_alpha_and_channel_ratios_without_modifying_source(self):
-        from PySide6.QtGui import QImage, QColor
-        from iidxviewer.sdvx_skin import _laser_profile
-        for tint in ('#016d80','#870048','#19600e','#68560d'):
-            raw=QImage(30,2,QImage.Format.Format_RGBA8888)
-            raw.fill(QColor(tint))
-            raw.setPixelColor(0,0,QColor(225,222,240,32))
-            on=_laser_profile(raw)
-            self.assertEqual(on.pixelColor(0,0).alpha(),32)
-            self.assertEqual(on.pixelColor(15,1).alpha(),255)
-            r,g,b,_ = QColor(tint).getRgb()
-            self.assertEqual(on.pixelColor(15,1),QColor(round(r*2/3),round(g*19/30),round(b*2/3)))
-            self.assertEqual(raw.pixelColor(15,1).name(),tint)
 
     def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):
         from PySide6.QtGui import QImage

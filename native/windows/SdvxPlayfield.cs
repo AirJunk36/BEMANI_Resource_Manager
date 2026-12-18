@@ -7,13 +7,13 @@ namespace IIDXResourceViewer;
 
 internal sealed partial class SdvxStage
 {
-    // The lane extension spins behind the rail, controller and lights.
     // Song information and the two VOL notices are in screen coordinates.
     internal readonly Canvas Impacts=new() { IsHitTestVisible=false };
     internal readonly Canvas Front=new() { IsHitTestVisible=false }, Hints=new() { IsHitTestVisible=false };
-    private readonly Image shade=Layer(), tailLeft=Layer(), tailRight=Layer();
-    private readonly RectangleGeometry progressClip=new(),leftClip=new(),rightClip=new();
+    private readonly Image shade=Layer();
+    private readonly RectangleGeometry progressClip=new();
     private readonly Border bed=new() { Background=new SolidColorBrush(Microsoft.UI.Colors.Black) };
+    private readonly Border fallbackRail=new() { Background=new SolidColorBrush(Microsoft.UI.Colors.LightCyan) };
     private readonly Image[] notices=[Layer(),Layer()],pointers=[Layer(),Layer()],
         rings=[Layer(),Layer()],glows=[Layer(),Layer()],flares=[Layer(),Layer()],
         spins=[Layer(),Layer()],slams=[Layer(),Layer()],releases=[Layer(),Layer()];
@@ -36,7 +36,6 @@ internal sealed partial class SdvxStage
     private readonly Dictionary<Image,WriteableBitmap> frameBuffers=new();
     private readonly Dictionary<string,WriteableBitmap> lights=new();
     private double center,lineY,unit;
-    private (double Width,double Height,double Far,double Split,uint Tint) previousTail;
 
     private static void Place(FrameworkElement view,double x,double y,double width,double height) {
         Canvas.SetLeft(view,x); Canvas.SetTop(view,y);
@@ -44,11 +43,9 @@ internal sealed partial class SdvxStage
     }
 
     private void InstallField(SdvxSkin? skin) {
-        tailLeft.Source=tailRight.Source=skin?["lane"]?.Image();
         shade.Source=skin?["lane_mask"]?.Image();
         judgement.Source=null;
         foreach (var image in sweeps) { image.Source=null; image.Tag=null; }
-        previousTail=default;
         lights.Clear();
         foreach (var group in new[]{glows,flares,rings,pointers,flashes,notices,spins,slams,releases,words,deckLights})
             foreach (var image in group) { image.Source=null; image.Tag=null; }
@@ -63,9 +60,7 @@ internal sealed partial class SdvxStage
     internal void Arrange(double w,double h,ChartTuning tuning) {
         if (Overlay.Children.Count==0) {
             progress.Clip=progressClip;
-            tailLeft.Clip=leftClip; tailRight.Clip=rightClip;
             foreach (var item in new FrameworkElement[]{monitor,logo,bed,progress,title,track}) Overlay.Children.Add(item);
-            Controller.Children.Add(tailLeft); Controller.Children.Add(tailRight);
             Front.Children.Add(shade);
             Front.Children.Add(console);
             foreach (var key in deckLights) Front.Children.Add(key);
@@ -74,23 +69,24 @@ internal sealed partial class SdvxStage
             foreach (var group in new[]{releases,slams})
                 foreach (var image in group) Front.Children.Add(image);
             Front.Children.Add(judgement);
+            Front.Children.Add(fallbackRail);
             Front.Children.Add(railLights);
             foreach (var group in new[]{rings,glows,flares,spins,pointers})
                 foreach (var image in group) Front.Children.Add(image);
             foreach (var hint in notices) Hints.Children.Add(hint);
             Hints.Children.Add(hud);
             Hints.Children.Add(profileLayer);
-            Controller.RenderTransform=laneCamera;
             Impacts.RenderTransform=impactCamera;
             Front.RenderTransform=deckCamera;
         }
         unit=w/1080; center=w/2;
         hudScale.ScaleX=hudScale.ScaleY=unit;
         Transition.Width=w; Transition.Height=h;
-        double anchor=HasDeck ? tuning.TrackPosition/100 : .75;
-        double top=Math.Max(0,h*(anchor-tuning.TrackLength/100));
-        lineY=HasDeck ? h*anchor : h-24;
-        laneCamera.CenterX=impactCamera.CenterX=deckCamera.CenterX=center;
+        var (line,lane)=SdvxCameraView.Bounds(h,HasDeck,tuning.TrackPosition,tuning.TrackLength);
+        double top=Math.Max(0,line-lane);
+        lineY=line;
+        impactCamera.CenterX=deckCamera.CenterX=center;
+        impactCamera.CenterY=deckCamera.CenterY=h*.5;
         double banner=Math.Min(top,Skin?["gamehud_top"] is {} cap ? w*cap.Height/cap.Width : h*.166);
         Place(monitor,0,0,w,banner);
         double logoWidth=banner>45 ? Math.Min(w,(banner-26)*5.36) : 0;
@@ -125,52 +121,16 @@ internal sealed partial class SdvxStage
         }
         string rail=HasDeck && lights.ContainsKey("judgement") ? "judgement" : "hantei_line01";
         judgement.Source=tuning.Display.ShowRail ? lights.GetValueOrDefault(rail) : null;
+        fallbackRail.Visibility=tuning.Display.ShowRail && judgement.Source is null ? Visibility.Visible : Visibility.Collapsed;
         if (Skin?[rail] is {} marker) {
-            double span=rail=="judgement" ? marker.Width*unit : w*1.10;
+            double span=rail=="judgement" ? marker.Width*unit : Math.Min(w*1.16,w*(Skin?["lane"]?.Width ?? 540)/1080d*2.20);
             double thick=span*marker.Height/marker.Width;
             Place(judgement,center-span/2,lineY-thick/2,span,thick);
         }
-        shade.Visibility=tailLeft.Visibility=tailRight.Visibility=HasDeck ? Visibility.Visible : Visibility.Collapsed;
+        else Place(fallbackRail,center-w*.25,lineY-1,w*.5,2);
+        shade.Visibility=HasDeck ? Visibility.Visible : Visibility.Collapsed;
         if (Skin?["lane_mask"] is {} mask)
             Place(shade,center-mask.Width*unit/2,lineY,mask.Width*unit,mask.Height*unit);
-        previousTail=default;
-    }
-
-    private void LaneTail(double width,double height,double far,ChartVisuals visual,double laneAlpha) {
-        if (!HasDeck || tailLeft.Source is null) return;
-        double opacity=(visual.Tint>>24)/255d*laneAlpha*(1-Math.Min(1,Math.Abs(visual.Lane)));
-        if (tailLeft.Opacity!=opacity) tailLeft.Opacity=tailRight.Opacity=opacity;
-        double mask=opacity*Math.Max(0,Math.Cos((laneCamera.Rotation-deckCamera.Rotation)*Math.PI/180));
-        if (shade.Opacity!=mask) shade.Opacity=mask;
-        var state=(width,height,far,visual.Split,visual.Tint);
-        if (state==previousTail) return;
-        previousTail=state;
-        double extra=(Skin?["lane_mask"]?.Height ?? 300)*unit;
-        double depth=1+(1-far)*extra/height;
-        double wide=width*depth,full=height*.95*depth/(1-far);
-        double half=wide*(1-visual.Split)/2;
-        double gap=width*(272d/768)*visual.Split;
-        Place(tailLeft,center-half-gap,lineY+extra-full,2*half,full);
-        Place(tailRight,center-half+gap,lineY+extra-full,2*half,full);
-        double skew=Math.Atan(gap*(1-far)/height)*180/Math.PI;
-        tailLeft.RenderTransform=new SkewTransform { CenterY=full-extra,AngleX=-skew };
-        tailRight.RenderTransform=new SkewTransform { CenterY=full-extra,AngleX=skew };
-        leftClip.Rect=new(0,full-extra,half,extra);
-        rightClip.Rect=new(half,full-extra,half,extra);
-    }
-
-    // The two ends of the unrolled lane move equally and oppositely
-    // under automatic tilt. The lane spins about the top, the deck about the rail.
-    internal void Transform(double lane,double deck,double height,double dx,double dy) {
-        static void SetPose(CompositeTransform camera,double pivot,double x,double y,double angle) {
-            if (camera.CenterY!=pivot) camera.CenterY=pivot;
-            if (camera.TranslateX!=x) camera.TranslateX=x;
-            if (camera.TranslateY!=y) camera.TranslateY=y;
-            if (camera.Rotation!=angle) camera.Rotation=angle;
-        }
-        SetPose(laneCamera,lineY-height,dx,dy,lane);
-        SetPose(impactCamera,lineY-height,dx,dy,lane);
-        SetPose(deckCamera,lineY,-dx,-dy,deck);
     }
 
     // Bind a reusable bitmap per light. The atlas may contain hundreds of
@@ -187,7 +147,7 @@ internal sealed partial class SdvxStage
     }
 
     private void Light(Image view,string? key,double x,double w,double anchor,double alpha=1,
-                       double height=0,bool mirror=false,SdvxSkin.Sprite? source=null) {
+                       double height=0,bool mirror=false,SdvxSkin.Sprite? source=null,double shiftY=0) {
         if (Show(view,key,source) is not {} sprite) return;
         double h=height>0 ? height : w*sprite.PixelHeight/sprite.PixelWidth;
         // Keep the image's layout size stable as the effect pulses or flips.
@@ -199,14 +159,14 @@ internal sealed partial class SdvxStage
         offset.ScaleX=signed/sprite.PixelWidth;
         offset.ScaleY=h/sprite.PixelHeight;
         offset.TranslateX=x-signed/2;
-        offset.TranslateY=lineY-h*anchor;
+        offset.TranslateY=lineY+shiftY-h*anchor;
         if (view.Opacity!=alpha) view.Opacity=alpha;
     }
 
-    private void Impact(Image view,string? key,double x,double shift=0,bool flip=false,int side=0,int color=-1) {
+    private void Impact(Image view,string? key,double x,double shift=0,bool flip=false,int side=0,int color=-1,double shiftY=0) {
         if (key is not null && Skin?.Layout.GetValueOrDefault(key) is [double left,double top,double w,double h,double opacity] && h>0)
             Light(view,color<0 ? key : key+"_"+color,x+(left+w/2)*unit,w*unit,-(top+shift)/h,opacity,h*unit,flip,
-                  color<0 ? null : Skin.NoticeFrame(key,side,color));
+                  color<0 ? null : Skin.NoticeFrame(key,side,color),shiftY);
         else Show(view,null);
     }
 
@@ -229,9 +189,11 @@ internal sealed partial class SdvxStage
     }
 
     internal void DrawField(ChartTimeline data,ChartTuning tuning,ChartTrack notes,ChartTrack lasers,
-        int[] slots,double time,double width,double height,double far,ChartVisuals visual,double laneAlpha=1) {
+        int[] slots,double time,double width,SdvxCameraView view,ChartVisuals visual,double laneAlpha=1) {
+        if (deckCamera.Angle!=view.Deck) deckCamera.Angle=impactCamera.Angle=view.Deck;
+        double mask=laneAlpha*(1-Math.Min(1,Math.Abs(visual.Lane)))*Math.Max(0,Math.Cos((view.Angle-view.Deck)*Math.PI/180));
+        if (shade.Opacity!=mask) shade.Opacity=mask;
         if (Skin is null) return;
-        LaneTail(width,height,far,visual,laneAlpha);
         bool enabled=tuning.ChartVisuals;
         DrawButtons(notes,slots,time,enabled);
         Span<int> pending=stackalloc int[2] { -1,-1 };
@@ -306,10 +268,11 @@ internal sealed partial class SdvxStage
         for (int i=sweepCount;i<sweeps.Count;i++) Show(sweeps[i],null);
         double deckUnit=unit*tuning.DeckSize/100;
         double travel=width*(1-2*ChartSurface.LaserHalfWidth);
+        double Contact(double position)=>center+travel*(position-.5);
         for (int side=0;side<2;side++) {
             int color=tuning.Lasers[side];
             bool on=!double.IsNaN(positions[side]);
-            double x=center+travel*(positions[side]-.5);
+            double x=Contact(positions[side]);
             double start=0;
             if (on && data.Laser_starts is {} chains && side<chains.Length) {
                 var heads=chains[side];
@@ -339,7 +302,7 @@ internal sealed partial class SdvxStage
             Light(rings[side],on && HasDeck && deckParts?[6+side] is null ? (side==0 ? "io_eff_wa_l_10" : "io_eff_wa_R_10") : null,
                 center+(side==0 ? -420 : 420)*deckUnit,352*deckUnit,72d/302);
             int turn=turnFrames[side];
-            double corner=center+travel*(turns[side]-.5);
+            double corner=Contact(turns[side]);
             string? turnKey=turn>=0 ? slamKeys[side][turn] : null;
             if (vivid) Light(slams[side],turnKey is null ? null : turnKey+"_"+color,corner,550*unit,.5,
                              height:400*unit,source:turnKey is null ? null : Skin.NoticeFrame(turnKey,side,color));
@@ -358,7 +321,7 @@ internal sealed partial class SdvxStage
                     int frame=(int)((time-end[0])*120);
                     if ((uint)frame<50 && run?.Missed(side+6,end[0])!=true) {
                         tail=releaseKeys[side][frame];
-                        releaseX=center+travel*(end[1]-.5);
+                        releaseX=Contact(end[1]);
                     }
                 }
             }

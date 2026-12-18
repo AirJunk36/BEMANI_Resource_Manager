@@ -64,6 +64,19 @@ internal sealed record SdvxRun(double[][] Frames,string Result,int Max_ex,double
         int i=After(time);
         return i==0 ? null : Frames[i-1];
     }
+    internal double Gauge(double time,double initial) {
+        int end=After(time);
+        if (end==0) return initial;
+        int start=After(time-.12);
+        double value=start>0 ? Frames[start-1][5] : initial;
+        for (int i=start;i<end;i++) {
+            double before=i>0 ? Frames[i-1][5] : initial;
+            double age=Math.Clamp((time-Frames[i][0])/.12,0,1);
+            double eased=age*age*(3-2*age);
+            value+=(Frames[i][5]-before)*eased;
+        }
+        return Math.Clamp(value,0,100);
+    }
     internal double[]? Feedback(double time,int threshold,double duration) {
         if (threshold<=0 || Timing is not {} timing) return null;
         int low=0,high=timing.Length;

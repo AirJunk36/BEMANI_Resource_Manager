@@ -20,7 +20,7 @@ struct SDVXAudioRun: Equatable {
               (r.mode == "custom" && (r.weights.last ?? 0) > 0) else { return nil }
         random = r
         gauge = display.gauge.simulation
-        ars = display.gauge.ars
+        ars = display.gauge.ars && display.gauge.supportsARS
     }
     var key: String { "\(random.mode)/\(random.seed)/\(random.weights)/\(gauge)/\(ars)" }
     var request: [String:Any] {
@@ -106,6 +106,19 @@ struct SDVXRun: Decodable {
         let index = lowerBound(frames.count) { frames[$0][0] > seconds }
         return index > 0 ? frames[index-1] : nil
     }
+    func gauge(_ seconds:Double, initial:Double) -> Double {
+        let end = lowerBound(frames.count) { frames[$0][0] > seconds }
+        guard end > 0 else { return initial }
+        let start = lowerBound(end) { frames[$0][0] >= seconds-0.12 }
+        var value = start > 0 ? frames[start-1][5] : initial
+        for i in start..<end {
+            let before = i > 0 ? frames[i-1][5] : initial
+            let age = min(1,max(0,(seconds-frames[i][0])/0.12))
+            let eased = age*age*(3-2*age)
+            value += (frames[i][5]-before)*eased
+        }
+        return min(100,max(0,value))
+    }
     func outcome(_ seconds:Double, lane:Int, fallback:String) -> String {
         if missed(lane,at:seconds) { return "error" }
         let start = lowerBound(frames.count) { frames[$0][0] >= seconds-0.0001 }
@@ -133,9 +146,11 @@ struct SDVXRun: Decodable {
     func load(_ data: ChartTimeline, display:ChartTuning.Display, view:ChartCanvas) {
         guard let worker = data.skinCore, let path = data.stage?.chart ?? data.vox else { return }
         let mix = display.judgement == "random" ? display.random : nil
-        let next = Key(path:path,mode:mix?.mode ?? display.judgement,gauge:display.gauge.simulation,ars:display.gauge.ars,mix:mix)
+        let next = Key(path:path,mode:mix?.mode ?? display.judgement,gauge:display.gauge.simulation,
+                       ars:display.gauge.ars && display.gauge.supportsARS,mix:mix)
         guard next != key else { return }
-        if key?.path != path { run = nil }
+        // Do not show an old ARS/life timeline while settings rerender.
+        run = nil
         key = next
         task?.cancel()
         task = Task { [weak self, weak view] in

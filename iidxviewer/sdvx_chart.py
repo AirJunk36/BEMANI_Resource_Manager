@@ -123,6 +123,7 @@ class Chart:
         self.scroll_controls = [row for row in controls if 'ManualSpeed' in row]
         # Keep visual controls lazy. Optional camera rows never block audio mixing.
         self.tilt_modes = sections['TILT MODE INFO']
+        self.post_effect_rows = sections['POSTEFFECT']
         self.camera_rows = []
         self.effect_rows = []
         for row in controls:

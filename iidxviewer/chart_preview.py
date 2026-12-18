@@ -3,6 +3,7 @@
 Notes are [start, end, column], lasers [start, end, side, x0, x1].
 The two native views draw only the visible time range from this one response.
 """
+from bisect import bisect_right
 import math
 
 from .song import MAX_SECONDS, chart_events, mix_events, source
@@ -124,25 +125,41 @@ def bms_audio(chart, target, cache):
     return dict(mix_events(sounds, events, end, 1000, target, cache), kind='audio')
 
 
-def laser_segments(chart):
+def laser_segments(chart, speeds=()):
+    # A laser is linear in chart ticks, not seconds. Split at every change
+    # of audio or scroll speed so the projected beam and hit cursor agree.
+    changes = sorted({chart.seconds(t) for t in chart.tempo_ticks} | set(speeds))
     for side, points in enumerate(chart.lasers):
         for a, b in zip(points, points[1:]):
-            if a.flag & 2 or (a.tick == b.tick and a.position == b.position):
+            if a.flag & 2 or b.flag & 1:
                 continue
             start, end = chart.seconds(a.tick), chart.seconds(b.tick)
-            # Instant slams stay horizontal. Subdivide only curved segments.
-            if a.ease not in (4, 5) or start == end or a.position == b.position:
-                yield start, end, side, a.position, b.position
+            if a.tick == b.tick:
+                if a.position != b.position:
+                    yield start, end, side, a.position, b.position
                 continue
+            span = b.tick - a.tick
+            cut = [] if a.position == b.position else changes[bisect_right(changes, start):bisect_right(changes, end)]
+            samples = {t: (t - chart.elapsed[i]) * chart.bpms[i] * chart.resolution / 60
+                          + chart.tempo_ticks[i] for t in cut
+                          if t < end for i in (bisect_right(chart.elapsed, t) - 1,)}
+            if a.ease in (4, 5) and a.position != b.position:
+                for step in range(1, 12):
+                    tick = a.tick + span * (step / 12)
+                    samples[chart.seconds(tick)] = tick
             t, x = start, a.position
-            for step in range(1, 13):
-                angle = step * math.pi / 24
-                phase = 1 - math.cos(angle) if a.ease == 4 else math.sin(angle)
-                # Preserve the exact shared tick and coordinate at a slam.
-                u = end if step == 12 else start + (end - start) * (step / 12)
-                y = b.position if step == 12 else a.position + (b.position - a.position) * phase
+            for u, tick in sorted(samples.items()):
+                if u <= t or u >= end:
+                    continue
+                phase = (tick - a.tick) / span
+                if a.ease == 4:
+                    phase = 1 - math.cos(phase * math.pi / 2)
+                elif a.ease == 5:
+                    phase = math.sin(phase * math.pi / 2)
+                y = a.position + (b.position - a.position) * phase
                 yield t, u, side, x, y
                 t, x = u, y
+            yield t, end, side, x, b.position
 
 
 def vox_scroll(chart):
@@ -172,7 +189,8 @@ def vox_timeline(chart, *, static=False, path=None):
         buttons = chart_buttons(chart)
         notes = [(chart.seconds(tick), chart.seconds(tick + length), lane)
                  for tick, length, lane in buttons]
-        for segment in laser_segments(chart):
+        scroll = vox_scroll(chart)
+        for segment in laser_segments(chart, scroll['manual'].keys() | scroll['stops']):
             if len(lasers) >= 200000:
                 raise ValueError
             lasers.append(segment)
@@ -185,7 +203,6 @@ def vox_timeline(chart, *, static=False, path=None):
                 break
             bars.append(start)
         tempos = {chart.seconds(t): bpm for t, bpm in zip(chart.tempo_ticks, chart.bpms)}
-        scroll = vox_scroll(chart)
     except (ValueError, OverflowError) as error:
         raise ValueError('VOX 谱面格式无效') from error
     from .sdvx_camera import camera_path, spin_events, visual_controls

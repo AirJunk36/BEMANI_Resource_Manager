@@ -194,6 +194,9 @@ def embed_core(home, resources):
                PYTHONPATH=str(target / 'site-packages') + ':' + str(target), PYTHONNOUSERSITE='1',
                PYTHONDONTWRITEBYTECODE='1', QT_QPA_PLATFORM='offscreen', QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM='1',
                QT_PLUGIN_PATH=str(target / 'site-packages/PySide6/Qt/plugins'), PYTHONSAFEPATH='1', PATH='/usr/bin:/bin:/usr/sbin:/sbin')
-    probe = 'from PySide6.QtGui import QGuiApplication; from iidxviewer.service import ResourceService; from iidxviewer.gpu import GpuDevice; import Crypto.Cipher.AES, numpy, imageio_ffmpeg; app=QGuiApplication([]); device=GpuDevice(); print(device.info); device.close()'
+    # Bundle assembly deliberately uses Qt's offscreen platform. macOS does not
+    # expose a Metal device to that platform plugin, so GPU availability belongs
+    # in the interactive smoke test rather than this import/decoder probe.
+    probe = 'from PySide6.QtGui import QGuiApplication; from iidxviewer.service import ResourceService; from Crypto.Cipher import AES; import numpy, imageio_ffmpeg; app=QGuiApplication([]); cipher=AES.new(bytes(range(16)),AES.MODE_ECB); block=b"bemani-aes-smoke"; assert cipher.decrypt(cipher.encrypt(block))==block; print("Decoder core ready")'
     subprocess.run([str(target / 'bin/python3'), '-c', probe], env=env, cwd=target, check=True)
     print('Embedded decoding core ready', flush=True)

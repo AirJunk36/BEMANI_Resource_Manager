@@ -40,6 +40,16 @@ struct ChartCue: Decodable {
     var description: String { String(format:"%d:%05.2f  ",Int(time/60),time.truncatingRemainder(dividingBy:60)) + name + "  " + value }
 }
 
+struct SDVXCameraView {
+    var angle = 0.0, tilt = 0.0, deck = 0.0
+    var far = 0.17, width = 1.0, length = 1.0
+
+    static func bounds(in height: Double, deck: Bool, position: Double, length: Double) -> (rail: Double, lane: Double) {
+        let rail = height * (deck ? position/100 : 0.951)
+        return (rail, height * (length/100 + (deck ? 0 : 0.201)))
+    }
+}
+
 final class ChartTimeline: Decodable {
     let layout: String
     let stage: SDVXStageCatalog?
@@ -110,13 +120,10 @@ final class ChartTimeline: Decodable {
         if seconds < 0 && s[3] == 0 { return seconds*s[2]/60 }
         return s[1] + (seconds - s[0]) * s[3]
     }
-    private func sample(_ path: [[Double]], at time: Double) -> (Double, Double, Double, Double, [Double]) {
+    private func sample(_ path: [[Double]], at time: Double) -> (a: [Double], b: [Double], weight: Double) {
         let i = max(0,lowerBound(path.count) { path[$0][0] > time } - 1)
         let a = path[i], b = path[min(i+1,path.count-1)]
-        let p = min(1,max(0,(time-a[0])/max(0.000001,b[0]-a[0])))
-        func value(_ j: Int) -> Double { a[j]+p*(b[j]-a[j]) }
-        let angle = value(1)
-        return (angle,value(2),value(3),a.count == 5 && b.count == 5 ? value(4) : angle,a)
+        return (a,b,min(1,max(0,(time-a[0])/max(0.000001,b[0]-a[0]))))
     }
     // A roll is relative to automatic tilt. Sample it in song time so pause,
     // scrubbing and variable playback speed have identical endpoints.
@@ -128,7 +135,8 @@ final class ChartTimeline: Decodable {
         let sign = turns < 0 ? -1.0 : 1.0
         // A constant-speed turn is followed by a damped return. The console
         // has its own short kick and oscillation, even on triple turns.
-        let deck = sign*36*min(1,20*t)*(1-t)*cos(3 * .pi*t*t)
+        let attack = min(1,20*t)
+        let deck = sign*36*attack*attack*(3-2*attack)*(1-t)*cos(3 * .pi*t*t)
         if abs(turns) < 1 {
             return (sign*80*sin(2.1 * .pi*t)*(1-t),deck)
         }
@@ -137,28 +145,35 @@ final class ChartTimeline: Decodable {
         let u = (t-pivot)/(1-pivot)
         return (sign*30*sin(1.4 * .pi*u)*(1-u),deck)
     }
-    func laneOpacity(at time:Double) -> Double {
+    func laneFade(at time:Double) -> (body: Double, edges: Double) {
         for w in blackouts where time >= w[0] && time < w[3] {
-            return max(0,(w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2]))
+            let opacity = max(0,(w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2]))
+            return (opacity,w.count > 4 ? 1-opacity : 0)
         }
-        return 1
+        return (1,0)
     }
-    func view(at time: Double, motion: Bool, run: SDVXRun? = nil) -> (angle:Double, deck:Double, far:Double, width:Double, tilt:Double, length:Double) {
-        guard motion else { return (0,0,0.12,1,0,1) }
-        let (angle,pitch,zoom,tilt,_) = camera.isEmpty ? (0.0,0.32,1.0,0.0,[]) : sample(camera,at:time)
+    func view(at time: Double, motion: Bool, run: SDVXRun? = nil) -> SDVXCameraView {
+        guard motion else { return SDVXCameraView() }
         let roll = turn(at:time,run:run)
-        // Camera radius changes the apparent width much more than the
-        // distance between the horizon and the rail. Keep the latter anchored.
-        let radius = 1-zoom
-        let width = 1 / max(0.75,1+4.4*radius)
-        let length = min(1.22,max(0.85,1+1.4*(pitch-0.32)))
-        let far = max(0.10,0.12+0.30*(pitch-0.32)+0.20*radius)
-        return ((angle+roll.lane) * .pi/180,(tilt+roll.deck) * .pi/180,far,width,tilt * .pi/180,length)
+        let radians = Double.pi/180
+        var view = SDVXCameraView(angle:roll.lane*radians,deck:roll.deck*radians)
+        if !camera.isEmpty {
+            let (a,b,p) = sample(camera,at:time)
+            if a.count == 6 && b.count == 6 {
+                func value(_ i: Int) -> Double { a[i]+p*(b[i]-a[i]) }
+                view.angle += value(1)*radians
+                view.tilt = value(2)*radians
+                view.deck += view.tilt
+                view.far = value(3); view.width = value(4); view.length = value(5)
+            }
+        }
+        return view
     }
     func effects(at time: Double, enabled: Bool) -> ChartVisuals {
         guard enabled, !visuals.isEmpty else { return ChartVisuals() }
-        let (lane,hud,split,_,row) = sample(visuals,at:time)
-        return ChartVisuals(lane:lane,hud:hud,split:split,tint:UInt32(row[4]),clear:UInt32(row[5]))
+        let (a,b,p) = sample(visuals,at:time)
+        func value(_ i: Int) -> Double { a[i]+p*(b[i]-a[i]) }
+        return ChartVisuals(lane:value(1),hud:value(2),split:value(3),tint:UInt32(a[4]),clear:UInt32(a[5]))
     }
     // Use the last segment for duplicate beats on either side of a STOP.
     func seconds(atBeat beat: Double) -> Double {
@@ -344,7 +359,7 @@ struct SDVXWorkspace: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { event in
+        .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { [studio] event in
             guard let item = event.object as? AVPlayerItem, item === studio.player.currentItem else { return }
             stage.hud.end(studio.player,display:live.tuning.display) { [weak studio, weak item] in
                 guard let studio, let item, studio.model.loop, studio.player.currentItem === item else { return }
@@ -655,13 +670,13 @@ final class ChartCanvas: NSView {
         let effects = sdvx && tuning.chartVisuals
         let fx = data.effects(at:position,enabled:effects)
         let hudShift = tuning.display.immersive ? fx.hud : 0
-        let playfieldAlpha = effects ? data.laneOpacity(at:position) : 1
+        let fade = effects ? data.laneFade(at:position) : (body:1.0,edges:0.0)
         // The console's transparent top lip sits behind the judgement line.
-        // Moving the line must not change the travel time or squash the plate.
-        let anchor = deck ? tuning.trackPosition/100 : 0.75
+        let viewport = SDVXCameraView.bounds(in:stageHeight,deck:deck,position:tuning.trackPosition,length:tuning.trackLength)
         let entrance = min(1,remaining/1.35)
-        let horizon = max(0,stageHeight * (anchor-tuning.trackLength/100*view.length*(1-0.14*entrance*entrance)))
-        let judgementY = stageHeight * (deck ? anchor : 0.951)
+        let spanY = viewport.lane * view.length * (1-0.14*entrance*entrance)
+        let horizon = viewport.rail-spanY
+        let hudHorizon = max(0,viewport.rail-viewport.lane)
         if sdvx {
             ctx.interpolationQuality = .medium
             ctx.saveGState()
@@ -671,14 +686,14 @@ final class ChartCanvas: NSView {
             let brightness = tuning.display.immersive ? 1 : 1-0.4*min(1,max(0,-fx.hud))
             stage?.picture?.draw(in:scene,from:.zero,operation:.sourceOver,fraction:brightness,respectFlipped:true,hints:nil)
             if tuning.display.hud, stage?.hud.atlas == nil, let cap = skin?["gamehud_top"], stage?.displayedVersion != 5 {
-                let h = min(horizon,stageWidth*Double(cap.height)/Double(cap.width))
+                let h = min(hudHorizon,stageWidth*Double(cap.height)/Double(cap.width))
                 texture(cap,CGRect(x:field.minX,y:0,width:stageWidth,height:h))
                 if let logo = skin?["gamehud_top_logo"], h > 45 {
                     let w = min(stageWidth,(h-26)*5.36)
                     texture(logo,CGRect(x:field.midX-w/2,y:27,width:w,height:w/5.36))
                 }
             }
-            if tuning.display.hud, stage?.hud.atlas == nil, tuning.display.information, stage?.displayedVersion == 6, let bar = skin?["hud_info_base"], let trackLabel, horizon > stageHeight*0.17 {
+            if tuning.display.hud, stage?.hud.atlas == nil, tuning.display.information, stage?.displayedVersion == 6, let bar = skin?["hud_info_base"], let trackLabel, hudHorizon > stageHeight*0.17 {
                 // Both editions use a 1002 × 62 frame on a 1080-wide canvas.
                 // Draw the progress behind its transparent slot, then the text
                 // inside the black nameplate to the right of its gold dash.
@@ -706,7 +721,7 @@ final class ChartCanvas: NSView {
             ctx.restoreGState()
         }
         let art = stage?.hasArt == true && stage?.picture != nil
-        let height = sdvx ? max(1,judgementY-horizon) : Double(bounds.height)-24
+        let height = sdvx ? spanY : Double(bounds.height)-24
         let cursor = height * (1 - Double(tuning.lift)/1000)
         let top = height * Double(tuning.top)/1000
         let bottom = cursor - height * Double(tuning.bottom)/1000
@@ -753,25 +768,36 @@ final class ChartCanvas: NSView {
         }
         if sdvx {
             ctx.clip(to:field)
-            ctx.translateBy(x:center,y:horizon+height/2)
-            ctx.rotate(by:view.tilt)
-            ctx.translateBy(x:-center,y:-height/2)
+            ctx.translateBy(x:0,y:horizon)
         }
-        // Roll the chart around its distant end. NEMSYS pitches independently
-        // about the rail. Automatic tilt remains common to both.
         func rotatePlane(_ angle:Double, around axis:Double) {
-            guard angle != view.tilt else { return }
+            guard angle != 0 else { return }
             ctx.translateBy(x:center,y:axis)
-            ctx.rotate(by:angle-view.tilt)
+            ctx.rotate(by:angle)
             ctx.translateBy(x:-center,y:-axis)
         }
+        let cameraPivot = field.midY-horizon
+        // Tilt the whole scene around the optical center. An authored turn
+        // pivots the lane near its far end; the rail stays on the controller.
         ctx.saveGState()
-        rotatePlane(view.angle,around:0)
+        rotatePlane(view.tilt,around:cameraPivot)
+        rotatePlane(view.angle-view.tilt,around:-height*0.08)
+        let unit = stageWidth/1080
+        let extensionHeight = sdvx ? (deck ? Double(skin?["lane_mask"]?.height ?? 300)*unit :
+            max(0,stageHeight-viewport.rail)) : 0
+        let noteBottom = sdvx ? cursor+extensionHeight : bottom
         let beat = data.beat(at:position), span = (sdvx ? 8 : 174000.0/36000) / tuning.speed(data)
-        let start = max(0,position-0.065), end = data.seconds(atBeat:beat + span)
+        // Invert the same projection behind the rail, up to the visible
+        // edge of the cabinet. The denominator stays positive past that edge.
+        let behind = -extensionHeight*farRatio/(height+(1-farRatio)*extensionHeight)
+        let earlier = data.seconds(atBeat:beat+span*behind)
+        let start = max(0,min(position-0.065,earlier)), end = data.seconds(atBeat:beat + span)
         func y(_ t: Double) -> Double {
             let z = (data.beat(at:t)-beat)/span
-            return cursor - height * (sdvx ? z/(farRatio+(1-farRatio)*max(0,z)) : z)
+            return cursor - height * (sdvx ? z/(farRatio+(1-farRatio)*max(behind,z)) : z)
+        }
+        func laserContact(_ x:Double) -> (x:Double,y:Double) {
+            (x,cursor)
         }
         func depth(_ row: Double) -> Double { sdvx ? 1-(1-farRatio)*(cursor-row)/height : 1 }
         func project(_ x: Double, _ y: Double) -> Double {
@@ -802,19 +828,17 @@ final class ChartCanvas: NSView {
         // LaneY withdraws the lane texture, revealing LANECLEARCOL behind
         // the keys. Its motion never changes note positions or the deck.
         let line = sdvx ? Self.lasers[0] : Self.caps[2]
-        let laneAlpha = playfieldAlpha * (1-min(1,abs(fx.lane)))
+        let laneAlpha = fade.body * (1-min(1,abs(fx.lane)))
         if fx.clear >> 24 != 0 {
             strip(NSColor(rgb:Int(fx.clear & 0xffffff)),left,left+width,0,cursor,
-                  Double(fx.clear>>24)/255*playfieldAlpha)
+                  Double(fx.clear>>24)/255*fade.body)
         }
         if let lane = skin?["lane"] {
             let opacity = Double(fx.tint>>24)/255*laneAlpha
             ctx.saveGState()
             // Let the lane continue behind the knobs. The note clock and the
             // active hit line still stop at the original judgement point.
-            let mask = deck ? skin?["lane_mask"] : nil
-            let unit = stageWidth/1080
-            let endY = cursor + (deck ? Double(mask?.height ?? 300)*unit : 0)
+            let endY = sdvx ? noteBottom : cursor
             let half = width*depth(endY)/2
             ctx.clip(to:CGRect(x:center-half,y:0,width:half*2,height:endY))
             let full = cursor*0.95*depth(endY)/(1-farRatio)
@@ -864,14 +888,24 @@ final class ChartCanvas: NSView {
             strip(.white,a+1,a+2,0,cursor,0.7)
         }
         }
+        if sdvx, fade.edges > 0, skin?["lane"] != nil {
+            for side in 0...1 {
+                let x = edge(side == 0 ? 0 : edges.count-1)
+                let w = max(0.7,2.2*unit)
+                strip(Self.lasers[side],x-w,x+w,0,noteBottom,0.84*fade.edges)
+                strip(.white,x-w*0.3,x+w*0.3,0,noteBottom,0.6*fade.edges)
+            }
+        }
         let deckScale = (stageWidth/1080)*(tuning.deckSize/100)
         let mount = skin?.layout["mount"] ?? [-676,-3,1350,710]
         let authored = stage?.authoredDeck == true
         var active = 0
         ctx.saveGState()
-        ctx.clip(to:CGRect(x:0,y:top,width:bounds.width,height:max(0,bottom-top)+(tuning.bottom == 0 ? 3 : 0)))
-        if playfieldAlpha < 1 {
-            ctx.setAlpha(playfieldAlpha)
+        ctx.clip(to:CGRect(x:sdvx ? center-width*depth(noteBottom) : 0,y:top,
+                           width:sdvx ? 2*width*depth(noteBottom) : bounds.width,
+                           height:max(0,noteBottom-top)+(!sdvx && tuning.bottom == 0 ? 3 : 0)))
+        if fade.body < 1 {
+            ctx.setAlpha(fade.body)
             ctx.beginTransparencyLayer(auxiliaryInfo:nil)
         }
         func drawBars(_ bars:[Double]) {
@@ -894,7 +928,8 @@ final class ChartCanvas: NSView {
         // shear maps diagonal lasers to the same perspective as long notes.
         func band(_ image:CGImage,_ u:Double,_ v:Double,_ x0:Double,_ x1:Double,_ half:Double,_ alpha:Double,edge:Int=0) {
             guard v-u > 0.0001 else { return }
-            let full = height*0.95/(1-farRatio)
+            let scaleAtBottom = depth(noteBottom)
+            let full = height*0.95*scaleAtBottom/(1-farRatio)
             // CG rounds the outside of a fractional clip. Snap both copies
             // of a shared edge to the same scanline before drawing the band.
             var first = u, last = v
@@ -910,7 +945,8 @@ final class ChartCanvas: NSView {
             ctx.setShouldAntialias(true)
             let slope = (x1-x0)/(v-u)
             ctx.concatenate(CGAffineTransform(a:edge<0 ? -1:1,b:0,c:slope,d:1,tx:x0-slope*u,ty:0))
-            texture(image,CGRect(x:edge==0 ? -half:0,y:cursor-full,width:half*2,height:full),opacity:alpha)
+            let w = half*2*scaleAtBottom
+            texture(image,CGRect(x:edge==0 ? -w/2:0,y:noteBottom-full,width:w,height:full),opacity:alpha)
             ctx.restoreGState()
         }
         let notes = data.notes.visible(from:start,to:end)
@@ -921,7 +957,7 @@ final class ChartCanvas: NSView {
             let hold = event[1] > event[0]
             let down = event[0] <= position
             let miss = down && missed(lane,min(position,event[1]))
-            if down && !miss { active |= (fx ? 3 : 1) << col }
+            if down && !miss && event[1] >= position-0.065 { active |= (fx ? 3 : 1) << col }
             let startX = edge(col), endX = edge(col + (fx ? 2 : 1),end:true)
             // 136/272-unit cells. Space the orange bodies by the original
             // two units even at the horizon, independent of the window size.
@@ -935,8 +971,8 @@ final class ChartCanvas: NSView {
                     strip(color,a,b,row-height*0.026,row,heat*Double(6-k)*0.048)
                 }
             }
-            let head = min(cursor,y(event[0])), tail = y(event[1])
-            if head < top-size || tail > bottom+size { return }
+            let head = sdvx ? y(event[0]) : min(cursor,y(event[0])), tail = y(event[1])
+            if head < top-size || tail > noteBottom+size { return }
             func cap(_ row: Double, tailCap: Bool = false) {
                 let h = max(2,(fx ? size*1.3 : size) * depth(row))
                 let stacked = !fx && sdvx && !hold && notes.contains { other in
@@ -948,11 +984,12 @@ final class ChartCanvas: NSView {
                 if tailCap && skin != nil && (!fx || skin?[key] == nil) { return }
                 if let sprite = skin?[key] ?? skin?[chip] {
                     let w = project(b,row)-project(a,row)
-                    // The note faces share one depth. Texture padding must
-                    // not shorten the BT that sits on an FX chord.
-                    let face = (endX-startX)*depth(row)*(fx ? 0.5 : 1)
-                    let capHeight = max(1,face*0.17/0.1775*30/136*(fx ? 1.2 : 1))
-                    texture(sprite,CGRect(x:project(a,row),y:row-capHeight/2,width:w,height:capHeight))
+                    // The shorter end texture closes the long note at its own
+                    // height instead of looking like a separate chip.
+                    let face = (endX-startX)*depth(row)
+                    let capHeight = max(1,face*Double(sprite.height)/(fx ? 272 : 136))
+                    let top = tailCap ? row-capHeight : hold ? row : row-capHeight/2
+                    texture(sprite,CGRect(x:project(a,row),y:top,width:w,height:capHeight))
                     return
                 }
                 let u = row-h/2
@@ -963,22 +1000,22 @@ final class ChartCanvas: NSView {
                 strip(.black,a,b,u+h*0.74,u+h,0.26)
             }
             if hold {
-                let u = max(-size,tail)
+                let u = max(-size,tail), v = min(head,noteBottom)
                 let prefix = fx ? "band_notes_FX_long_" : "band_notes_BT_long_"
                 let state = !down ? "lp" : miss ? "offlp" : "onlp"
                 if fx, let sprite = skin?["edge_notes_FX_long_"+state] ?? skin?["edge_notes_FX_long_lp"] {
                     let seam = col==0 ? endX : startX
-                    band(sprite,u,head,project(seam,u),project(seam,head),(endX-startX)/2,1,edge:col==0 ? -1:1)
+                    band(sprite,u,v,project(seam,u),project(seam,v),(endX-startX)/2,1,edge:col==0 ? -1:1)
                 } else if let sprite = skin?[prefix+state] ?? skin?[prefix+"lp"] {
                     let middle = (a+b)/2
-                    band(sprite,u,head,project(middle,u),project(middle,head),(b-a)/2,1)
+                    band(sprite,u,v,project(middle,u),project(middle,v),(b-a)/2,1)
                 } else {
-                    strip(color,a,b,u,head,down && !miss ? 0.78 : 0.47)
-                    strip(color,a,a+1.5,u,head); strip(color,b-1.5,b,u,head)
+                    strip(color,a,b,u,v,down && !miss ? 0.78 : 0.47)
+                    strip(color,a,a+1.5,u,v); strip(color,b-1.5,b,u,v)
                 }
                 if tail > -size { cap(tail,tailCap:true) }
             }
-            if !sdvx || !down { cap(head) }
+            if !sdvx || !down || (hold && head <= noteBottom) { cap(head) }
         }
         if sdvx {
             for note in notes where note[2] >= 4 && note[1] >= start { drawNote(note,fx:true) }
@@ -988,7 +1025,8 @@ final class ChartCanvas: NSView {
             // Rasterize both lasers against a shared pixel grid before rotation.
             let segments = data.lasers.visible(from:start,to:end)
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
-            let plane = segments.isEmpty ? nil : beginLasers(in:ctx,center:center,width:width,height:cursor)
+            let plane = segments.isEmpty ? nil :
+                beginLasers(in:ctx,center:center,width:width*depth(noteBottom),height:noteBottom)
             if let plane { ctx = plane.context }
             ctx.saveGState()
             ctx.setBlendMode(.plusLighter)
@@ -1002,21 +1040,28 @@ final class ChartCanvas: NSView {
                 let heads = data.laserStarts.indices.contains(side) ? data.laserStarts[side] : []
                 let next = lowerBound(heads.count) { heads[$0] > position }
                 let nextStart = next < heads.count ? heads[next] : Double.infinity
-                var activeUntil = -1.0, lastMarker = -1.0
+                var lastMarker = -1.0
                 let body = CGMutablePath(), borders = CGMutablePath(), sheen = CGMutablePath()
                 let slams = CGMutablePath()
                 let ends = data.laserEnds.indices.contains(side) ? data.laserEnds[side] : []
-                var joints = [Double:(y:Double,h:Double)]()
-                for s in segments where Int(s[2]) == side && s[0] == s[1] && s[0] >= position {
+                let chainStart = next > 0 ? heads[next-1] : -Double.infinity
+                let endIndex = lowerBound(ends.count) { ends[$0][0] >= chainStart }
+                let chainEnd = endIndex < ends.count ? ends[endIndex][0] : nextStart
+                func chain(_ time:Double, ending:Bool) -> Int {
+                    lowerBound(heads.count) { ending ? heads[$0] >= time : heads[$0] > time }
+                }
+                var joints = [Double:(y:Double,h:Double,chain:Int)]()
+                for s in segments where Int(s[2]) == side && s[0] == s[1] {
                     let row = y(s[0])
-                    joints[s[0]] = (row,max(2,radius * depth(row) * 0.825))
+                    guard row >= -radius*3, row <= noteBottom+radius*3 else { continue }
+                    joints[s[0]] = (row,max(2,radius * depth(row) * 0.825),chain(s[0],ending:false))
                 }
                 // Ease the entire approach into the turn. Moving only the
                 // last subdivision can invert a short segment on tight curves.
-                func trimmed(_ row:Double, _ time:Double, _ end:Bool) -> Double {
+                func trimmed(_ row:Double, _ time:Double, _ end:Bool, _ chain:Int) -> Double {
                     guard !joints.isEmpty else { return row }
                     var lead = 0.0, trail = 0.0
-                    for (t,joint) in joints {
+                    for (t,joint) in joints where joint.chain == chain {
                         let h = max(0,joint.h-abs(row-joint.y)/3)
                         if t > time || t == time && end { lead = max(lead,h) }
                         else { trail = max(trail,h) }
@@ -1033,11 +1078,11 @@ final class ChartCanvas: NSView {
                     path.closeSubpath()
                 }
                 func x(_ value: Double) -> Double { left + radius + (width-2*radius) * value }
-                for segment in segments where Int(segment[2]) == side && segment[1] >= position {
-                    let current = effects && segment[0] < nextStart && segment[0] <= max(position,activeUntil)+0.00001
-                    if current { activeUntil = max(activeUntil,segment[1]) }
+                for segment in segments where Int(segment[2]) == side && segment[1] >= start {
+                    let current = effects && position <= chainEnd && segment[0] >= chainStart &&
+                        segment[0] < nextStart && (next > 0 || segment[0] <= position)
                     let a = y(segment[0]), b = y(segment[1])
-                    if a < top-radius || b > bottom+radius { continue }
+                    if a < top-radius || b > noteBottom+radius { continue }
                     let x0 = x(segment[3]), x1 = x(segment[4])
                     let instant = segment[0] == segment[1]
                     let first = lowerBound(heads.count) { heads[$0] >= segment[0] }
@@ -1056,8 +1101,7 @@ final class ChartCanvas: NSView {
                         let tail = last < ends.count && ends[last][0] == segment[0]
                         if let image = (current ? activeImage : nil) ?? ribbonImage {
                             if head {
-                                band(image,a+h,min(cursor,a+tip),project(x0,a+h),project(x0,min(cursor,a+tip)),
-                                     radius,1)
+                                band(image,a+h,a+tip,project(x0,a+h),project(x0,a+tip),radius,1)
                             }
                             if tail {
                                 band(image,a-tip,a-h,project(x1,a-tip),project(x1,a-h),radius,1)
@@ -1067,15 +1111,16 @@ final class ChartCanvas: NSView {
                         let n = min(22,Int((abs(x1-x0)*2/radius).rounded()))
                         let joint = prefix+"_join_"+(current ? state : "lp")+"_"+(x1>x0 ? "R_" : "L_")+String(n)
                         if let corner = skin?[joint] {
-                            // Align both open ends with the *projected*
-                            // centreline, not the centre of the turn.
-                            let shift0 = project(x0,a+h)-project(x0,a)
-                            let shift1 = project(x1,a-h)-project(x1,a)
-                            let shear = (shift0-shift1)/(2*h)
+                            // The atlas quantizes turn length; fit both openings
+                            // to the real endpoints, not to the quantized width.
+                            let ratio = Double(n)/4, w = 2*radius*depth(a)
+                            let u = a-h, v = a+h
+                            let xAtU = project(x1,u)-w*(0.5+(x1>x0 ? ratio : 0))
+                            let xAtV = project(x0,v)-w*(0.5+(x1<x0 ? ratio : 0))
+                            let shear = (xAtV-xAtU)/(v-u)
                             ctx.saveGState()
-                            ctx.concatenate(CGAffineTransform(a:1,b:0,c:shear,d:1,tx:shift1-(a-h)*shear,ty:0))
-                            texture(corner,CGRect(x:project(lo,a),y:a-h,width:(hi-lo)*depth(a),height:2*h),
-                                    opacity:1)
+                            ctx.concatenate(CGAffineTransform(a:1,b:0,c:shear,d:1,tx:xAtU-u*shear,ty:0))
+                            texture(corner,CGRect(x:0,y:u,width:w*(1+ratio),height:v-u))
                             ctx.restoreGState()
                             continue
                         }
@@ -1090,30 +1135,35 @@ final class ChartCanvas: NSView {
                         ribbon(borders,lo,lo,a-h,a+h,0,1)
                         ribbon(borders,hi,hi,a-h,a+h,-1,0)
                     } else {
-                        let upper = trimmed(b,segment[1],true), lower = trimmed(a,segment[0],false)
-                        let u = max(upper,top-1), v = min(lower,cursor)
-                        if v <= u { continue }
-                        func at(_ row: Double) -> Double {
-                            // Interpolate projected endpoints so clipping a long
-                            // section at the judgement line cannot bend the laser.
-                            let p = (row-lower)/(upper-lower)
-                            let first = segment[0] < position ? (x0+(x1-x0)*(position-segment[0])/(segment[1]-segment[0])) : x0
-                            if lower > cursor {
-                                let ratio = (row-cursor)/(upper-cursor)
-                                return center + ((first-center)*(1-ratio)+(x1-center)*depth(upper)*ratio)/depth(row)
+                        let id = chain(segment[0],ending:false)
+                        let upper = trimmed(b,segment[1],true,id), lower = trimmed(a,segment[0],false,id)
+                        func runBand(_ topRow:Double,_ bottomRow:Double,_ farX:Double,_ nearX:Double) {
+                            let u = max(topRow,top-1), v = min(bottomRow,noteBottom)
+                            guard v > u else { return }
+                            func at(_ row:Double) -> Double {
+                                let p = (row-topRow)/(bottomRow-topRow)
+                                return center + ((farX-center)*depth(topRow)*(1-p)
+                                    + (nearX-center)*depth(bottomRow)*p)/depth(row)
                             }
-                            return center + ((x0-center)*depth(lower)*(1-p)+(x1-center)*depth(upper)*p)/depth(row)
+                            let near = at(v), far = at(u)
+                            if let image = (current ? activeImage : nil) ?? ribbonImage {
+                                band(image,u,v,project(far,u),project(near,v),radius,1)
+                                return
+                            }
+                            ribbon(body,far,near,u,v,-radius,radius)
+                            for dir in [-1.0,1.0] {
+                                let edge = radius * dir
+                                ribbon(sheen,far,near,u,v,edge*0.68,edge)
+                                ribbon(borders,far,near,u,v,edge*0.93,edge)
+                            }
                         }
-                        let near = at(v), far = at(u)
-                        if let ribbonImage = (current ? activeImage : nil) ?? ribbonImage {
-                            band(ribbonImage,u,v,project(far,u),project(near,v),radius,1)
-                            continue
-                        }
-                        ribbon(body,far,near,u,v,-radius,radius)
-                        for dir in [-1.0,1.0] {
-                            let edge = radius * dir
-                            ribbon(sheen,far,near,u,v,edge*0.68,edge)
-                            ribbon(borders,far,near,u,v,edge*0.93,edge)
+                        if segment[0] < position, position < segment[1], upper < cursor, cursor < lower {
+                            let p = (position-segment[0])/(segment[1]-segment[0])
+                            let contact = x0+(x1-x0)*p
+                            runBand(upper,cursor,x1,contact)
+                            runBand(cursor,lower,contact,x0)
+                        } else {
+                            runBand(upper,lower,x1,x0)
                         }
                     }
                 }
@@ -1139,7 +1189,7 @@ final class ChartCanvas: NSView {
                 }
             }
         }
-        if playfieldAlpha < 1 { ctx.endTransparencyLayer() }
+        if fade.body < 1 { ctx.endTransparencyLayer() }
         ctx.restoreGState()
         ctx.restoreGState()
         if dual { rect(.lightGray,center-1,0,2,cursor) }
@@ -1153,7 +1203,7 @@ final class ChartCanvas: NSView {
         }
         ctx.restoreGState()
         ctx.saveGState()
-        rotatePlane(view.deck,around:cursor)
+        rotatePlane(view.deck,around:cameraPivot)
         if deck, let mask = skin?["lane_mask"] {
             let unit = stageWidth/1080
             let w = Double(mask.width)*unit
@@ -1176,7 +1226,7 @@ final class ChartCanvas: NSView {
             let unit = stageWidth/1080
             ctx.saveGState()
             defer { ctx.restoreGState() }
-            rotatePlane(view.angle,around:0)
+            rotatePlane(view.deck,around:cameraPivot)
             let mode = tuning.display.judgement
             let wordY = Double(3-tuning.display.judgementPosition)*32
             var drawn = 0
@@ -1209,7 +1259,7 @@ final class ChartCanvas: NSView {
                 if tuning.display.judgementPosition > 1 { effect("word_"+key,shift:wordY) }
             }
         }
-        rotatePlane(view.deck,around:cursor)
+        rotatePlane(view.deck,around:cameraPivot)
         if effects {
             let unit = stageWidth/1080
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
@@ -1222,8 +1272,8 @@ final class ChartCanvas: NSView {
                     let key = "release_\(side)_\(tick)"
                     if let image = skin.notice(key,side:side,color:tuning.laserColors[side]),
                        let b = skin.layout[key], b.count == 5 {
-                        let x = left+radius+(width-2*radius)*end[1]
-                        texture(image,CGRect(x:x+b[0]*unit,y:cursor+b[1]*unit,
+                        let contact = laserContact(left+radius+(width-2*radius)*end[1])
+                        texture(image,CGRect(x:contact.x+b[0]*unit,y:contact.y+b[1]*unit,
                                 width:b[2]*unit,height:b[3]*unit),opacity:b[4])
                     }
                 }
@@ -1238,18 +1288,19 @@ final class ChartCanvas: NSView {
                 } else if elapsed < slamTime {
                     let x = left+radius+(width-2*radius)*laser[4]
                     if elapsed < 0.056 { cursorPositions[side] = x }
+                    let contact = laserContact(x)
                     let key = "slam_\(side)_\(Int(elapsed*120))"
                     if let hit = skin?.notice(key,side:side,color:tuning.laserColors[side]) {
                         let box = skin?.layout[key] ?? [-275,-200,550,400,1]
                         ctx.saveGState(); ctx.setBlendMode(.screen)
                         if !vivid && laser[4] < laser[3] {
-                            ctx.translateBy(x:2*x,y:0); ctx.scaleBy(x:-1,y:1)
+                            ctx.translateBy(x:2*contact.x,y:0); ctx.scaleBy(x:-1,y:1)
                         }
-                        texture(hit,CGRect(x:x+box[0]*unit,y:cursor+box[1]*unit,
+                        texture(hit,CGRect(x:contact.x+box[0]*unit,y:contact.y+box[1]*unit,
                                 width:box[2]*unit,height:box[3]*unit),opacity:box[4])
                         ctx.restoreGState()
                     } else {
-                        rect(tuning.laserColors[side].tint,x-radius,cursor-6,radius*2,9,1-elapsed*6)
+                        rect(tuning.laserColors[side].tint,contact.x-radius,contact.y-6,radius*2,9,max(0,1-elapsed*6))
                     }
                 }
             }
@@ -1317,6 +1368,9 @@ final class ChartCanvas: NSView {
             }
             for side in 0...1 {
                 guard let x = cursorPositions[side] else { continue }
+                let contact = laserContact(x)
+                ctx.saveGState()
+                ctx.translateBy(x:contact.x-x,y:contact.y-cursor)
                 let tone = tuning.laserColors[side].rawValue
                 let heads = data.laserStarts.indices.contains(side) ? data.laserStarts[side] : []
                 let count = lowerBound(heads.count) { heads[$0] > position }
@@ -1346,6 +1400,7 @@ final class ChartCanvas: NSView {
                     (skin["cursor_\(tone)"] ?? skin["cursor_\(side)"]) {
                     texture(pointer,CGRect(x:x-60*scale,y:cursor-65*scale,width:120*scale,height:130*scale))
                 }
+                ctx.restoreGState()
                 if deck, skin.deckBoxes.isEmpty, let ring = skin[side == 0 ? "io_eff_wa_l_10" : "io_eff_wa_R_10"] {
                     let s = scale*tuning.deckSize/100
                     let knob = center+(side == 0 ? -420 : 420)*s

@@ -207,17 +207,17 @@ struct MacChartPreviewSmoke {
         var motion = fields
         motion["layout"] = "sdvx"
         motion["spins"] = [[1.0,7,6,1],[9,4,7,-3],[14,1,7,-0.5]]
-        motion["camera"] = [[0.0,2,0.32,1,2],[15,2,0.32,1,2],[17,362,0.32,1,2],[18,362,0.35,0.85,2]]
+        motion["camera"] = [[0.0,2,2,0.17,1,1],[15,2,2,0.17,1,1],[17,362,2,0.17,1,1],[18,362,2,0.21,0.91,1.14]]
         let roll = try JSONDecoder().decode(ChartTimeline.self,from:JSONSerialization.data(withJSONObject:motion))
         for (time,expected) in [(1.75,92.0),(2.5,182.0),(3.25,272.0),(10.5,-538.0),(16.0,182.0)] {
             let pose = roll.view(at:time,motion:true)
             precondition(abs(pose.angle*180 / .pi-expected)<0.01 && abs(pose.deck)<0.70)
             if time<15 { precondition(abs(pose.deck-2 * .pi/180)>0.02) }
             let still = roll.view(at:time,motion:false)
-            precondition(still.angle==0 && still.deck==0)
+            precondition(still.angle==0 && still.deck==0 && still.width==1 && still.length==1)
         }
         let distant = roll.view(at:18,motion:true)
-        precondition((0.59...0.62).contains(distant.width) && distant.length > 1 && distant.far > 0.15)
+        precondition(abs(distant.width-0.91)<0.001 && abs(distant.length-1.14)<0.001 && abs(distant.far-0.21)<0.001)
         precondition(roll.view(at:1.5,motion:true).deck > 0.54)
         precondition(roll.view(at:4.5,motion:true).deck < -0.15)
         for time in [1.0,4.0,8.0,9.0,12.0,13.0] {
@@ -278,7 +278,7 @@ struct MacChartPreviewSmoke {
             precondition(gauge.mode == mode)
             gauge.percent = 0
             gauge.update()
-            precondition(gauge.mode == "effective")
+            precondition(gauge.mode == (mode == "maxxive" ? "excessive" : "effective"))
             gauge.ars = false
             gauge.mode = mode
             gauge.update()
@@ -472,7 +472,7 @@ struct MacChartPreviewSmoke {
                 precondition(cues.feedback(0.9,threshold:1,duration:1)?[2] == 227)
                 precondition(cues.feedback(1,threshold:2,duration:1) == nil)
                 let frozen = chart.view(at:position,motion:false)
-                precondition(frozen.angle == 0 && frozen.far == 0.12 && frozen.width == 1 && frozen.length == 1)
+                precondition(frozen.angle == 0 && frozen.far == 0.17 && frozen.width == 1 && frozen.length == 1)
                 precondition(chart.effects(at:position,enabled:false).split == 0)
             }
             let trackItem = studio.player.currentItem

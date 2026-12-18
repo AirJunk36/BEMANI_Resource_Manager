@@ -1,9 +1,7 @@
-"""Seekable VOX camera. Rows are time, lane degrees, far/near ratio and scale.
-With BIL_RotZ a fifth column carries the tilt before the authored lane rotation.
+"""Seekable VOX camera shared by the live and offline native renderers.
 
-Mode and controller semantics follow the public camera notes at
-https://github.com/whiteou7/vox2ksh/blob/a412d089c4842b01ae12ceacf419f4756467b8b8/specs/camera.md
-The field of view is tuned for a resizable desktop preview.
+Rows contain time, lane roll, shared tilt, far/near width ratio, near width
+scale, and projected length scale. Angles are in screen degrees.
 """
 from bisect import bisect_right
 from collections import defaultdict
@@ -62,7 +60,14 @@ def _controls(chart):
             if pending:
                 continue
         elif name == 'BIL_RotZ':
-            prior = graph[-1][3] if graph else 0.
+            # A new locked rotation can interrupt the active interval. The
+            # DLL starts inherited turns from the sampled camera angle at the
+            # interruption time, rather than jumping to the old endpoint.
+            prior = 0.
+            for start, stop, first, last in reversed(graph):
+                if start <= a:
+                    prior = first + (last-first)*((a-start)/(stop-start)) if a < stop else last
+                    break
             if kind != '2':
                 x = prior
             elif graph and graph[-1][1] <= a:
@@ -195,46 +200,98 @@ def _blackouts(cues):
             start = switch = None
 
 
-def camera_path(chart, lasers, end):
-    modes, graphs = _controls(chart)
-    if not lasers and not any(graphs.values()):
-        return []
-    left, right = (_Curve([(a, b, x, y) for a, b, lane, x, y in lasers if lane == side and b > a])
-                   for side in range(2))
-    manual, spin, top, bottom = (_Curve(graphs[key]) for key in ('Tilt', 'BIL_RotZ', 'CAM_RotX', 'CAM_Radi'))
-    # Bound linear interpolation error in the spring to a fraction of a
-    # screen pixel. Preserve authored zoom, projection and spin breakpoints.
+# Cabinet scene defaults. The lane uses a flat plane, projected before roll.
+_BASE_DISTANCE = 60.12
+_BASE_PITCH = math.radians(41.28)
+_BASE_FAR = .17
+_PLANE_LENGTH = _BASE_DISTANCE * (1/_BASE_FAR - 1) / math.cos(_BASE_PITCH)
+_BASE_RISE = _PLANE_LENGTH * math.sin(_BASE_PITCH) * _BASE_FAR / _BASE_DISTANCE
+
+
+def _projection(pitch, radius):
+    # Convert the normalized VOX controls to a pitch and a camera distance.
+    # The neutral view and the controller mount are calibrated in portrait
+    # screen coordinates; the user settings scale that view independently.
+    angle = math.radians(max(21., min(62., 41.28 + 8*pitch)))
+    near = max(49., min(86., _BASE_DISTANCE + 9*radius))
+    far = near + _PLANE_LENGTH*math.cos(angle)
+    rise = _PLANE_LENGTH * math.sin(angle) / far
+    return near/far, _BASE_DISTANCE/near, max(.62, min(1.48, rise/_BASE_RISE))
+
+
+def _tilt_path(modes, manual, left, right, end):
+    # Preserve the spring to within a fraction of a pixel without sending 240
+    # samples per second to the preview. Authored camera keys are added later.
     points = []
-    prior = slope = None
     lower, upper = -math.inf, math.inf
     for t, angle in _roll(modes, manual, left, right, end):
-        base = angle
-        if spin.rows:
-            angle += spin.at(t, hold=True)
-        far = max(.20, min(.56, .32 + .12*top.at(t, hold=True))) if top.rows else .32
-        scale = max(.68, min(1.12, 1 - .15*bottom.at(t, hold=True))) if bottom.rows else 1.
-        row = (t,angle,far,scale,base) if spin.rows else (t,angle,far,scale)
-        if prior is not None:
-            delta = (angle-base-(prior[1]-prior[4]) if spin.rows else 0., far-prior[2], scale-prior[3],
-                     angle == prior[1])
+        if not points:
+            points.append((t, angle))
+        else:
             span = t-points[-1][0]
             rate = (angle-points[-1][1])/span
-            changed = slope is not None and (delta[3] != slope[3] or abs(delta[0]-slope[0]) > 1e-7 or
-                                             abs(delta[1]-slope[1]) > 1e-8 or abs(delta[2]-slope[2]) > 1e-8)
-            if changed or not lower <= rate <= upper:
+            if not lower <= rate <= upper:
                 points.append(prior)
                 lower, upper = -math.inf, math.inf
                 span = t-prior[0]
                 rate = (angle-prior[1])/span
             tolerance = .006/span
             lower, upper = max(lower,rate-tolerance), min(upper,rate+tolerance)
-            slope = delta
-        else:
-            points.append(row)
-        prior = row
-    if prior and prior[0] > points[-1][0]:
+        prior = t, angle
+    if prior[0] > points[-1][0]:
         points.append(prior)
-    return [tuple(round(x, 6) for x in point) for point in points]
+    return points
+
+
+def camera_path(chart, lasers, end):
+    modes, graphs = _controls(chart)
+    if not lasers and not any(graphs.values()):
+        return []
+    left, right = (_Curve([(a, b, x, y) for a, b, lane, x, y in lasers if lane == side and b > a])
+                   for side in range(2))
+    manual, spin, pitch, radius = (_Curve(graphs[key]) for key in ('Tilt','BIL_RotZ','CAM_RotX','CAM_Radi'))
+    tilt = _tilt_path(modes, manual, left, right, end)
+    roll = _Curve([(a,b,x,y) for (a,x),(b,y) in zip(tilt,tilt[1:])])
+    times = {t for t,_ in tilt if t <= end} | {0., end}
+    for track in (spin,pitch,radius):
+        for start, stop, _, _ in track.rows:
+            if 0 <= stop <= end:
+                times.add(stop)
+            if 0 <= start <= end:
+                times.add(start)
+                before = math.nextafter(start,-math.inf)
+                if start > .00001 and abs(track.at(start,hold=True)-track.at(before,hold=True)) > .00001:
+                    # Keep a written jump at the key, even between integration samples.
+                    times.add(start-.00001)
+
+    def lens(t):
+        return _projection(pitch.at(t,hold=True),radius.at(t,hold=True))
+
+    rows = []
+    def append(t, projection):
+        base = roll.at(t,tilt[-1][1],hold=True)
+        rows.append((t,base+spin.at(t,hold=True),base,*projection))
+
+    def subdivide(a, b, start, stop):
+        if b-a > .006:
+            midpoint = (a+b)*.5
+            there = lens(midpoint)
+            if any(abs(m-(x+y)*.5) > .00022 for m,x,y in zip(there,start,stop)):
+                subdivide(a,midpoint,start,there)
+                subdivide(midpoint,b,there,stop)
+                return
+        append(b,stop)
+
+    first, *rest = sorted(times)
+    a, start = first, lens(first)
+    append(a,start)
+    for b in rest:
+        stop = lens(b)
+        subdivide(a,b,start,stop)
+        a, start = b, stop
+    # Multiple channels can change within one microsecond. Keep the later
+    # value at that time so native interpolation never divides by zero.
+    return list({round(row[0],6): tuple(round(x,6) for x in row) for row in rows}.values())
 
 
 VN_EXIT = frozenset(('LIVE2D_V2026_USAGI_OUT_FRONT','LIVE2D_V2026_USAGI_OUT_BACK',
@@ -319,7 +376,7 @@ def visual_controls(chart, bars, limit, play_end=0.):
         commands = ((t,value) for t,kind,value in cues if kind == 'LIVE2D')
         if play_end and (fade := exit_window(chart,commands,play_end)):
             # Stay transparent throughout the award, including the extra bars.
-            windows.append((*fade,limit+60.,limit+61.))
+            windows.append((*fade,limit+60.,limit+61.,1.))
         if windows:
             result['blackouts'] = windows
         result['cues'] = [dict(time=t, name=name, value=v) for t, name, v in sorted(cues, key=lambda row: row[0])]

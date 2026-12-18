@@ -9,6 +9,8 @@ Copy-Item -LiteralPath (Join-Path $sharedProject 'native\windows-launcher') -Des
 Copy-Item -LiteralPath (Join-Path $sharedProject 'native\assets') -Destination (Join-Path $paths.home 'native') -Recurse -Force
 $ui = New-Item -ItemType Directory -Path (Join-Path $paths.home 'native\windows') -Force
 Copy-Item -LiteralPath (Join-Path $sharedProject 'native\windows\LanguagePreference.cs') -Destination $ui.FullName -Force
+Copy-Item -LiteralPath (Join-Path $sharedProject 'BUILD_NUMBER') -Destination $paths.home -Force
+Copy-Item -LiteralPath (Join-Path $sharedProject 'native\Directory.Build.props') -Destination (Join-Path $paths.home 'native') -Force
 $project = Join-Path $paths.home 'native\windows-launcher\Launcher.csproj'
 $publish = Join-Path $testRoot 'singlefile-launcher'
 $env:DOTNET_ROOT = Split-Path $paths.dotnet

@@ -31,7 +31,8 @@ internal sealed partial class SdvxStage
     internal string[] Rates { get; private set; }=[];
     private string lastRate="",lastFill="",lastFrame="";
     private bool lastArs;
-    private int lastGauge=-1,lastRank;
+    private double lastGauge=-1;
+    private int lastRank;
     private readonly Image[] msDigits=Digits(),nextTempo=Digits(),nextSpeed=Digits();
     private readonly Image earlyLate=Layer(),earlyGlow=Layer();
     private double[]? earlyCurve;
@@ -213,14 +214,20 @@ internal sealed partial class SdvxStage
             hudImages.ContainsKey("ex_small_0") ? "ex_small_" : "score_small_",cells:5);
     }
 
-    private void DrawRate(ChartTuning tuning,int hits,int total,double[]? frame) {
+    private void DrawRate(ChartTuning tuning,int hits,int total,double time,double[]? frame) {
         if (Rates.Length==0 || layout?.Layout is null) return;
         var style=tuning.Display;
         string name=SdvxRate.Resolve(style.Gauge,Rates);
-        if (style.AutoGauge && name!="" && frame?[6]==1) name="effective";
+        string initialGauge=name;
         bool ars=style.Ars && SdvxRate.SupportsArs(name);
-        int value=name=="" ? 0 : !style.AutoGauge ? tuning.GaugeValue :
-            frame is null ? SdvxRate.Automatic(name,hits,total) : Math.Clamp((int)frame[5],0,100);
+        if (ars && style.AutoGauge && frame is {} switched) {
+            int stage=(int)switched[6];
+            if (initialGauge=="maxxive") name=stage>=2 ? "effective" : stage==1 ? "excessive" : initialGauge;
+            else if (initialGauge=="excessive" && stage>=1) name="effective";
+        }
+        double value=name=="" ? 0 : !style.AutoGauge ? tuning.GaugeValue :
+            frame is null ? SdvxRate.Automatic(name,hits,total) :
+            Math.Clamp(run?.Gauge(time,initialGauge=="effective" ? 0 : 100) ?? frame[5],0,100);
         int rank=name=="variative" ? style.Rank : 0;
         if (value==lastGauge && lastRate==name && lastArs==ars && rank==lastRank) return;
         for (int i=1;i<=5;i++) ShowPart("rank_"+i,i<=rank);
@@ -228,7 +235,15 @@ internal sealed partial class SdvxStage
         lastGauge=value; lastArs=ars; lastRate=name;
         ShowPart("gauge_back",name!="");
         ShowPart("gauge_tag",name!="");
-        Number(gaugeDigits,"gauge_number",name=="" ? "" : value.ToString(CultureInfo.InvariantCulture),"gauge_num_");
+        string gaugeText="";
+        if (name!="") {
+            if (layout.Version>=6) {
+                // The Exgate gauge formats its percent as %2d.%1d.
+                int tenths=(int)Math.Floor(Math.Clamp(value,0,100)*10+1e-7);
+                gaugeText=string.Format(CultureInfo.InvariantCulture,"{0}.{1}",tenths/10,tenths%10);
+            } else gaugeText=((int)Math.Floor(value)).ToString(CultureInfo.InvariantCulture);
+        }
+        Number(gaugeDigits,"gauge_number",gaugeText,"gauge_num_");
         if (name=="") { ShowPart(lastFill,false); ShowPart(lastFrame,false); return; }
         // On the original HUD the percentage tab moves with the top of the bar.
         double remaining=1-value/100d;
@@ -238,8 +253,8 @@ internal sealed partial class SdvxStage
         string oldFrame=lastFrame,oldFill=lastFill;
         lastFrame="gauge_"+name;
         lastFill="gauge_fill_"+name;
-        if (ars && hudParts.ContainsKey(lastFrame+"_ars")) lastFrame+="_ars";
-        if (ars && hudParts.ContainsKey(lastFill+"_ars")) lastFill+="_ars";
+        if (ars && name!="effective" && hudParts.ContainsKey(lastFrame+"_ars")) lastFrame+="_ars";
+        if (ars && name!="effective" && hudParts.ContainsKey(lastFill+"_ars")) lastFill+="_ars";
         if (name=="effective" && value>=70 && hudParts.ContainsKey("gauge_fill_clear")) lastFill="gauge_fill_clear";
         if (oldFrame!=lastFrame) ShowPart(oldFrame,false);
         if (oldFill!=lastFill) ShowPart(oldFill,false);
@@ -250,8 +265,9 @@ internal sealed partial class SdvxStage
         ShowPart(lastFrame,true);
     }
 
-    private void CueDigits(Image[] digits,string field,string text,string color) {
+    private void CueDigits(Image[] digits,string field,string text,string color,double yOffset=0) {
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
+        y+=yOffset;
         double right=x+w,advance=digits==msDigits ? w/4.5 : h;
         for (int i=0;i<digits.Length;i++) {
             var view=digits[i];
@@ -270,6 +286,7 @@ internal sealed partial class SdvxStage
         double duration=sample is { Length:>=4 } ? ((sample.Length-1)/3)/sample[0] : 1;
         var hit=style.ShowJudgment && style.JudgmentPosition>1 ? run?.Feedback(time,threshold,duration) : null;
         var state=(hit,style.Judgment,style.Timing,style.Milliseconds,style.InvertTiming,style.Late);
+        double yOffset=style.JudgmentPosition switch { 2=>228,3=>-1,4=>-264,5=>-489,_=>0 };
         if (state!=lastTiming) {
             lastTiming=state;
             earlyLate.Source=earlyGlow.Source=null; earlyCurve=null;
@@ -281,13 +298,13 @@ internal sealed partial class SdvxStage
             if (word && layout?.Layout?.GetValueOrDefault(offset ? label+"_pair" : label)
                 is [double x,double y,double w,double h]) {
                 earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
-                Place(earlyLate,x,y,w,h);
+                Place(earlyLate,x,y+yOffset,w,h);
                 earlyCurve=layout.Layout.GetValueOrDefault(label+"_pulse");
                 if (earlyCurve is { Length:>=4 }) earlyGlow.Source=earlyLate.Source;
             }
             string ms=offset ?
                 (early ? "-" : "+")+(Math.Abs(hit![2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms" : "";
-            CueDigits(msDigits,word ? "timing_ms_pair" : "timing_ms",ms,color);
+            CueDigits(msDigits,word ? "timing_ms_pair" : "timing_ms",ms,color,yOffset);
         }
         if (hit is null) return;
         double age=time-hit[0],alpha=Math.Clamp((duration-age)*10,0,1);
@@ -359,7 +376,7 @@ internal sealed partial class SdvxStage
         var frame=run?.At(time);
         int hits=frame is null && times is { Length:>0 } ? ChartTrack.LowerBound(times,Math.BitIncrement(time)) : 0;
         DrawScore(style.Score,frame);
-        DrawRate(tuning,hits,times?.Length ?? 0,frame);
+        DrawRate(tuning,hits,times?.Length ?? 0,time,frame);
         int count=style.Combo ? (int)(frame?[2] ?? hits) : 0;
         bool broken=frame is { Length:>10 } && frame[10]!=0;
         if (lastChain!=count || lastBroken!=broken) {

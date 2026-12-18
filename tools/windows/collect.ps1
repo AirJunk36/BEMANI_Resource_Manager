@@ -7,7 +7,7 @@ $report = Get-Content (Join-Path $testRoot 'native-smoke.json') -Raw | ConvertFr
 if ($report.architecture -ne $Architecture) { throw ('Native test architecture does not match ' + $Architecture) }
 if (!$report.ok -or !$report.default_startup_empty -or !$report.legacy_bin_native_previews -or !$report.replacements -or !$report.renderer.Hardware -or $report.default_animation_fps -ne 60) { throw 'Native GPU, 60 FPS and replacement UI tests did not pass' }
 if (!$report.media.title_search_audio_bga_layer -or !$report.media.native_song_movie_preview -or !$report.media.native_animation_mp4_export) { throw 'Native song and MP4 verification did not pass' }
-foreach ($name in @('backend.py','requirements.txt')) {
+foreach ($name in @('backend.py','requirements.txt','LICENSE','COPYRIGHT','THIRD_PARTY_NOTICES.md')) {
     Copy-Item -LiteralPath (Join-Path $sharedProject $name) -Destination $paths.home -Force
 }
 foreach ($name in @('iidxviewer','tests')) {
@@ -26,7 +26,8 @@ if (!$SkipCoreTests) {
 $artifacts = Join-Path $sharedProject ('build\windows-' + $Architecture.ToLowerInvariant() + '\test-artifacts')
 New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
 foreach ($name in @('native-smoke.json','native-smoke.png','legacy-bin.png','replacement-ui.png','song-studio.png','live2d-simple.png','live2d-professional.png','build.log','python-tests.log')) {
-    Copy-Item -LiteralPath (Join-Path $testRoot $name) -Destination $artifacts -Force
+    $source = Join-Path $testRoot $name
+    if (Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination $artifacts -Force }
 }
 $bundleName = 'IIDXResourceViewer-Windows-' + $Architecture
 $bundle = Join-Path $testRoot ('p-' + [DateTime]::UtcNow.ToString('HHmmss') + '\IIDXResourceViewer')

@@ -420,24 +420,21 @@ class _Atlas:
                 p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
                 p.fillRect(copy.rect(),color)
             return copy
-        # The CHAIN atlas gives the solo word anchor. Numeric-only offsets
-        # sit to the right of CHAIN. When both cues are visible they share
-        # one row, with the sign and the word on opposite sides of centre.
-        left,top,width,height = self.layout.get('chain',(490,1080,100,20))
-        cx,cy = left+width/2,top+height/2-32
-        self.layout['timing_ms'] = [cx+50,cy-12,86,24]
-        # Both sprites have a growing second pass. Reserve its largest
-        # footprint so the caption cannot touch CHAIN during a pulse.
-        line = cy
-        for label in ('early','late'):
-            _,y,w,h = self.layout.setdefault(label,[489,1036,100,40])
-            peak = max([1,*self.layout.get(label+'_pulse',())[3::3]])
-            line = min(line,y+h/2,top-8-h*peak/2)
-        self.layout['timing_ms_pair'] = [cx+6,line-12,86,24]
-        for label in ('early','late'):
-            x,_,w,h = self.layout[label]
-            self.layout[label] = [x,line-h/2,w,h]
-            self.layout[label+'_pair'] = [cx-6-w,line-h/2,w,h]
+        # GameJudgeComboView anchors these cues independently of CHAIN.
+        # Word sprites are centered at x=540 (solo) and x=450 (paired);
+        # numeric glyphs are right-aligned at x=540 and x=630 respectively.
+        labels = ('early','late')
+        sizes = {label:self.layout.setdefault(label,[490,1030,100,40])[2:] for label in labels}
+        # Keep both cues on the same line and leave room for their brightest
+        # frame above the CHAIN caption, including at fractional output sizes.
+        half = max(h * max((1., *self.layout.get(label+'_pulse',())[3::3])) / 2
+                   for label, (_,h) in sizes.items())
+        line = min(1050,self.layout.get('chain',(490,1080,100,20))[1]-8-half)
+        self.layout['timing_ms'] = [540-86,line-12,86,24]
+        self.layout['timing_ms_pair'] = [630-86,line-12,86,24]
+        for label, (w,h) in sizes.items():
+            self.layout[label] = [540-w/2,line-h/2,w,h]
+            self.layout[label+'_pair'] = [450-w/2,line-h/2,w,h]
         for name in ('bpm','lane'):
             if name in self.layout:
                 x,y,w,h = self.layout[name]

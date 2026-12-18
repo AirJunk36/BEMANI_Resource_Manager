@@ -1,9 +1,10 @@
-"""Sign a fresh bundle before publishing it, including on NTFS volumes."""
+"""Sign a fresh bundle; set IIDX_BUILD_NUMBER when packaging a release."""
 from pathlib import Path
 import os
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 from bundle_macos_core import embed_core
 
@@ -11,9 +12,9 @@ home = Path(__file__).resolve().parents[1]
 app = Path(os.environ.get("IIDX_MACOS_APP", home / "BEMANI素材管理器.app")).expanduser().resolve()
 app.parent.mkdir(parents=True, exist_ok=True)
 binary = Path(os.environ.get("IIDX_MACOS_BINARY",home / "build/macos/IIDXResourceViewer"))
-info_path = app / "Contents/Info.plist"
-previous = plistlib.loads(info_path.read_bytes()) if info_path.exists() else {}
-build_version = str(int(previous.get("CFBundleVersion", "0")) + 1)
+build_version = os.environ.get("IIDX_BUILD_NUMBER", (home / "BUILD_NUMBER").read_text().strip())
+if not build_version.isascii() or not build_version.isdecimal() or build_version.startswith("0"):
+    raise SystemExit("IIDX_BUILD_NUMBER must be a positive integer.")
 display_version = (home / 'VERSION').read_text().strip()
 bundle_id = "local.iidx.resourceviewer"
 
@@ -53,5 +54,7 @@ os.replace(temporary, binary)
 os.utime(app, None)
 register = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
 if register.exists():
-    subprocess.run([str(register), "-f", str(app)], check=True)
+    registration = subprocess.run([str(register), "-f", str(app)], capture_output=True, text=True)
+    if registration.returncode:
+        print("Launch Services could not register the app on this volume: " + registration.stderr.strip(), file=sys.stderr)
 print(app)

@@ -12,23 +12,24 @@ internal sealed class ChartSurface : IDisposable
     private static readonly uint[] colors=[0xffe6edff,0xff447bff,0xffff3556,0xffff9525];
     private static readonly uint[] laserColors=[0xff21dfff,0xffff40c3];
     private static readonly uint[] laneColors=[0xff222639,0xff0c0f1c,0xff321b29];
-    private readonly Dictionary<double,(double Row,double Half)> joints=[];
+    private readonly Dictionary<double,(double Row,double Half,int Chain)> joints=[];
     private bool beamPass;
     private byte[] pixels=[], background=[];
     private double[]? cachedEdges;
-    private double cachedCursor,ratio;
+    private double cachedCursor,cachedBottom,ratio;
     private ChartVisuals cachedVisuals;
     private bool cachedArt;
     private Stream? output;
-    private double width,height,cursor,sx,sy;
+    private double width,height,bufferWidth,bufferHeight,cursor,sx,sy,padding,above,originY;
     private int stride,rows;
     private bool sdvx;
     internal WriteableBitmap? Bitmap { get; private set; }
 
-    internal void Resize(double w,double h,double scale) {
-        int nx=Math.Max(1,(int)Math.Round(w*scale)),ny=Math.Max(1,(int)Math.Round(h*scale));
-        if (w!=width || h!=height) cachedEdges=null;
-        width=w; height=h; sx=nx/w; sy=ny/h;
+    internal void Resize(double w,double h,double scale,double under=0,double side=0,double over=0) {
+        double full=h+under+over,wide=w+2*side;
+        int nx=Math.Max(1,(int)Math.Round(wide*scale)),ny=Math.Max(1,(int)Math.Round(full*scale));
+        if (full!=bufferHeight || wide!=bufferWidth || over!=above) cachedEdges=null;
+        bufferWidth=wide; bufferHeight=full; above=over; sx=nx/wide; sy=ny/full;
         if (nx==stride && ny==rows) return;
         Dispose();
         stride=nx; rows=ny;
@@ -54,17 +55,19 @@ internal sealed class ChartSurface : IDisposable
 
     private void Box(double x,double y,double w,double h,uint fill,double opacity=1) =>
         Strip(x,x+w,x,x+w,y,y+h,fill,opacity);
+    private int FirstRow(double top) => Math.Max(0,(int)Math.Ceiling((Math.Max(0,top)+originY)*sy-.5));
+    private int LastRow(double bottom) => (int)Math.Ceiling(Math.Min(rows,(bottom+originY)*sy-.5));
 
     // Pixel centres belong to exactly one vertical interval, so dense control
     // points do not leave hairline seams or double the opacity at a joint.
     private void Strip(double a,double b,double c,double d,double top,double bottom,uint fill,double opacity=1) {
-        if (bottom<=top || bottom<=0 || top>=height) return;
-        double y0=top*sy,dy=(bottom-top)*sy;
-        int start=(int)Math.Ceiling(Math.Max(0,y0-.5)),end=(int)Math.Ceiling(Math.Min(rows,bottom*sy-.5));
+        if (bottom<=top || bottom<=0 || top+originY>=bufferHeight) return;
+        double y0=(top+originY)*sy,dy=(bottom-top)*sy;
+        int start=FirstRow(top),end=LastRow(bottom);
         if (end<=start) return;
         uint alpha=(uint)Math.Round(opacity*256);
         double dl=(c-a)*sx/dy,dr=(d-b)*sx/dy;
-        double l=a*sx+(start+.5-y0)*dl,r=b*sx+(start+.5-y0)*dr;
+        double l=(a+padding)*sx+(start+.5-y0)*dl,r=(b+padding)*sx+(start+.5-y0)*dr;
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
         for (int y=start;y<end;y++,l+=dl,r+=dr) {
             double left=Math.Max(0,l),right=Math.Min(stride,r);
@@ -91,9 +94,10 @@ internal sealed class ChartSurface : IDisposable
     private void Ribbon(double far,double near,double u,double v,double left,double right,uint fill,double opacity) =>
         Strip(X(far+left,u),X(far+right,u),X(near+left,v),X(near+right,v),u,v,fill,opacity);
 
-    private double Trimmed(double row,double time,bool end) {
+    private double Trimmed(double row,double time,bool end,int chain) {
         double lead=0,trail=0;
         foreach (var (at,j) in joints) {
+            if (j.Chain!=chain) continue;
             double half=j.Half-Math.Abs(row-j.Row)/3;
             if (at>time || at==time && end) lead=Math.Max(lead,half);
             else trail=Math.Max(trail,half);
@@ -105,8 +109,13 @@ internal sealed class ChartSurface : IDisposable
         double lo=Math.Min(x0,x1)-radius,hi=Math.Max(x0,x1)+radius;
         int n=(int)Math.Clamp(Math.Round(Math.Abs(x1-x0)*2/radius,MidpointRounding.AwayFromZero),0,22);
         if (skin?[joinKeys[tone,state,x1<x0 ? 0 : 1,n]] is {} joint) {
-            // The precomposed bend already includes the rim and both corners.
-            Texture(joint,X(lo,y-h),X(hi,y-h),X(lo,y+h),X(hi,y+h),y-h,y+h);
+            // Align the openings to the real laser coordinates even when the
+            // length falls between two precomputed turn textures.
+            double units=n*.25,u=y-h,v=y+h;
+            double wu=2*radius*Depth(u),wv=2*radius*Depth(v);
+            double a=X(x1,u)-wu*(.5+(x1>x0 ? units : 0));
+            double c=X(x0,v)-wv*(.5+(x1<x0 ? units : 0));
+            Texture(joint,a,a+wu*(1+units),c,c+wv*(1+units),u,v);
             return;
         }
         var body=(state==1 ? skin?[turnsOn[tone]] : null) ?? skin?[turns[tone]];
@@ -164,15 +173,16 @@ internal sealed class ChartSurface : IDisposable
     }
 
     private void Texture(SdvxSkin.Sprite image,double a,double b,double c,double d,double top,double bottom,
-                         double opacity=1,double split=0) {
-        if (bottom<=top || bottom<=0 || top>=height || opacity<=0) return;
-        double y0=top*sy,dy=(bottom-top)*sy;
-        int start=(int)Math.Ceiling(Math.Max(0,y0-.5)),end=(int)Math.Ceiling(Math.Min(rows,bottom*sy-.5));
+                         double opacity=1,double split=0,double sourceTop=0,double sourceBottom=1) {
+        if (bottom<=top || bottom<=0 || top+originY>=bufferHeight || opacity<=0) return;
+        double y0=(top+originY)*sy,dy=(bottom-top)*sy;
+        int start=FirstRow(top),end=LastRow(bottom);
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
         uint opacity256=(uint)Math.Round(opacity*256);
         for (int y=start;y<end;y++) {
             double p=(y+.5-y0)/dy;
-            double left=(a+(c-a)*p)*sx,right=(b+(d-b)*p)*sx;
+            double sourceP=sourceTop+p*(sourceBottom-sourceTop);
+            double left=(a+(c-a)*p+padding)*sx,right=(b+(d-b)*p+padding)*sx;
             if (right<=left || left>=stride || right<=0) continue;
             int first=Math.Max(0,(int)Math.Floor(left)),last=Math.Min(stride,(int)Math.Ceiling(right));
             var level=image;
@@ -180,12 +190,13 @@ internal sealed class ChartSurface : IDisposable
             int w=level.Width,h=level.Height;
             var texels=level.Pixels;
             double step=w/(right-left),u=(first+.5-left)*step-.5;
-            double row=Math.Clamp(p*h-.5,0,h-1);
+            double row=Math.Clamp(sourceP*h-.5,0,h-1);
             int row0=(int)row*w,row1=Math.Min(row0+w,(h-1)*w);
             uint fy=(uint)((row-(int)row)*256);
-            double gap=split>0 ? (272d/768)*stride*split*Depth((y+.5)/sy) : 0;
+            double slice=split>0 ? width*sx*Depth((y+.5)/sy-originY) : 0;
+            double gap=(272d/768)*slice*split;
             double mid=stride/2d;
-            double half=split>0 ? Depth((y+.5)/sy)*stride*(1-split)*.5 : 0;
+            double half=slice*(1-split)*.5;
             for (int x=first;x<last;x++,u+=step) {
                 double texcoord=u;
                 if (gap>0) {
@@ -215,9 +226,9 @@ internal sealed class ChartSurface : IDisposable
 
     private void FadeHorizon() {
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
-        int count=(int)Math.Ceiling(rows*.08);
-        for (int y=0;y<count;y++) {
-            double t=(y+.5)/count;
+        double length=height*.08;
+        for (int y=FirstRow(0),end=LastRow(length);y<end;y++) {
+            double t=Math.Clamp(((y+.5)/sy-originY)/length,0,1);
             uint fade=(uint)(t*t*(3-2*t)*256);
             var line=target.Slice(y*stride,stride);
             for (int x=0;x<line.Length;x++) line[x]=Mix(line[x],0,fade,0);
@@ -225,18 +236,25 @@ internal sealed class ChartSurface : IDisposable
     }
 
     internal int Render(ChartTimeline data,ChartTuning tuning,ChartTrack notes,ChartTrack lasers,
-        int[] tones,int[] slots,double[] edges,double time,double farRatio,ChartVisuals visual,bool art,SdvxSkin? skin=null,SdvxRun? run=null) {
+        int[] tones,int[] slots,double[] edges,double time,double farRatio,ChartVisuals visual,bool art,SdvxSkin? skin=null,SdvxRun? run=null,
+        double under=0,double projectedWidth=0,double projectedHeight=0,double offsetY=0,double fade=1,double sideRails=0) {
         sdvx=data.Sdvx;
+        double newWidth=projectedWidth>0 ? projectedWidth : bufferWidth,newHeight=projectedHeight>0 ? projectedHeight : bufferHeight;
+        if (newWidth!=width || newHeight!=height || offsetY!=originY) cachedEdges=null;
+        width=newWidth; height=newHeight; originY=offsetY; padding=(bufferWidth-width)*.5;
         if (skin!=cachedSkin) { cachedSkin=skin; cachedEdges=null; }
         var laneImage=skin?["lane"];
         if (ratio!=farRatio) { cachedEdges=null; ratio=farRatio; }
         cursor=height*(1-tuning.Covers[2]/1000d);
         double top=tuning.Covers[0]*height/1000, bottom=cursor-tuning.Covers[1]*height/1000;
+        double noteBottom=sdvx ? Math.Min(bufferHeight-originY,cursor+under) : bottom;
         double span=(sdvx ? 8 : 174000d/36000)/tuning.Speed(data);
-        double beat=data.Beat(time),start=Math.Max(0,time-.065),end=data.Seconds(beat+span);
+        double beat=data.Beat(time),behind=-under*ratio/(height+(1-ratio)*under);
+        double earlier=sdvx ? data.Seconds(beat+span*behind) : time;
+        double start=Math.Max(0,Math.Min(time-.065,earlier)),end=data.Seconds(beat+span);
         double Y(double at) {
             double z=(data.Beat(at)-beat)/span;
-            return cursor-height*(sdvx ? z/(ratio+(1-ratio)*Math.Max(0,z)) : z);
+            return cursor-height*(sdvx ? z/(ratio+(1-ratio)*Math.Max(behind,z)) : z);
         }
         bool effects=sdvx && tuning.ChartVisuals;
         double Edge(int i,bool endEdge=false) {
@@ -249,32 +267,35 @@ internal sealed class ChartSurface : IDisposable
             if (!sdvx) Box(a,y1,b-a,y2-y1,color,opacity);
             else Strip(X(a,y1),X(b,y1),X(a,y2),X(b,y2),y1,y2,color,opacity);
         }
-        if (cachedEdges!=edges || cachedCursor!=cursor || cachedVisuals!=visual || cachedArt!=art) {
+        double fillBottom=sdvx ? noteBottom : cursor;
+        if (cachedEdges!=edges || cachedCursor!=cursor || cachedBottom!=fillBottom || cachedVisuals!=visual || cachedArt!=art) {
             MemoryMarshal.Cast<byte,uint>(pixels).Fill(sdvx ? 0u : 0xff10151fu);
             if ((visual.Clear>>24)!=0) Band(0,width,0,cursor,visual.Clear|0xff000000u,(visual.Clear>>24)/255d);
             double laneAlpha=1-Math.Min(1,Math.Abs(visual.Lane));
             if (laneImage is not null) {
                 double opacity=laneAlpha*(visual.Tint>>24)/255d;
-                Texture(laneImage,0,width,0,width,cursor-cursor*.95/(1-ratio),cursor,opacity,visual.Split);
+                double wide=width*Depth(fillBottom),full=height*.95*Depth(fillBottom)/(1-ratio);
+                Texture(laneImage,(width-wide)/2,(width+wide)/2,(width-wide)/2,(width+wide)/2,
+                    fillBottom-full,fillBottom,opacity,visual.Split);
                 if ((visual.Tint&0xffffff)!=0xffffff) {
-                    for (int i=0;i<tones.Length;i++) Band(Edge(i),Edge(i+1,true),0,cursor,visual.Tint|0xff000000u,opacity*.4);
+                    for (int i=0;i<tones.Length;i++) Band(Edge(i),Edge(i+1,true),0,fillBottom,visual.Tint|0xff000000u,opacity*.4);
                 }
             } else {
                 double opacity=laneAlpha*(visual.Tint>>24)/255d*(art ? .72 : 1);
                 for (int i=0;i<tones.Length;i++) {
-                    Band(Edge(i),Edge(i+1,true),0,cursor,laneColors[sdvx && i is 1 or 2 ? 1 : tones[i]],opacity);
+                    Band(Edge(i),Edge(i+1,true),0,fillBottom,laneColors[sdvx && i is 1 or 2 ? 1 : tones[i]],opacity);
                     if ((visual.Tint&0xffffff)!=0xffffff)
-                        Band(Edge(i),Edge(i+1,true),0,cursor,visual.Tint|0xff000000u,opacity*.4);
-                    if (i>0) Band(Edge(i)-.5,Edge(i)+.5,0,cursor,white,.17);
+                        Band(Edge(i),Edge(i+1,true),0,fillBottom,visual.Tint|0xff000000u,opacity*.4);
+                    if (i>0) Band(Edge(i)-.5,Edge(i)+.5,0,fillBottom,white,.17);
                 }
                 for (int side=0;side<2;side++) {
                     double x=side==0 ? 0 : width-4;
-                    Band(x,x+4,0,cursor,sdvx ? laserColors[side] : silver,.86);
-                    Band(x+1,x+2,0,cursor,white,.7);
+                    Band(x,x+4,0,fillBottom,sdvx ? laserColors[side] : silver,.86);
+                    Band(x+1,x+2,0,fillBottom,white,.7);
                 }
             }
             Buffer.BlockCopy(pixels,0,background,0,pixels.Length);
-            cachedCursor=cursor; cachedEdges=edges; cachedVisuals=visual; cachedArt=art;
+            cachedCursor=cursor; cachedBottom=fillBottom; cachedEdges=edges; cachedVisuals=visual; cachedArt=art;
         } else Buffer.BlockCopy(background,0,pixels,0,pixels.Length);
         void DrawBars(double[] bars) {
             for (int bar=ChartTrack.LowerBound(bars,time);bar<bars.Length && bars[bar]<=end;bar++)
@@ -300,9 +321,9 @@ internal sealed class ChartSurface : IDisposable
             if (tail && skin is not null && (!fx || skin[key] is null)) return;
             var sprite=skin?[key] ?? skin?[chip];
             if (sprite is not null) {
-                // Share face height across adjacent BT chips and their on-FX variants.
-                h=Math.Max(1,faceWidth*Depth(y)*.17/.1775*30/136*(fx ? 1.2 : 1));
-                Texture(sprite,left,left+w,left,left+w,y-h/2,y+h/2);
+                h=Math.Max(1,faceWidth*Depth(y)*sprite.Height/(fx ? 272 : 136));
+                double row=tail ? y-h : hold ? y : y-h/2;
+                Texture(sprite,left,left+w,left,left+w,row,row+h);
                 return;
             }
             Box(left,y-h/2,w,h,color,1);
@@ -321,11 +342,11 @@ internal sealed class ChartSurface : IDisposable
                 int col=fx ? (lane-4)*2 : slots[lane];
                 if (col<0) continue;
                 bool down=note[0]<=time, miss=sdvx && down && run?.Missed(lane,Math.Min(note[1],time))==true;
-                if (down && !miss) pressed|=(fx ? 3 : 1)<<col;
-                double head=Math.Min(cursor,Y(note[0])),tail=Y(note[1]);
-                if (head<top-size || tail>bottom+size) continue;
+                if (down && !miss && note[1]>=time-.065) pressed|=(fx ? 3 : 1)<<col;
+                double head=sdvx ? Y(note[0]) : Math.Min(cursor,Y(note[0])),tail=Y(note[1]);
+                if (head<top-size || tail>noteBottom+size) continue;
                 double min=Edge(col),max=Edge(col+(fx ? 2 : 1),true);
-                double faceWidth=(max-min)*(fx ? .5 : 1);
+                double faceWidth=max-min;
                 double inset=sdvx && skin!=null ? (max-min)*(fx ? 1d/272 : .5-(note[1]>note[0] ? .07 : .085)/.1775) : .7;
                 double a=min+inset,b=max-inset,h=fx ? size*1.3 : size;
                 var color=colors[fx ? 3 : tones[col]];
@@ -335,14 +356,14 @@ internal sealed class ChartSurface : IDisposable
                     Band(a,b,cursor-height*.07,cursor,white,.21*glow);
                 }
                 if (note[1]>note[0]) {
-                    double u=Math.Max(-size,tail);
+                    double u=Math.Max(-size,tail),v=Math.Min(head,noteBottom);
                     string hold=fx ? (!down ? "notes_FX_long_lp" : miss ? "notes_FX_long_offlp" : "notes_FX_long_onlp")
                                    : (!down ? "notes_BT_long_lp" : miss ? "notes_BT_long_offlp" : "notes_BT_long_onlp");
                     if ((skin?[hold] ?? skin?[fx ? "notes_FX_long_lp" : "notes_BT_long_lp"]) is {} body)
-                        Texture(body,X(a,u),X(b,u),X(a,head),X(b,head),u,head);
+                        Texture(body,X(a,u),X(b,u),X(a,v),X(b,v),u,v);
                     else {
-                        Band(a,b,u,head,color,down && !miss ? .78 : .47);
-                        Band(a,a+1.5,u,head,color); Band(b-1.5,b,u,head,color);
+                        Band(a,b,u,v,color,down && !miss ? .78 : .47);
+                        Band(a,a+1.5,u,v,color); Band(b-1.5,b,u,v,color);
                     }
                     if (tail>-size) Cap(a,b,tail,h,faceWidth,color,fx,true,tail:true);
                 }
@@ -355,12 +376,17 @@ internal sealed class ChartSurface : IDisposable
                     }
                     stacked=fxEnd[col/2]>=note[0]-.0005;
                 }
-                if (!sdvx || !down) Cap(a,b,head,h,faceWidth,color,fx,note[1]>note[0],stacked:stacked);
+                if (!sdvx || !down || (note[1]>note[0] && head<=noteBottom))
+                    Cap(a,b,head,h,faceWidth,color,fx,note[1]>note[0],stacked:stacked);
             }
         }
         if (sdvx) {
             var segments=lasers.Visible(start,end);
             double radius=width*LaserHalfWidth;
+            // Keep one cabinet texture running along the full beam. Restarting
+            // its vertical UVs at each VOX point makes every bend look tiled.
+            double textureHeight=height*.95*Depth(noteBottom)/Math.Max(.001,1-ratio);
+            double textureTop=noteBottom-textureHeight;
             double Center(double x)=>radius+(width-2*radius)*x;
             beamPass=true;
             for (int side=0;side<2;side++) {
@@ -372,34 +398,41 @@ internal sealed class ChartSurface : IDisposable
                 var tag=skin?[starts[side][tone]];
                 double[] heads=data.Laser_starts is {} chains && side<chains.Length ? chains[side] : [];
                 double[][] ends=data.Laser_ends is {} tails && side<tails.Length ? tails[side] : [];
-                int headIndex=ChartTrack.LowerBound(heads,Math.BitIncrement(time));
-                double nextStart=headIndex<heads.Length ? heads[headIndex] : double.PositiveInfinity;
-                double through=time;
+                int next=ChartTrack.LowerBound(heads,Math.BitIncrement(time));
+                double nextStart=next<heads.Length ? heads[next] : double.PositiveInfinity;
+                double chainStart=next>0 ? heads[next-1] : double.NegativeInfinity;
+                int chainEndIndex=EndIndex(chainStart);
+                double chainEnd=chainEndIndex<ends.Length ? ends[chainEndIndex][0] : nextStart;
+                int EndIndex(double at) {
+                    int lo=0,hi=ends.Length;
+                    while (lo<hi) {
+                        int mid=(lo+hi)/2;
+                        if (ends[mid][0]<at) lo=mid+1; else hi=mid;
+                    }
+                    return lo;
+                }
+                int Chain(double at)=>ChartTrack.LowerBound(heads,Math.BitIncrement(at));
                 joints.Clear();
                 foreach (var s in segments)
-                    if (s[2]==side && s[0]==s[1] && s[0]>=time) {
+                    if (s[2]==side && s[0]==s[1]) {
                         double row=Y(s[0]);
-                        joints[s[0]]=(row,Math.Max(2,radius*Depth(row)*.825));
+                        if (row>=-radius*3 && row<=noteBottom+radius*3)
+                            joints[s[0]]=(row,Math.Max(2,radius*Depth(row)*.825),Chain(s[0]));
                     }
+                int headIndex=ChartTrack.LowerBound(heads,start);
                 foreach (var s in segments) {
-                    if (s[2]!=side || s[1]<time) continue;
-                    // Carry the on texture over every connected curve segment
-                    // and slam. A gap on this side ends the illuminated group.
-                    bool lit=effects && s[0]<nextStart && s[0]<=through+.00001;
-                    if (lit) through=Math.Max(through,s[1]);
+                    if (s[2]!=side || s[1]<start) continue;
+                    bool lit=effects && time<=chainEnd && s[0]>=chainStart && s[0]<nextStart && (next>0 || s[0]<=time);
                     double a=Y(s[0]),b=Y(s[1]);
-                    if (a<top-radius || b>bottom+radius) continue;
+                    if (a<top-radius || b>noteBottom+radius) continue;
                     double x0=Center(s[3]),x1=Center(s[4]);
                     while (headIndex<heads.Length && heads[headIndex]<s[0]) headIndex++;
                     bool head=headIndex<heads.Length && heads[headIndex]==s[0];
-                    while (headIndex<heads.Length && heads[headIndex]==s[0]) headIndex++;
+                    if (head) headIndex++;
                     if (s[0]==s[1]) {
-                        double half=joints[s[0]].Half,tip=half*2.45;
-                        int lo=0,hi=ends.Length;
-                        while (lo<hi) {
-                            int mid=(lo+hi)/2;
-                            if (ends[mid][0]<s[0]) lo=mid+1; else hi=mid;
-                        }
+                        if (!joints.TryGetValue(s[0],out var joint)) continue;
+                        double half=joint.Half,tip=half*2.45;
+                        int lo=EndIndex(s[0]);
                         if ((lit ? illuminated : straight) is {} tipTexture) {
                             if (head) Texture(tipTexture,X(x0-radius,a+half),X(x0+radius,a+half),
                                 X(x0-radius,a+tip),X(x0+radius,a+tip),a+half,a+tip);
@@ -412,27 +445,35 @@ internal sealed class ChartSurface : IDisposable
                         continue;
                     }
                     if (tag is not null && head) LaserHead(tag,x0,a,radius);
-                    double upper=Trimmed(b,s[1],true),lower=Trimmed(a,s[0],false);
-                    double u=Math.Max(upper,top-1),v=Math.Min(lower,cursor);
-                    if (v<=u) continue;
-                    if (lower>cursor) {
-                        x0+=(x1-x0)*(time-s[0])/(s[1]-s[0]);
-                        lower=cursor;
+                    int id=Chain(s[0]);
+                    double upper=Trimmed(b,s[1],true,id),lower=Trimmed(a,s[0],false,id);
+                    var ribbon=lit ? illuminated : straight;
+                    void RunBand(double hi,double lo,double farX,double nearX) {
+                        double u=Math.Max(hi,top-1),v=Math.Min(lo,noteBottom);
+                        if (v<=u) return;
+                        double At(double y) {
+                            double p=(y-hi)/(lo-hi);
+                            return width/2+((farX-width/2)*Depth(hi)*(1-p)+(nearX-width/2)*Depth(lo)*p)/Depth(y);
+                        }
+                        double far=At(u),near=At(v);
+                        if (ribbon is not null) {
+                            double sourceTop=Math.Clamp((u-textureTop)/textureHeight,0,1);
+                            double sourceBottom=Math.Clamp((v-textureTop)/textureHeight,0,1);
+                            Texture(ribbon,X(far-radius,u),X(far+radius,u),X(near-radius,v),X(near+radius,v),u,v,
+                                sourceTop:sourceTop,sourceBottom:sourceBottom);
+                            return;
+                        }
+                        Ribbon(far,near,u,v,-radius,radius,color,.75);
+                        Ribbon(far,near,u,v,-radius,-radius*.68,white,.22);
+                        Ribbon(far,near,u,v,radius*.68,radius,white,.22);
+                        Ribbon(far,near,u,v,-radius,-radius*.93,white,.84);
+                        Ribbon(far,near,u,v,radius*.93,radius,white,.84);
                     }
-                    double At(double y) {
-                        double p=(y-lower)/(upper-lower);
-                        return width/2+((x0-width/2)*Depth(lower)*(1-p)+(x1-width/2)*Depth(upper)*p)/Depth(y);
-                    }
-                    double far=At(u),near=At(v);
-                    if ((lit ? illuminated : straight) is {} ribbon) {
-                        Texture(ribbon,X(far-radius,u),X(far+radius,u),X(near-radius,v),X(near+radius,v),u,v);
-                        continue;
-                    }
-                    Ribbon(far,near,u,v,-radius,radius,color,.75);
-                    Ribbon(far,near,u,v,-radius,-radius*.68,white,.22);
-                    Ribbon(far,near,u,v,radius*.68,radius,white,.22);
-                    Ribbon(far,near,u,v,-radius,-radius*.93,white,.84);
-                    Ribbon(far,near,u,v,radius*.93,radius,white,.84);
+                    if (s[0]<time && time<s[1] && upper<cursor && cursor<lower) {
+                        double contact=x0+(x1-x0)*(time-s[0])/(s[1]-s[0]);
+                        RunBand(upper,cursor,x1,contact);
+                        RunBand(cursor,lower,contact,x0);
+                    } else RunBand(upper,lower,x1,x0);
                 }
             }
             beamPass=false;
@@ -456,17 +497,30 @@ internal sealed class ChartSurface : IDisposable
             Box(0,bottom,width,cursor-bottom,dark);
             Box(X(4,bottom),bottom,X(width-4,bottom)-X(4,bottom),2,marker);
         }
-        if (cursor<height) Box(0,cursor,width,height-cursor,dark);
+        if (!sdvx && cursor<height) Box(0,cursor,width,height-cursor,dark);
         for (int i=0;i<tones.Length;i++) {
             bool down=(pressed&(1<<i))!=0;
             if (down) Box(Edge(i),cursor-12,Edge(i+1,true)-Edge(i),12,colors[tones[i]],.38);
         }
-        if ((!sdvx || tuning.Display.ShowRail) && skin?["hantei_line01"] is null) {
+        if (!sdvx) {
             Box(0,cursor-4,width,4,marker,.37);
             Box(0,cursor-2,width,2,marker);
             Box(0,cursor-1,width,1,white,.8);
         }
-        if (sdvx) FadeHorizon();
+        if (sdvx) {
+            if (fade<1) {
+                var target=MemoryMarshal.Cast<byte,uint>(pixels);
+                uint alpha=(uint)Math.Round(256*fade);
+                if (alpha==0) target.Clear();
+                else for (int i=0;i<target.Length;i++) target[i]=Mix(target[i],0,alpha,0);
+            }
+            if (sideRails>0) for (int side=0;side<2;side++) {
+                double x=Edge(side==0 ? 0 : edges.Length-1),w=Math.Max(.7,width*.0029);
+                Band(x-w,x+w,0,noteBottom,laserColors[side],.84*sideRails);
+                Band(x-w*.3,x+w*.3,0,noteBottom,white,.6*sideRails);
+            }
+            FadeHorizon();
+        }
         output!.Position=0;
         output.Write(pixels,0,pixels.Length);
         Bitmap!.Invalidate();

@@ -2,8 +2,9 @@
   <PropertyGroup>
     <Version>1.0.0-beta3</Version>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.3</FileVersion>
-    <InformationalVersion>1.0.0 Beta3</InformationalVersion>
+    <IIDX_BUILD_NUMBER Condition="'$(IIDX_BUILD_NUMBER)' == ''">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../BUILD_NUMBER').Trim())</IIDX_BUILD_NUMBER>
+    <FileVersion>1.0.0.$(IIDX_BUILD_NUMBER)</FileVersion>
+    <InformationalVersion>1.0.0 Beta3 (Build $(IIDX_BUILD_NUMBER))</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>BEMANI Resource Manager</Product>
   </PropertyGroup>

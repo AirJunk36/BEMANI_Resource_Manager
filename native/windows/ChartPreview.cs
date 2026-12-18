@@ -45,7 +45,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
     private readonly MediaPlayer player;
     private readonly DispatcherTimer idle = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly ChartSurface surface = new();
-    private readonly CompositeTransform camera = new();
+    private readonly MatrixTransform camera = new();
     private readonly Grid portrait = new();
     private Backend? skinWorker;
     private readonly ScrollViewer sidebar=new() { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -57,7 +57,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
     private bool folded;
     internal bool SidebarVisible => sidebar.Visibility==Visibility.Visible;
     internal bool StageReady => stage.Picture.Source is not null;
-    private readonly Grid highway = new() { RenderTransformOrigin=new(.5,.5) };
+    private readonly Grid highway = new();
     private readonly Image image = new() { Stretch=Stretch.Fill,IsHitTestVisible=false };
     private readonly TranslateTransform labelOffset = new();
     private int pressedKeys;
@@ -146,7 +146,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         highway.RenderTransform=camera;
         highway.Children.Add(field);
         SetRow(labels,1); highway.Children.Add(labels);
-        portrait.Children.Add(stage.Picture); portrait.Children.Add(stage.Overlay); portrait.Children.Add(stage.Controller); portrait.Children.Add(highway);
+        portrait.Children.Add(stage.Picture); portrait.Children.Add(stage.Overlay); portrait.Children.Add(highway);
         portrait.Children.Add(stage.Impacts); portrait.Children.Add(stage.Front);
         portrait.Children.Add(stage.Foreground); portrait.Children.Add(stage.Hints); portrait.Children.Add(stage.Transition);
         SetRow(portrait,1); SetRowSpan(portrait,2); Children.Add(portrait);
@@ -187,7 +187,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             }
         };
         field.SizeChanged += (_,_) => {
-            plots.Clip = new RectangleGeometry { Rect=new(0,0,field.ActualWidth,field.ActualHeight) };
+            AlignChartClip();
             Draw(true);
         };
         idle.Tick += (_,_) => Draw(false);
@@ -195,6 +195,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         Unloaded += (_,_) => StopClock();
         SetData(null);
     }
+    private void AlignChartClip() => plots.Clip=Timeline?.Sdvx==true ? null :
+        new RectangleGeometry { Rect=new(0,0,field.ActualWidth,field.ActualHeight) };
 
     internal void RefreshLanguage() {
         if (Timeline is not null) AutomationProperties.SetName(this,$"{Tr("谱面预览")} · {Timeline.Layout.ToUpperInvariant()} · {Tr("音符")} {Timeline.Notes.Length}");
@@ -233,6 +235,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         SizePortrait();
     }
     private void SizePortrait() {
+        AlignChartClip();
         if (Timeline?.Sdvx!=true) {
             portrait.Width=portrait.Height=double.NaN;
             portrait.Clip=null;
@@ -248,12 +251,12 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             portrait.Clip=new RectangleGeometry { Rect=new(0,0,w,h) };
         }
         stage.Arrange(w,h,Tuning);
-        double anchor=stage.HasDeck ? Tuning.TrackPosition/100 : .75;
-        double horizon=Math.Max(0,h*(anchor-Tuning.TrackLength/100));
-        double reserve=stage.HasDeck ? h*(1-anchor) : 0;
+        var (rail,lane)=SdvxCameraView.Bounds(h,stage.HasDeck,Tuning.TrackPosition,Tuning.TrackLength);
+        double horizon=rail-lane;
+        double keyHeight=stage.HasDeck ? 0 : Math.Min(24,h-rail);
+        double reserve=h-rail-keyHeight;
         if (highway.Margin.Bottom!=reserve || highway.Margin.Top!=horizon)
             highway.Margin=new Thickness(0,horizon,0,reserve);
-        double keyHeight=stage.HasDeck ? 0 : 24;
         if (highway.RowDefinitions[1].Height.Value!=keyHeight) highway.RowDefinitions[1].Height=new(keyHeight);
         labels.Visibility=stage.HasDeck ? Visibility.Collapsed : Visibility.Visible;
         UpdateWidth();
@@ -471,11 +474,6 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             number.Text=scroll==0 ? "STOP" : sdvx ? $"LS {value:0.00}" : $"{value:0}";
             Options?.SetTempo(current);
         }
-        surface.Resize(width,height,scale);
-        if (image.Source!=surface.Bitmap) {
-            image.Source=surface.Bitmap;
-            image.Width=width; image.Height=height;
-        }
         double mediaTime=time;
         if (sdvx) time=intro>0 ? -intro : sceneTime;
         var visual=data.Effects(time,Tuning.ChartVisuals);
@@ -484,32 +482,43 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             if (stage.Picture.Opacity!=brightness) stage.Picture.Opacity=brightness;
         }
         if (!Tuning.Display.Immersive) visual=visual with { Hud=0 };
-        double laneAlpha=sdvx && Tuning.ChartVisuals ? data.LaneOpacity(time) : 1;
-        if (image.Opacity!=laneAlpha) image.Opacity=laneAlpha;
+        var fade=sdvx && Tuning.ChartVisuals ? data.LaneFade(time) : (Body:1d,Edges:0d);
         if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
         var view=data.View(time,Tuning.TrackMotion,stage.Run);
+        double under=0,padding=0,over=0,span=height,offset=0;
         if (sdvx) {
             stage.Update(sceneTime,duration,Tuning);
             stage.DrawHud(data,mediaTime,duration,Tuning,current,scroll,visual);
-            // Convert the grid's centre origin to the top edge of the tilted
-            // playfield. Keep any keyboard labels outside the lane height.
-            double row=stage.HasDeck ? 0 : 24;
             double radians=view.Angle*Math.PI/180,tilt=view.Tilt*Math.PI/180;
             double entrance=Math.Clamp(intro/1.35,0,1);
-            double length=view.Length*(1-.14*entrance*entrance);
-            double span=height*length,half=(height+row)*length*.5;
-            double dx=Math.Sin(tilt)*span*.5,dy=(1-Math.Cos(tilt))*span*.5;
-            double x=dx-half*Math.Sin(radians);
-            double y=dy+(height-row)*.5-span+half*Math.Cos(radians);
-            stage.Transform(view.Angle,view.Deck,span,dx,dy);
-            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,span,view.Far,visual,laneAlpha);
-            if (camera.TranslateX!=x) camera.TranslateX=x;
-            if (camera.TranslateY!=y) camera.TranslateY=y;
-            if (camera.Rotation!=view.Angle) camera.Rotation=view.Angle;
-            if (camera.ScaleX!=view.Width) camera.ScaleX=view.Width;
-            if (camera.ScaleY!=length) camera.ScaleY=length;
-        } else if (force) { camera.Rotation=camera.TranslateX=camera.TranslateY=0; camera.ScaleX=camera.ScaleY=1; }
-        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far : 1,visual,stage.HasArt && StageReady,stage.Skin,stage.Run);
+            span=height*view.Length*(1-.14*entrance*entrance);
+            // First turn the lane about its far end. Then tilt the whole
+            // scene about the optical center, as on the deck and hit layers.
+            double x=portrait.Width/2,pivot=height-1.08*span,middle=portrait.Height/2-highway.Margin.Top;
+            double a=Math.Cos(radians),b=Math.Sin(radians);
+            double dx=(middle-pivot)*Math.Sin(tilt);
+            double dy=(middle-pivot)*(1-Math.Cos(tilt));
+            var matrix=new Matrix(a,b,-b,a,x+dx-a*x+b*pivot,pivot+dy-b*x-a*pivot);
+            if (!camera.Matrix.Equals(matrix)) camera.Matrix=matrix;
+            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,view,visual,fade.Body);
+            under=stage.HasDeck ? (stage.Skin?["lane_mask"]?.Height ?? 300)*portrait.Width/1080 : portrait.Height*.049;
+            over=height*.48;
+            offset=over+height-span;
+            // Enclose the maximum projected width and height once; only the
+            // measured rows in this backing surface change with the camera.
+            padding=Math.Ceiling(width*.5*(1.23*(1+under/(height*.53))-1)+3);
+        } else if (force) camera.Matrix=Matrix.Identity;
+        surface.Resize(width,height,scale,under,padding,over);
+        if (image.Source!=surface.Bitmap) image.Source=surface.Bitmap;
+        double imageWidth=width+2*padding,imageHeight=height+under+over;
+        if (image.Width!=imageWidth || image.Height!=imageHeight) {
+            Canvas.SetLeft(image,-padding);
+            Canvas.SetTop(image,-over);
+            image.Width=imageWidth;
+            image.Height=imageHeight;
+        }
+        int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far : 1,
+            visual,stage.HasArt && StageReady,stage.Skin,stage.Run,under,width*view.Width,span,offset,fade.Body,fade.Edges);
         int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
             if ((changedKeys&(1<<i))==0) continue;

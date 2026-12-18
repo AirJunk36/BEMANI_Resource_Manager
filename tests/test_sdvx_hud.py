@@ -360,23 +360,23 @@ class HudTests(unittest.TestCase):
                              'score_only_ex','score_0','score_9','score_small_0','score_small_9'):
                     self.assertIn(name, sprites)
                 x,y,w,h = layout['chain']
-                cx = x+w/2
                 offset,top,width,height = layout['timing_ms']
-                self.assertAlmostEqual(offset+width/2-cx,93)
-                self.assertAlmostEqual(y+h/2-top-height/2,32)
+                self.assertAlmostEqual(offset+width,540)
+                self.assertAlmostEqual(top+height/2,1050,delta=2)
                 self.assertLess(top+height,y)
                 right = layout['timing_ms_pair']
+                self.assertAlmostEqual(right[0]+right[2],630)
+                self.assertAlmostEqual(right[1]+right[3]/2,top+height/2)
                 for word in ('early','late'):
                     solo = layout[word]
                     pair = layout[word+'_pair']
-                    self.assertAlmostEqual(solo[0]+solo[2]/2,cx,delta=5)
+                    self.assertAlmostEqual(solo[0]+solo[2]/2,540,delta=1)
+                    self.assertAlmostEqual(pair[0]+pair[2]/2,450,delta=1)
                     peak = max(layout[word+'_pulse'][3::3])
                     for _,ty,_,th in (solo,pair):
                         self.assertLessEqual(ty+th*(1+peak)/2,y-7.99)
-                    self.assertLessEqual(pair[0]+pair[2],cx)
-                    self.assertGreater(right[0],cx)
-                    self.assertLess(right[0],offset)
-                    self.assertAlmostEqual(pair[1]+pair[3]/2,right[1]+right[3]/2,delta=3)
+                    self.assertLess(pair[0]+pair[2],right[0])
+                    self.assertAlmostEqual(pair[1]+pair[3]/2,right[1]+right[3]/2,delta=1)
                 for key in ('score_number','score_extra','score_chain'):
                     x,y,w,h = layout[key]
                     left,top,width,height = layout['score_ex']

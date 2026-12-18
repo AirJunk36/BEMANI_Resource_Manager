@@ -27,8 +27,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     internal readonly Image Picture=Layer(), Foreground=Layer();
     private readonly Image judgement=Layer();
     internal readonly Canvas Overlay=new() { IsHitTestVisible=false };
-    internal readonly Canvas Controller=new() { IsHitTestVisible=false };
-    private readonly CompositeTransform laneCamera=new(),impactCamera=new(),deckCamera=new();
+    private readonly RotateTransform impactCamera=new(),deckCamera=new();
     private readonly Image monitor=Layer(), logo=Layer(), console=Layer(), title=Layer(), progress=Layer();
     private readonly TextBlock track=new() { Foreground=new SolidColorBrush(Microsoft.UI.Colors.White), MaxLines=1,TextTrimming=TextTrimming.CharacterEllipsis };
     internal readonly TextBlock Status=new() { FontSize=12, VerticalAlignment=VerticalAlignment.Center,

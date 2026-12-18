@@ -102,6 +102,7 @@ class BackgroundTests(unittest.TestCase):
     def test_i_has_independent_character_blackout_and_skyline_channels(self):
         bg = _Backdrop.__new__(_Backdrop)
         bg.main = 'bg_all'
+        bg.overlay = None
         bg.roots = {'bg_all','bg_rasis','bg_top','bg_puchun'}
         bg.labels = []
         bg.events = [(60.8,'IN',''), (87.5,'EX2_IN',''), (88.5,'EX3_IN2',''),
@@ -131,7 +132,10 @@ class BackgroundTests(unittest.TestCase):
     def test_slash_plays_once_above_lane_and_seeks_independently(self):
         bg = _Backdrop.__new__(_Backdrop)
         bg.main = 'bg_all'
+        bg.overlay = 'bg_kureha_eff'
+        bg.actor = None
         bg.roots = dict.fromkeys(('bg_all','bg_top','bg_kureha_eff'))
+        bg.marks = {'bg_all':{'normal_loop':0},'bg_top':{'in':0}}
         bg.roots['cutline'] = SimpleNamespace(movie=SimpleNamespace(fps=60),
                                              timeline=SimpleNamespace(frames=range(300)))
         bg.marks = {'cutline':{'non':0,'in':60,'in_end':130,'in1':163,'in1_end':239}}
@@ -151,6 +155,56 @@ class BackgroundTests(unittest.TestCase):
             if t==2.5:
                 self.assertIn(('bg_top',2.5,'in'),seen)
         bg.draw(None,rect,5.5,False)
+        self.assertIsNone(bg.foreground)
+
+    def test_mixxion_cutin_omen_and_shatter_follow_independent_cues(self):
+        from iidxviewer.sdvx_chart import Chart
+        from iidxviewer.sdvx_stage import _events, _mixxion_labels
+        from tests.test_sdvx import VOX
+
+        chart = Chart(VOX + """#SPCONTROLER
+001,02,00 SpecialN 0 0 EXBG EX3_IN1 0 0
+001,03,00 SpecialN 0 0 EXBG EX2_IN 0 0
+002,02,00 SpecialN 0 0 EXBG IN1 0 0
+002,04,00 SpecialN 0 0 EXBG EX2_OUT 0 0
+#END
+#POSTEFFECT
+bad       0 0 SetFrameLabel 0 0 in 0.0f 0.0f
+001,02,00 0 0 SetFrameLabel 1 0 in 0.0f 0.0f
+002,01,00 0 0 SetFrameLabel 0 0 in 1.3f 0.0f
+002,01,00 0 0 SetFrameLabel 0 0 unknown 0.0f 0.0f
+003,01,00 0 0 SetFrameLabel 0 0 in1 0.0f 0.0f
+#END
+""")
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.main = 'bg_all'
+        bg.overlay = 'bg_mixxion_eff'
+        bg.roots = dict.fromkeys(('bg_all','bg_top','bg_mixxion_eff'))
+        bg.marks = {'bg_all':{'normal_loop':0},'bg_top':{'in':0},
+                    'cutin':{'in1':10,'in1_end':40},
+                    'mixxion':{'non':0,'in':20,'in_end':56,'in1':68,
+                               'in1_end':80,'in1_loop':80,'in3':92}}
+        for key in ('cutin','mixxion'):
+            bg.roots[key] = SimpleNamespace(movie=SimpleNamespace(fps=60),
+                                            timeline=SimpleNamespace(frames=range(100)))
+        bg.clips = {key:SimpleNamespace(render=lambda frame,size,extra,key=key:(key,frame))
+                    for key in ('cutin','mixxion')}
+        bg.actor = None
+        bg.labels = list(_mixxion_labels(chart,bg.marks['mixxion']))
+        self.assertEqual(bg.labels,[(2,'mixxion','in'),(3.25,'mixxion','in1')])
+        bg.events = list(_events(chart,'EXBG'))
+        seen = []
+        bg._draw = lambda p,r,key,t,cue='normal': seen.append((key,t,cue))
+        rect = SimpleNamespace(width=lambda:180,height=lambda:320)
+
+        for t,expected in ((.75,('cutin',25)),(1,None),(2.25,('mixxion',35)),
+                           (2.625,None),(3.75,('mixxion',86)),(2,('mixxion',20)),(.25,None)):
+            seen.clear()
+            bg.draw(None,rect,t,True)
+            self.assertEqual(bg.foreground,expected)
+            if 1 <= t < 3.25:
+                self.assertIn(('bg_mixxion_eff',t-1,'in'),seen)
+        bg.draw(None,rect,2.25,False)
         self.assertIsNone(bg.foreground)
 
     def test_root_wraps_independently_of_longer_sprites(self):

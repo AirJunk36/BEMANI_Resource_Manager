@@ -137,6 +137,35 @@ def scoring_events(path):
 WEIGHTS = {'scritical':(1,0,0,0), 'critical':(0,1,0,0), 'near':(0,0,1,0),
            'uc':(56,34,10,0), 'puc':(72,28,0,0), 'spuc':(1,0,0,0),
            'clear':(55,33,10,2), 'crash':(20,15,20,45)}
+ARS_GAUGES = frozenset(('excessive','maxxive'))
+
+
+def _gauge_step(rate, hp, grade, chip, heavy, unit, variation=None):
+    """Apply the preview's per-judgement gauge delta for one rate."""
+    if rate == 'effective':
+        step = (-2 if heavy else -.5) if grade == 3 else unit*(70 if grade == 2 else 210)
+        return min(100,max(0,hp+step))
+    if variation:
+        critical, near_cost, error, sustained = variation
+        if grade == 3:
+            hp -= error if heavy else sustained
+        elif chip and grade == 2 and near_cost:
+            hp -= near_cost
+        elif chip and grade == 1 and critical:
+            hp -= critical
+        elif not critical:  # I–IV recover. V cannot recover, even on S-CRITICAL.
+            hp += 50*unit
+        return max(0,min(100,hp))
+    if grade == 3:
+        damage = {'maxxive':20,'permissive':3.4}.get(rate,9)
+        if hp < 30 and rate != 'maxxive':
+            damage *= .5
+        hp = max(0,hp-damage*(1 if heavy else .25))
+    elif rate == 'maxxive' and grade == 2:
+        hp = max(.01,hp-4)
+    elif rate != 'maxxive' or not chip or grade == 0:
+        hp = min(100,hp+50*unit/(3 if grade == 2 else 1))
+    return hp
 
 
 # VARIANT GATE. Chip CRITICAL / NEAR / ERROR (including slams) / hold error.
@@ -173,12 +202,19 @@ def simulate(events, mode='critical', weights=None, gauge='effective', ars=False
     presses = {}
     timing = []
     rate, _, rank = gauge.partition('_')
+    # ARS exists only for EXCESSIVE and MAXXIVE. Ignore stale ARS values for
+    # other gauges so they retain their normal failure behavior.
+    ars = bool(ars and rate in ARS_GAUGES)
     variation = _VARIATIVE[int(rank or '1')-1] if rate == 'variative' and rank in ('','1','2','3','4','5') else None
     total = len(events)
     effective = not gauge or gauge == 'effective'
-    switched = False
+    active_rate = 'effective' if effective else gauge
+    # Frame[6] records the ARS stage: 0=selected gauge, 1=EXCESSIVE for
+    # MAXXIVE, and 2=EFFECTIVE after MAXXIVE; EXCESSIVE uses stage 1 for EFFECTIVE.
+    switched = 0
     hp = 0 if effective else 100
     effective_hp = 0
+    excessive_hp = 100
     # Slams count as one continuous EX tick, but carry a chip's gauge weight.
     weight = total + 3*sum(chip or (time,lane) in slams for time,lane,chip in events)
     combo = best = points = ex = max_ex = worst = 0
@@ -230,36 +266,32 @@ def simulate(events, mode='critical', weights=None, gauge='effective', ars=False
         max_ex += 5 if chip else 2
         heavy = chip or (time,lane) in slams
         unit = (4 if heavy else 1)/weight
-        if effective or ars:
-            step = (-2 if heavy else -.5) if j==3 else unit*(70 if j==2 else 210)
-            effective_hp = min(100,max(0,effective_hp+step))
-        if effective:
-            hp = effective_hp
-        elif hp > 0 and variation:
-            critical, near_cost, error, sustained = variation
-            if j == 3:
-                hp -= error if heavy else sustained
-            elif chip and j == 2 and near_cost:
-                hp -= near_cost
-            elif chip and j == 1 and critical:
-                hp -= critical
-            elif not critical:  # I–IV recover. V cannot recover, even on S-CRITICAL.
-                hp += 50*unit
-            hp = max(0,min(100,hp))
-        elif hp > 0:
-            if j == 3:
-                damage = {'maxxive':20,'permissive':3.4}.get(gauge,9)
-                if hp < 30 and gauge != 'maxxive':
-                    damage *= .5
-                hp = max(0,hp-damage*(1 if heavy else .25))
-            elif gauge == 'maxxive' and j == 2:
-                hp = max(.01,hp-4)
-            elif gauge != 'maxxive' or not chip or j == 0:
-                hp = min(100,hp+50*unit/(3 if j==2 else 1))
-            if not hp and ars and gauge in ('excessive','maxxive'):
-                effective = switched = True
+        if ars:
+            effective_hp = _gauge_step('effective',effective_hp,j,chip,heavy,unit)
+            if gauge == 'maxxive' and excessive_hp > 0:
+                excessive_hp = _gauge_step('excessive',excessive_hp,j,chip,heavy,unit)
+            if active_rate == 'effective':
                 hp = effective_hp
-        run.append([time,j,combo,points*5000000//total,ex,int(hp+1e-7),int(switched),best,lane,max_ex-ex,int(worst==3)])
+            elif active_rate == 'excessive' and gauge == 'maxxive':
+                hp = excessive_hp
+            elif hp > 0:
+                hp = _gauge_step(active_rate,hp,j,chip,heavy,unit)
+            if hp <= 0 and active_rate == 'maxxive':
+                active_rate = 'excessive'
+                switched = 1
+                hp = excessive_hp
+            if hp <= 0 and active_rate == 'excessive':
+                active_rate = 'effective'
+                switched = 2 if gauge == 'maxxive' else 1
+                hp = effective_hp
+            effective = active_rate == 'effective'
+        elif effective:
+            hp = _gauge_step('effective',hp,j,chip,heavy,unit)
+        elif hp > 0:
+            hp = _gauge_step(gauge,hp,j,chip,heavy,unit,variation)
+        # Keep fractional life for the native fill animation. HUD digits are
+        # formatted independently as whole percentages.
+        run.append([time,j,combo,points*5000000//total,ex,float(hp),switched,best,lane,max_ex-ex,int(worst==3)])
     passed = hp>=70 if effective else hp>0
     if mode == 'clear' and not passed:
         return simulate(events,'custom',(55,34,11,0),gauge,ars,seed,slams=slams)

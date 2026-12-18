@@ -10,7 +10,7 @@ $pythonRoot = Join-Path $appRoot '.venv\Scripts'
 $sitePackages = Join-Path $appRoot '.venv\Lib\site-packages'
 $dataRoot = Join-Path $testRoot 'TestData'
 New-Item -ItemType Directory -Force -Path $testRoot,$appRoot,$pythonRoot,$sitePackages,$dataRoot | Out-Null
-foreach ($item in @('backend.py','main.py','requirements.txt','LICENSE','COPYRIGHT','THIRD_PARTY_NOTICES.md','VERSION','iidxviewer','native','tests','tools','start_windows.bat','README.md')) {
+foreach ($item in @('backend.py','main.py','requirements.txt','LICENSE','COPYRIGHT','THIRD_PARTY_NOTICES.md','VERSION','BUILD_NUMBER','iidxviewer','native','tests','tools','start_windows.bat','README.md')) {
     Copy-Item -LiteralPath (Join-Path $sharedProject $item) -Destination $appRoot -Recurse -Force
 }
 Write-Output ('COPIED_SOURCE=' + $appRoot)

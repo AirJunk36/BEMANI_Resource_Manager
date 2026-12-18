@@ -4,7 +4,7 @@ $ProgressPreference='SilentlyContinue'
 $testRoot = if ($env:IIDX_TEST_ROOT) { $env:IIDX_TEST_ROOT } else { Join-Path $env:LOCALAPPDATA 'IIDXResourceViewerTest' }
 $paths=Get-Content (Join-Path $testRoot 'paths.json') -Raw | ConvertFrom-Json
 $sharedProject = if ($env:IIDX_SHARED_PROJECT) { $env:IIDX_SHARED_PROJECT } else { Split-Path (Split-Path $PSScriptRoot -Parent) -Parent }
-foreach($name in @('backend.py','requirements.txt')) {
+foreach($name in @('backend.py','requirements.txt','BUILD_NUMBER')) {
     Copy-Item -LiteralPath (Join-Path $sharedProject $name) -Destination $paths.home -Force
 }
 foreach($name in @('iidxviewer','native','tests')) {

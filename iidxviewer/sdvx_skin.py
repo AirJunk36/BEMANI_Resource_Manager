@@ -487,20 +487,6 @@ def _strip(image, end=.6):
     return image.copy(0,first,w,size) if vertical else image.copy(first,0,size,h)
 
 
-def _laser_profile(image):
-    """Apply the same light transfer to the idle, contact and miss atlases."""
-    import numpy as np
-    from PySide6.QtGui import QImage
-    # The regular material tints green by 0.95, independently of opacity.
-    # The 2/3 display gain is measured on dark lanes in the reference frames.
-    # Apply it once before interpolation and additive composition, preserving
-    # atlas alpha and the relative brightness of the two held phases.
-    pixels = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
-    rgb = np.frombuffer(pixels.bits(),np.uint8).reshape(-1,4)[:,:3]
-    rgb[:] = (rgb.astype(np.uint16)*np.array((20,19,20),dtype=np.uint16)+15)//30
-    return pixels
-
-
 def _corners(image, name, append):
     """Fold a single width profile around each right angle to avoid seams."""
     import numpy as np
@@ -648,8 +634,6 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                                 elif '_long_' in sprite and sprite.endswith('lp'):
                                     image = _strip(image,.8)
                             beam = sprite.startswith('notes_AD_') and sprite.endswith(('_h_lp','_h_on','_h_miss'))
-                            if beam or sprite.endswith(('_w_lp','_w_on')):
-                                image = _laser_profile(image)
                             append(sprite, image)
                             if beam:
                                 _corners(image, sprite.replace('_h_', '_join_'), append)

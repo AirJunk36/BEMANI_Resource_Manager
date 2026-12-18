@@ -11,6 +11,11 @@ internal readonly record struct ChartVisuals(double Lane,double Hud,double Split
     internal static readonly ChartVisuals Default=new(0,0,0,0xffffffff,0);
 }
 internal sealed record ChartCue(double Time,string Name,string Value);
+internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length) {
+    internal static readonly SdvxCameraView Neutral=new(0,0,0,.17,1,1);
+    internal static (double Rail,double Lane) Bounds(double height,bool deck,double position,double length) =>
+        (height*(deck ? position/100 : .951),height*(length/100+(deck ? 0 : .201)));
+}
 
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
     double[][] Clock, double Reference, int[] Normal, double[][]? Camera=null,double[][]? Visuals=null,
@@ -53,47 +58,50 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         double t=(time-e[0])/e[1],turns=e[3];
         if (t>=1 || run?.Missed((int)e[2],e[0])==true) return default;
         double sign=Math.Sign(turns);
-        double deck=sign*36*Math.Min(1,20*t)*(1-t)*Math.Cos(3*Math.PI*t*t);
+        double attack=Math.Min(1,20*t);
+        double deck=sign*36*attack*attack*(3-2*attack)*(1-t)*Math.Cos(3*Math.PI*t*t);
         if (Math.Abs(turns)<1) return (sign*80*Math.Sin(2.1*Math.PI*t)*(1-t),deck);
         double pivot=Math.Abs(turns)==3 ? .75 : 3d/7;
         if (t<pivot) return (360*turns*t/pivot,deck);
         double u=(t-pivot)/(1-pivot);
         return (sign*30*Math.Sin(1.4*Math.PI*u)*(1-u),deck);
     }
-    internal double LaneOpacity(double time) {
+    internal (double Body,double Edges) LaneFade(double time) {
         if (Blackouts!=null) foreach (var w in Blackouts) {
-            if (time>=w[0] && time<w[3])
-                return Math.Max(0,Math.Max((w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2])));
+            if (time>=w[0] && time<w[3]) {
+                double opacity=Math.Max(0,Math.Max((w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2])));
+                return (opacity,w.Length>4 ? 1-opacity : 0);
+            }
         }
-        return 1;
+        return (1,0);
     }
-    public (double Angle,double Deck,double Far,double Width,double Tilt,double Length) View(double time,bool motion,SdvxRun? run=null) {
-        if (!motion) return (0,0,.12,1,0,1);
+    public SdvxCameraView View(double time,bool motion,SdvxRun? run=null) {
+        if (!motion) return SdvxCameraView.Neutral;
         var roll=Turn(time,run);
-        if (Camera is not { Length:>0 }) return (roll.Lane,roll.Deck,.12,1,0,1);
-        var (angle,pitch,zoom,tilt,_)=Sample(Camera,time);
-        double radius=1-zoom;
-        double width=1/Math.Max(.75,1+4.4*radius);
-        double length=Math.Clamp(1+1.4*(pitch-.32),.85,1.22);
-        double far=Math.Max(.10,.12+.30*(pitch-.32)+.20*radius);
-        return (angle+roll.Lane,tilt+roll.Deck,far,width,tilt,length);
+        if (Camera is { Length:>0 }) {
+            var (a,b,p)=Sample(Camera,time);
+            if (a.Length==6 && b.Length==6) {
+                double Value(int i)=>a[i]+p*(b[i]-a[i]);
+                double tilt=Value(2);
+                return new(Value(1)+roll.Lane,tilt,tilt+roll.Deck,Value(3),Value(4),Value(5));
+            }
+        }
+        return SdvxCameraView.Neutral with { Angle=roll.Lane,Deck=roll.Deck };
     }
     public ChartVisuals Effects(double time,bool enabled) {
         if (!enabled || Visuals is not { Length:>0 }) return ChartVisuals.Default;
-        var (lane,hud,split,_,row)=Sample(Visuals,time);
-        return new(lane,hud,split,(uint)row[4],(uint)row[5]);
+        var (a,b,p)=Sample(Visuals,time);
+        double Value(int i)=>a[i]+p*(b[i]-a[i]);
+        return new(Value(1),Value(2),Value(3),(uint)a[4],(uint)a[5]);
     }
-    private static (double,double,double,double,double[]) Sample(double[][] path,double time) {
+    private static (double[],double[],double) Sample(double[][] path,double time) {
         int low=0,high=path.Length;
         while (low<high) {
             int mid=(low+high)/2;
             if (path[mid][0]<=time) low=mid+1; else high=mid;
         }
         var a=path[Math.Max(0,low-1)]; var b=path[Math.Min(low,path.Length-1)];
-        double p=Math.Clamp((time-a[0])/Math.Max(.000001,b[0]-a[0]),0,1);
-        double Value(int i)=>a[i]+p*(b[i]-a[i]);
-        double angle=Value(1);
-        return (angle,Value(2),Value(3),a.Length==5 && b.Length==5 ? Value(4) : angle,a);
+        return (a,b,Math.Clamp((time-a[0])/Math.Max(.000001,b[0]-a[0]),0,1));
     }
     public double Beat(double time) {
         var s=Segment(time);
@@ -238,7 +246,7 @@ internal sealed class ChartTuning(string layout)
     }
     internal bool ApplyArs() {
         if (!Display.Ars || Display.AutoGauge || GaugeValue>0 || !SdvxRate.SupportsArs(Display.Gauge)) return false;
-        Display=Display with { Gauge="effective" };
+        Display=Display with { Gauge=Display.Gauge=="maxxive" ? "excessive" : "effective" };
         return true;
     }
     public double TrackPosition=75,TrackLength=42,DeckSize=100,ActorSize=100,ActorOffset;
