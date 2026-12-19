@@ -463,9 +463,9 @@ final class ChartCanvas: NSView {
     var recordDraw: ((Double,Double) -> Void)?
     #endif
     private var labels: [NSAttributedString] = []
-    // Build the strips in lane coordinates. Clipping adjacent pieces through
-    // the tilted horizon mask independently leaves a hairline on every VOX tick.
-    // Reuse one bitmap and apply the camera and horizon only to the final image.
+    // Build the strips in lane coordinates. Clipping adjacent pieces against
+    // the tilted horizon independently leaves a hairline on every VOX tick.
+    // Reuse one bitmap and apply the camera only to the final image.
     private var laserPlane: CGContext?
     private static let laserHalfWidth = 0.0925
     private func beginLasers(in target: CGContext, center: Double, width: Double, height: Double)
@@ -494,16 +494,6 @@ final class ChartCanvas: NSView {
     }
     private var trackLabel: NSAttributedString?
     private var duration = 0.0
-    private static let horizonMask: CGImage? = {
-        let pixels = Data((0..<128).map { i -> UInt8 in
-            let t = min(1,Double(127-i)/6)
-            return UInt8(255*t*t*(3-2*t))
-        })
-        guard let provider = CGDataProvider(data:pixels as CFData) else { return nil }
-        return CGImage(width:1,height:128,bitsPerComponent:8,bitsPerPixel:8,bytesPerRow:1,
-            space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGBitmapInfo(rawValue:0),provider:provider,
-            decode:nil,shouldInterpolate:true,intent:.defaultIntent)
-    }()
     private var columns: [Int] = []
     var displayedLanes: [Int] { columns }
     private var slots = [Int](repeating:-1,count:16)
@@ -865,8 +855,9 @@ final class ChartCanvas: NSView {
             ctx.closePath(); ctx.fillPath()
         }
         ctx.saveGState()
-        if sdvx, let fade = Self.horizonMask {
-            ctx.clip(to:CGRect(x:-bounds.width,y:0,width:3*bounds.width,height:height+stageWidth*0.72),mask:fade)
+        if sdvx {
+            // Clip at the far edge. Opacity comes from the lane art and VOX.
+            ctx.clip(to:CGRect(x:-bounds.width,y:0,width:3*bounds.width,height:noteBottom))
         }
         // LaneY withdraws the lane texture, revealing LANECLEARCOL behind
         // the keys. Its motion never changes note positions or the deck.
@@ -1072,8 +1063,10 @@ final class ChartCanvas: NSView {
             // Rasterize both lasers against a shared pixel grid before rotation.
             let segments = data.lasers.visible(from:start,to:end)
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
+            // A double-range VOL can extend one half-lane past either rail.
+            let wide = segments.contains { $0[3] < 0 || $0[4] < 0 || $0[3] > 1 || $0[4] > 1 }
             let plane = segments.isEmpty ? nil :
-                beginLasers(in:ctx,center:center,width:width*wideDepth,height:noteBottom)
+                beginLasers(in:ctx,center:center,width:width*wideDepth*(wide ? 2 : 1),height:noteBottom)
             if let plane { ctx = plane.context }
             ctx.saveGState()
             ctx.setBlendMode(.plusLighter)
@@ -1156,8 +1149,8 @@ final class ChartCanvas: NSView {
                             }
                         }
                         let lo = min(x0,x1)-radius, hi = max(x0,x1)+radius
-                        let n = min(22,Int((abs(x1-x0)*2/radius).rounded()))
-                        let joint = prefix+"_join_"+(current ? state : "lp")+"_"+(x1>x0 ? "R_" : "L_")+String(n)
+                        let n = min(35,Int((abs(x1-x0)*2/radius).rounded()))
+                        let joint = prefix+"_join_"+(current ? state : "lp")+"_R_"+String(n)
                         if let corner = skin?[joint] {
                             // The atlas quantizes turn length; fit both openings
                             // to the real endpoints, not to the quantized width.
@@ -1168,6 +1161,10 @@ final class ChartCanvas: NSView {
                             let shear = (xAtV-xAtU)/(v-u)
                             ctx.saveGState()
                             ctx.concatenate(CGAffineTransform(a:1,b:0,c:shear,d:1,tx:xAtU-u*shear,ty:0))
+                            if x1 < x0 {
+                                ctx.translateBy(x:w*(1+ratio),y:0)
+                                ctx.scaleBy(x:-1,y:1)
+                            }
                             texture(corner,CGRect(x:0,y:u,width:w*(1+ratio),height:v-u))
                             ctx.restoreGState()
                             continue

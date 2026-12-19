@@ -43,6 +43,48 @@ class ChartPreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '没有可预览'):
             iidx_timeline(chart_file([(0,7,0,1)]), 1, '12_test/song.2dx')
 
+    def test_wide_vol_uses_the_same_span_for_curves_slams_and_release(self):
+        from iidxviewer.chart_sheet import Sheet
+        track = """#TRACK1
+001,01,00 0.0 1 0 0 2 4
+001,02,00 0.5 0 0 0 2 0
+001,03,00 1.0 0 0 0 2 0
+001,03,00 0.0 2 0 0 1 0
+001,04,00 0.0 1 0 0 1 0
+002,01,00 1.0 2 0 0 1 0
+#END
+#TRACK8
+001,01,00 0.25 1 0 0 2 0
+001,03,00 0.75 2 0 0 2 0
+#END
+"""
+        chart = Chart(VOX+track)
+        data = vox_timeline(chart)
+        normal = vox_timeline(Chart(VOX+track.replace('0 0 2 ', '0 0 1 ')))
+        self.assertEqual([p.position for p in chart.lasers[0]], [0,.5,1,0,0,1])
+        for k in ('camera', 'chain', 'laser_starts', 'notes', 'play_end'):
+            self.assertEqual(data[k], normal[k])
+        left = [s for s in data['lasers'] if s[2] == 0]
+        self.assertEqual(left[0][3], -.5)
+        self.assertTrue(all(a[4] == b[3] for a,b in zip(left,left[1:]) if a[1]==b[0]))
+        self.assertEqual(left[-2], (1,1,0,1.5,-.5))
+        self.assertEqual(left[-1], (1.5,2,0,0,1))
+        self.assertIn((0,1,1,0,1), data['lasers'])
+        self.assertEqual(data['laser_ends'], [[[1,-.5],[2,1]],[[1,1]]])
+        sheet = Sheet(vox_timeline(chart,static=True))
+        self.assertEqual(sheet.gutter,108)
+        self.assertGreaterEqual((1344-40)/sheet.cols, 240+68+2*sheet.gutter)
+        self.assertEqual(Sheet(normal).cols,4)
+
+    def test_wide_vol_reads_old_integer_positions_without_changing_filter_input(self):
+        chart = Chart(VOX.replace('13\n','10\n')+"""#TRACK8
+001,01,00 127 1 0 2 2 0
+001,01,00 0 2 0 2 1 0
+#END
+""")
+        self.assertEqual(vox_timeline(chart)['lasers'], [(0,0,1,1.5,-.5)])
+        self.assertEqual([(p.position,p.filter) for p in chart.lasers[1]], [(1,2),(0,2)])
+
     def test_vox_buttons_lasers_stops_and_tempo(self):
         chart = Chart(VOX + """#TRACK3
 002,01,00 48 0

@@ -5,7 +5,7 @@ import unittest
 from iidxviewer.playback import Playback
 from iidxviewer.sdvx_stage import (
     _Actor, _Backdrop, _child_time, _cue_frame, _cue_time, _motion_names, _movie_label,
-    _slot, _sync_children,
+    _movie_jumps, _slot, _sync_children,
 )
 
 
@@ -18,6 +18,17 @@ def actor(groups, events, slot=0):
 
 
 class ActorTests(unittest.TestCase):
+    def test_second_shot_resumes_flight_until_the_written_final(self):
+        a = actor(['idle', 'idle3', 'gun2', 'final'],
+                  [(10, 'LIVE2D_GRACE_GUN2'), (24, 'LIVE2D_GRACE_FINAL')])
+        a.periods = {'gun2': 603, 'idle3': 498}
+        self.assertEqual(a.sample(20.04, True), (a.motions['gun2'], 602))
+        self.assertEqual(a.sample(20.05, True), (a.motions['idle3'], 0))
+        self.assertEqual(a.sample(23.55, True), (a.motions['idle3'], 210))
+        self.assertEqual(a.sample(24, True), (a.motions['final'], 0))
+        self.assertEqual(a.sample(26, True), (a.motions['final'], 59))
+        self.assertEqual(a.sample(21.05, True), (a.motions['idle3'], 60))
+
     def test_hidden_motion_keeps_its_clock_until_enabled(self):
         a = actor(['in3b'], [(0, 'LIVE2D_OFF'), (2, 'LIVE2D_V2026_USAGI_LAST_BACK'),
                             (2.5, 'LIVE2D_ON'), (4, 'LIVE2D_V2026_USAGI_OUT_BACK')], 2)
@@ -121,6 +132,25 @@ class BackgroundTests(unittest.TestCase):
         seen.clear()
         bg.draw(None,None,89,False)
         self.assertEqual(seen,[('bg_top',89,'in')])
+
+    def test_sudden_death_level_badge_sits_between_grace_and_the_highway(self):
+        bg = _Backdrop.__new__(_Backdrop)
+        bg.main = 'bg_all'
+        bg.roots = {'bg_all','bg_grace_un','bg_grace_on'}
+        bg.marks = {'bg_all':{'in':0}}
+        bg.overlay = bg.actor = None
+        bg.events = [(98,'IN3',''), (99,'EX2_IN3',''), (114,'EX2_OUT3','')]
+        bg.labels = []
+        seen = []
+        bg._draw = lambda p,r,key,t,cue: seen.append((key,t,cue))
+        bg._frame = lambda r,key,t,cue: (key,t,cue)
+        for time,cue,age in [(106,'in3',7), (115,'out3',1), (100,'in3',1)]:
+            seen.clear()
+            self.assertEqual(bg.draw(None,None,time,True), ('bg_grace_on',age,cue))
+            self.assertEqual(seen,[('bg_all',time,'in'),('bg_grace_un',time-98,'in3')])
+            self.assertIsNone(bg.foreground)
+        self.assertIsNone(bg.draw(None,None,98,True))
+        self.assertIsNone(bg.draw(None,None,106,False))
 
     def test_0404_beams_are_independent_of_the_dark_sky(self):
         bg = _Backdrop.__new__(_Backdrop)
@@ -233,13 +263,35 @@ bad       0 0 SetFrameLabel 0 0 in 0.0f 0.0f
         self.assertEqual(clock('in1',39),(259,None))
         self.assertEqual(clock('in1',40),(None,None))
 
+    def test_normal_loop_can_precede_the_transition_back_from_clear(self):
+        marks = {'loop_normal':0, 'end_normal':143, 'clear':149,'normal':293}
+        self.assertEqual(_cue_frame(marks,'normal',1,60,353),60)
+        self.assertEqual(_cue_frame(marks,'normal',144/60,60,353),1)
+
+    def test_stop_holds_parent_but_passes_elapsed_time_to_children(self):
+        import struct
+        # aeplib.stop(this), followed later by a separately addressed scene.
+        script = struct.pack('<BB3H',255,1,2,0,1)+bytes(
+            [67,3,12,55,1,8,0,14,67,1,8,1,50,13,0])
+        frames = [(0,0)]*16
+        frames[4] = (0,1)
+        timeline = SimpleNamespace(frames=frames,tags=[(122,script)],labels=[(0,'non'),(8,'in1')])
+        movie = SimpleNamespace(string=['aeplib','stop'].__getitem__,fps=60)
+        clip = SimpleNamespace(movie=movie,timeline=timeline,total=16)
+        marks,jumps = _movie_jumps(clip)
+        self.assertEqual(jumps,[(5,None,4)])
+        self.assertEqual(_cue_time(marks,'intro',1,60,16,jumps=jumps),(4,(4,5,56)))
+        self.assertEqual(_child_time(clip,0,(1,'non')),(4,(4,5,56)))
+        self.assertEqual(_child_time(clip,0,(1/60,'in1')),(9,None))
+
     def test_monitor_entrance_plays_once_then_returns_to_standby(self):
         labels = {'non':0,'in':120}
         jumps = [(40,'non',0),(600,'non',0)]
         screen = SimpleNamespace(timeline=SimpleNamespace(_sdvx_jumps=(labels,jumps)),
                                  movie=SimpleNamespace(fps=120), total=3509)
-        for command,frame in ((-1,28),(0,120),(3.99,598),(4,0),(4.25,30),(9,0)):
-            self.assertEqual(_child_time(screen,588,command)[0],frame)
+        self.assertEqual(_child_time(screen,588,(588/120,'non'))[0],28)
+        for elapsed,frame in ((0,120),(3.99,598),(4,0),(4.25,30),(9,0)):
+            self.assertEqual(_child_time(screen,0,(elapsed,'in'))[0],frame)
 
     def test_placement_lifetime_survives_shorter_ancestor_loops(self):
         def sprite(frames, tags=()):

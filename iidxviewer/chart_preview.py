@@ -125,7 +125,7 @@ def bms_audio(chart, target, cache):
     return dict(mix_events(sounds, events, end, 1000, target, cache), kind='audio')
 
 
-def laser_segments(chart, speeds=()):
+def laser_segments(chart, speeds=(), *, normalized=False):
     # A laser is linear in chart ticks, not seconds. Split at every change
     # of audio or scroll speed so the projected beam and hit cursor agree.
     changes = sorted({chart.seconds(t) for t in chart.tempo_ticks} | set(speeds))
@@ -134,20 +134,21 @@ def laser_segments(chart, speeds=()):
             if a.flag & 2 or b.flag & 1:
                 continue
             start, end = chart.seconds(a.tick), chart.seconds(b.tick)
+            x0, x1 = (a.position, b.position) if normalized else (a.lane_x, b.lane_x)
             if a.tick == b.tick:
-                if a.position != b.position:
-                    yield start, end, side, a.position, b.position
+                if x0 != x1:
+                    yield start, end, side, x0, x1
                 continue
             span = b.tick - a.tick
-            cut = [] if a.position == b.position else changes[bisect_right(changes, start):bisect_right(changes, end)]
+            cut = [] if x0 == x1 else changes[bisect_right(changes, start):bisect_right(changes, end)]
             samples = {t: (t - chart.elapsed[i]) * chart.bpms[i] * chart.resolution / 60
                           + chart.tempo_ticks[i] for t in cut
                           if t < end for i in (bisect_right(chart.elapsed, t) - 1,)}
-            if a.ease in (4, 5) and a.position != b.position:
+            if a.ease in (4, 5) and x0 != x1:
                 for step in range(1, 12):
                     tick = a.tick + span * (step / 12)
                     samples[chart.seconds(tick)] = tick
-            t, x = start, a.position
+            t, x = start, x0
             for u, tick in sorted(samples.items()):
                 if u <= t or u >= end:
                     continue
@@ -156,10 +157,10 @@ def laser_segments(chart, speeds=()):
                     phase = 1 - math.cos(phase * math.pi / 2)
                 elif a.ease == 5:
                     phase = math.sin(phase * math.pi / 2)
-                y = a.position + (b.position - a.position) * phase
+                y = x0 + (x1 - x0) * phase
                 yield t, u, side, x, y
                 t, x = u, y
-            yield t, end, side, x, b.position
+            yield t, end, side, x, x1
 
 
 def vox_scroll(chart):
@@ -190,7 +191,8 @@ def vox_timeline(chart, *, static=False, path=None):
         notes = [(chart.seconds(tick), chart.seconds(tick + length), lane)
                  for tick, length, lane in buttons]
         scroll = vox_scroll(chart)
-        for segment in laser_segments(chart, scroll['manual'].keys() | scroll['stops']):
+        changes = scroll['manual'].keys() | scroll['stops']
+        for segment in laser_segments(chart, changes):
             if len(lasers) >= 200000:
                 raise ValueError
             lasers.append(segment)
@@ -214,7 +216,7 @@ def vox_timeline(chart, *, static=False, path=None):
                 if a.flag & 1 and not a.flag & 2 and (b.tick != a.tick or b.position != a.position)})
         for points in chart.lasers]
     result['laser_ends'] = [
-        [[chart.seconds(p.tick),p.position] for p in points if p.flag & 2]
+        [[chart.seconds(p.tick),p.lane_x] for p in points if p.flag & 2]
         for points in chart.lasers]
     if static:
         # Preserve the written beat grid (e.g. seven eighths is not four beats).
@@ -243,6 +245,10 @@ def vox_timeline(chart, *, static=False, path=None):
     result['play_end'] = max(play_end, result['chain'][-1] if result['chain'] else 0)
     if turns := spin_events(chart):
         result['spins'] = turns
-    result['camera'] = camera_path(chart, lasers, min(MAX_SECONDS, end + tail_seconds))
+    # Auto tilt follows knob travel, not the expanded ribbon coordinates.
+    controls = lasers
+    if any(p.wide for track in chart.lasers for p in track):
+        controls = list(laser_segments(chart, changes, normalized=True))
+    result['camera'] = camera_path(chart, controls, min(MAX_SECONDS, end + tail_seconds))
     result.update(visual_controls(chart, result['bars'], MAX_SECONDS, result['play_end']))
     return result

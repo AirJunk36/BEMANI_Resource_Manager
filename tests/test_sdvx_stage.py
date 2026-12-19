@@ -394,23 +394,47 @@ bad SpecialN 0 0 EXBG EX3_OUT
 
 @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional local SDVX archives')
 class BackgroundPlaybackTests(unittest.TestCase):
-    def test_suddendeath_monitor_commands_survive_parent_loops_and_seek(self):
+    def stage_for(self,number,background):
         data = Path(os.environ['SDVX_GAME_ROOT'])/'data'
-        chart = next((data/'music').glob('1938_*/*_3e.vox'),None)
-        if not chart or not (data/'graphics/game_bg/gmbg_bpl_grace.ifs').is_file():
-            self.skipTest('SuddeИDeath and its background unavailable')
+        chart = next((data/'music').glob(f'{number}_*/*_3e.vox'),None)
+        if not chart or not (data/'graphics/game_bg'/f'{background}.ifs').is_file():
+            self.skipTest(f'{number} or {background} unavailable')
         audio = chart.with_name(chart.stem[:-3]+'.s3v')
-        stage = Stage(dict(audio=audio,chart=chart,width=180,background='gmbg_bpl_grace',
+        stage = Stage(dict(audio=audio,chart=chart,width=180,background=background,
                            visuals=True,renderer='cpu'))
         self.addCleanup(stage.close)
-        def child(parent,name):
-            return next(c for c in parent.children.values() if c.name==name)
+        return stage
+
+    @staticmethod
+    def child(parent,name):
+        return next(c for c in parent.children.values() if c.name==name)
+
+    def test_eclipse_stops_until_the_next_cue_and_controls_each_sprite(self):
+        stage = self.stage_for(2161,'gmbg_bpls3_dream')
+        def sample(t):
+            stage.render(t)
+            root = stage.bg.clips['bg_all'].drawing.scene.playback.root
+            moon = self.child(root,'moon_usr')
+            pilot = self.child(root,'riot_usr')
+            body = self.child(pilot,'body_usr')
+            wing = self.child(pilot,'wing_usr')
+            blade = self.child(wing,'blade_usr')
+            return root.frame,moon.frame,body.frame,wing.frame,blade.frame
+        self.assertEqual(sample(10.2),(60,60,60,60,10))
+        self.assertEqual(sample(59.04),(1162,1162,60,60,10))
+        self.assertEqual(sample(71.4),(1793,2053,1793,1793,10))
+        self.assertIn(sample(96)[-1],range(120,132))
+        self.assertEqual(sample(59.04),(1162,1162,60,60,10))
+        self.assertEqual(sample(71.4),(1793,2053,1793,1793,10))
+
+    def test_suddendeath_monitor_commands_survive_parent_loops_and_seek(self):
+        stage = self.stage_for(1938,'gmbg_bpl_grace')
         saved = {}
         for t in (0,.25,4.5,13.15,13.24,15.5,17.24,4.5,15.5):
             image = stage.render(t)
             root = stage.bg.clips['bg_all'].drawing.scene.playback.root
-            stadium = child(root,'bg_bpl_usr')
-            inset = child(stadium,'monitor_usr')
+            stadium = self.child(root,'bg_bpl_usr')
+            inset = self.child(stadium,'monitor_usr')
             if t==.25:
                 self.assertEqual(stadium.frame,78)
             if 13.22 <= t < 17.22:
@@ -495,8 +519,8 @@ class StageTests(unittest.TestCase):
             image.setPixelColor(0,1,QColor(255,255,255,32))
             tiles={}
             _corners(image,'join_lp',lambda k,v:tiles.update({k:v.copy()}))
-            for direction in 'LR':
-                tile=tiles[f'join_lp_{direction}_16']
+            for step in (16,35):
+                tile=tiles[f'join_lp_R_{step}']
                 self.assertEqual(tile.pixelColor(tile.width()//2,tile.height()//2),image.pixelColor(15,1))
             self.assertEqual(image.pixelColor(0,1).alpha(),32)
             self.assertEqual(image.pixelColor(15,1).name(),tint)
@@ -516,7 +540,7 @@ class StageTests(unittest.TestCase):
             self.assertEqual((strip.width(),strip.height()),(w,length) if w>h else (length,h))
             self.assertEqual(strip.pixel(0,0),source.pixel(0,start) if w>h else source.pixel(start,0))
 
-    def test_laser_corner_keeps_both_open_edges_and_mirrors_cleanly(self):
+    def test_laser_corner_keeps_open_edges_for_normal_and_wide_turns(self):
         from PySide6.QtGui import QImage
         from iidxviewer.sdvx_skin import _corners
         image = QImage(30, 2, QImage.Format.Format_RGBA8888)
@@ -524,14 +548,14 @@ class StageTests(unittest.TestCase):
             image.setPixel(i, 1, 0xff223300+i)
         images = {}
         _corners(image, 'turn', lambda name, art: images.update({name:art.copy()}))
-        for step in (0, 1, 3, 4, 16, 22):
-            left, right = (images[f'turn_{side}_{step}'] for side in 'LR')
+        self.assertEqual(len(images),36)
+        for step in (0, 1, 3, 4, 16, 22, 26, 31, 35):
+            right = images[f'turn_R_{step}']
             w = right.width()
             for x in range(30):
                 # The input exits at the top right and enters at bottom left.
                 self.assertEqual(right.pixel(x,29),image.pixel(x,1))
                 self.assertEqual(right.pixel(w-30+x,0),image.pixel(x,1))
-                self.assertEqual(left.pixel(w-1-x,29),right.pixel(x,29))
 
     def test_parallel_fx_holds_have_a_continuous_inner_edge(self):
         from PySide6.QtGui import QImage

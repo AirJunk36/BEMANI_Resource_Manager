@@ -186,6 +186,8 @@ public sealed partial class MainWindow
         if (ChartTimeline.VisibleLaser(sweep,-1,2.25)!=(0,2.25,1,.625) ||
             ChartTimeline.VisibleLaser(sweep,1.5,4.5)!=(1.5,4.5,.75,.25) ||
             ChartTimeline.VisibleLaser(sweep,3,8)!=(3,6,.5,0) ||
+            ChartTimeline.VisibleLaser([0,8,0,-.5,1.5],1,7)!=(1,7,-.25,1.25) ||
+            ChartTimeline.VisibleLaser([1,1,1,1.5,-.5],0,2)!=(1,1,1.5,-.5) ||
             ChartTimeline.VisibleLaser([1,1,1,0,1],0,2)!=(1,1,0,1))
             throw new Exception("SDVX laser clipping changed slope or slam");
         var down=ChartVisuals.Default with { Lane=.25 };

@@ -4,7 +4,7 @@ Format references: silverhawke249/pyKSH-exporter and Rosemoe/sdvx-sfx-renderer.
 """
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -85,6 +85,12 @@ class Laser:
     ease: int
     roll: int = 0
     roll_length: int = 0
+    wide: bool = False
+
+    @property
+    def lane_x(self):
+        # C6 expands travel about the centre, not the texture or filter range.
+        return 2*self.position - .5 if self.wide else self.position
 
 
 class Chart:
@@ -160,8 +166,7 @@ class Chart:
         self.fx_tracks = [[self.note(row) for row in sections[track]] for track in ('TRACK2','TRACK7')]
         self.fx = self.fx_tracks[0] + self.fx_tracks[1]
         self.auto = [self.note(row) for row in sections['TRACK AUTO TAB']]
-        self.lasers = [sorted((self.laser(row) for row in sections[key]), key=lambda p:p.tick)
-                       for key in ('TRACK1','TRACK8')]
+        self.lasers = [self.laser_track(sections[key]) for key in ('TRACK1','TRACK8')]
         # Keep button rows by lane. Audio-only playback never needs to parse them.
         self.bt_tracks = [sections[f'TRACK{i}'] for i in range(3,7)]
         self.bt_count = sum(map(len, self.bt_tracks))
@@ -208,6 +213,15 @@ class Chart:
                 slot = 14
         return self.tick(point), length, slot
 
+    def laser_track(self, rows):
+        points = sorted(map(self.laser, rows), key=lambda p:p.tick)
+        # The last point has no outgoing span. A number of charts reset
+        # C6 there, even on a single wide slam. Keep the release on its tip.
+        for i, (a,b) in enumerate(zip(points,points[1:]), 1):
+            if b.flag == 2 and not a.flag & 2 and a.wide != b.wide:
+                points[i] = replace(b, wide=a.wide)
+        return points
+
     def laser(self, row):
         point, position, flag, rotation, filter_index, *extra = row.split()
         position = float(position) / (1 if self.version >= 12 else 127)
@@ -219,4 +233,5 @@ class Chart:
         return Laser(self.tick(point), min(1,max(0,position)), int(flag), int(filter_index),
                      int(extra[1]) if self.version >= 10 and len(extra) > 1 else 0,
                      int(rotation) if rotation in ('1','2','3','4','5','6','7') else 0,
-                     int(length) if 0 < len(length) <= 4 and length.isdecimal() else 0)
+                     int(length) if 0 < len(length) <= 4 and length.isdecimal() else 0,
+                     bool(extra and extra[0] == '2'))

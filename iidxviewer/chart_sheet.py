@@ -123,7 +123,11 @@ class Sheet:
     def __init__(self, data):
         self.double = data['layout']=='dp'
         self.sdvx = data['layout']=='sdvx'
-        self.cols = 2 if self.double else 4
+        # Keep wide VOLs visible in the printable chart as well. Only
+        # reserve gutters on charts whose actual endpoints leave the lane.
+        extent = max((max(-x,x-1) for row in data['lasers'] for x in row[3:5]),default=0)
+        self.gutter = math.ceil(216*max(0,extent)) if self.sdvx else 0
+        self.cols = 2 if self.double else max(1,(WIDTH-2*PAD)//(326+2*self.gutter))
         self.measures = Measures(data)
         self.count = self.measures.count
         self.rows = math.ceil(self.count/(GROUP*self.cols))
@@ -190,7 +194,7 @@ class Sheet:
             for j in range(1,beats*2):
                 beat_y = y-BAR*j/(beats*2)
                 _line(p,0,beat_y,x,beat_y,'#364156' if j%2==0 else '#282f42')
-            _text(p,f'{number+1:03}',-64,y-13,57,16,FOREGROUND,center=True,bold=True)
+            _text(p,f'{number+1:03}',-64-self.gutter,y-13,57,16,FOREGROUND,center=True,bold=True)
             _line(p,-6,y,x,y,'#8190a5',1.6)
         _line(p,0,-height,x,-height,'#8190a5',1.5)
         top = -height
@@ -204,10 +208,10 @@ class Sheet:
                     _line(p,0,y,x,y,'#715c38')
                 y = min(y-4,top+height-32) if top==-height else y-4
                 if y >= top+8:
-                    _text(p,bpm_label(bpm),-65,y,58,13,AMBER,center=True)
+                    _text(p,bpm_label(bpm),-65-self.gutter,y,58,13,AMBER,center=True)
                     top = y+9
         p.save()
-        p.setClipRect(QRectF(-3,-height-5,x+6,height+10))
+        p.setClipRect(QRectF(-3-self.gutter,-height-5,x+6+2*self.gutter,height+10))
         notes = self.notes[index]
         if self.sdvx:
             # Layer BT above FX even if one started in an earlier measure.
@@ -254,7 +258,7 @@ class Sheet:
             if remaining<=0:
                 break
             p.save()
-            p.translate(PAD+column*step+68,HEIGHT+22)
+            p.translate(PAD+column*step+68+self.gutter,HEIGHT+22)
             self._column(p,index,BAR*min(GROUP,remaining))
             p.restore()
 

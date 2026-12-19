@@ -107,15 +107,15 @@ internal sealed class ChartSurface : IDisposable
 
     private void Slam(double x0,double x1,double y,double radius,double h,int tone,SdvxSkin? skin,int state) {
         double lo=Math.Min(x0,x1)-radius,hi=Math.Max(x0,x1)+radius;
-        int n=(int)Math.Clamp(Math.Round(Math.Abs(x1-x0)*2/radius,MidpointRounding.AwayFromZero),0,22);
-        if (skin?[joinKeys[tone,state,x1<x0 ? 0 : 1,n]] is {} joint) {
+        int n=(int)Math.Clamp(Math.Round(Math.Abs(x1-x0)*2/radius,MidpointRounding.AwayFromZero),0,35);
+        if (skin?[joinKeys[tone,state,n]] is {} joint) {
             // Align the openings to the real laser coordinates even when the
             // length falls between two precomputed turn textures.
             double units=n*.25,u=y-h,v=y+h;
             double wu=2*radius*Depth(u),wv=2*radius*Depth(v);
             double a=X(x1,u)-wu*(.5+(x1>x0 ? units : 0));
             double c=X(x0,v)-wv*(.5+(x1<x0 ? units : 0));
-            Texture(joint,a,a+wu*(1+units),c,c+wv*(1+units),u,v);
+            Texture(joint,a,a+wu*(1+units),c,c+wv*(1+units),u,v,mirror:x1<x0);
             return;
         }
         var body=(state==1 ? skin?[turnsOn[tone]] : null) ?? skin?[turns[tone]];
@@ -137,16 +137,15 @@ internal sealed class ChartSurface : IDisposable
         Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end);
     }
 
-    // Cache all four colors and 23 quarter-width intervals outside the render loop.
-    private static readonly string[,,,] joinKeys=BuildJoinKeys();
-    private static string[,,,] BuildJoinKeys() {
+    // One direction covers both turns. Mirror the texture coordinates per row.
+    private static readonly string[,,] joinKeys=BuildJoinKeys();
+    private static string[,,] BuildJoinKeys() {
         string[] suffixes=["lp","on","miss"];
-        var keys=new string[4,3,2,23];
+        var keys=new string[4,3,36];
         for (int tone=0;tone<4;tone++)
         for (int lit=0;lit<3;lit++)
-        for (int direction=0;direction<2;direction++)
-        for (int n=0;n<23;n++)
-            keys[tone,lit,direction,n]=$"notes_AD_0{tone}_join_{suffixes[lit]}_{(direction==0 ? "L" : "R")}_{n}";
+        for (int n=0;n<36;n++)
+            keys[tone,lit,n]=$"notes_AD_0{tone}_join_{suffixes[lit]}_R_{n}";
         return keys;
     }
 
@@ -173,7 +172,7 @@ internal sealed class ChartSurface : IDisposable
     }
 
     private void Texture(SdvxSkin.Sprite image,double a,double b,double c,double d,double top,double bottom,
-                         double opacity=1,double split=0,double sourceTop=0,double sourceBottom=1) {
+                         double opacity=1,double split=0,double sourceTop=0,double sourceBottom=1,bool mirror=false) {
         if (bottom<=top || bottom<=0 || top+originY>=bufferHeight || opacity<=0) return;
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
@@ -195,6 +194,7 @@ internal sealed class ChartSurface : IDisposable
             int w=level.Width,h=level.Height;
             var texels=level.Pixels;
             double step=w/sourceWidth,u=(first+.5-left)*step-.5;
+            if (mirror) { u=w-1-u; step=-step; }
             double row=Math.Clamp(sourceP*h-.5,0,h-1);
             int row0=(int)row*w,row1=Math.Min(row0+w,(h-1)*w);
             uint fy=(uint)((row-(int)row)*256);
@@ -224,17 +224,6 @@ internal sealed class ChartSurface : IDisposable
                     target[dest]=back==0 ? src : Mix(src,target[dest],coverage,back);
                 }
             }
-        }
-    }
-
-    private void FadeHorizon() {
-        var target=MemoryMarshal.Cast<byte,uint>(pixels);
-        double length=height*.08;
-        for (int y=FirstRow(0),end=LastRow(length);y<end;y++) {
-            double t=Math.Clamp(((y+.5)/sy-originY)/length,0,1);
-            uint fade=(uint)(t*t*(3-2*t)*256);
-            var line=target.Slice(y*stride,stride);
-            for (int x=0;x<line.Length;x++) line[x]=Mix(line[x],0,fade,0);
         }
     }
 
@@ -525,7 +514,6 @@ internal sealed class ChartSurface : IDisposable
                 Band(x-w,x+w,0,noteBottom,laserColors[side],.84*sideRails);
                 Band(x-w*.3,x+w*.3,0,noteBottom,white,.6*sideRails);
             }
-            FadeHorizon();
         }
         output!.Position=0;
         output.Write(pixels,0,pixels.Length);

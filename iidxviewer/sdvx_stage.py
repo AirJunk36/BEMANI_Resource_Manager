@@ -154,16 +154,12 @@ def _cycle(tick, first, stop):
 
 
 def _child_time(clip, age, command):
-    # The BPL screen and its inset have their own IN commands. NON keeps
-    # the stadium's logo on the screen until the guest animation is cued.
     labels, jumps = _movie_jumps(clip)
     start = 0
     if command is not None:
-        if command < 0:
-            start = labels.get('non',0)
-        else:
-            start = labels.get('in',0)
-            age = int(command*clip.movie.fps+1e-7)
+        elapsed, label = command
+        start = labels.get(label,0)
+        age = int(elapsed*clip.movie.fps+1e-7)
     tick = start+age
     for end, _, target in jumps:
         if end <= start:
@@ -286,8 +282,11 @@ def _cue_time(marks, cue, elapsed, fps, length, returns=None, jumps=()):
         return None, None
     if cue=='intro' and 'non' in marks:
         cue='non'
-    if cue == 'normal' and 'normal_loop' in marks:
-        cue='normal_loop'
+    if cue == 'normal':
+        if 'normal_loop' in marks:
+            cue = 'normal_loop'
+        elif 'loop_normal' in marks:
+            cue = 'loop_normal'
     if cue not in marks:
         if 'non' in marks:
             return None, None
@@ -306,6 +305,9 @@ def _cue_time(marks, cue, elapsed, fps, length, returns=None, jumps=()):
     frame=start+int(max(0,elapsed)*fps+1e-7)
     for end, name, target in jumps:
         if start < end <= stop:
+            if name is None:
+                # STOP holds this frame while independent children still run.
+                return _cycle(frame,target,end)
             if name=='non' and cue!='non' and frame>=end:
                 return None,None
             if start<=target:
@@ -370,27 +372,47 @@ def _gate_channels(main):
     return slots
 
 
+# EXMC slots address different sprites. In the eclipse scene the moon
+# starts IN2 at a different frame from the sky, body and wings.
+_DREAM_SCENES = ('non','in1','in2','in3','out')
+_DREAM_SLOTS = {
+    'x00000000': ('bg_all',_DREAM_SCENES),
+    'x00000001': ('body_usr',_DREAM_SCENES[2:]),
+    'x00000002': ('wing_usr',_DREAM_SCENES[2:]),
+    'x00000003': ('moon_usr',_DREAM_SCENES),
+    'x00000004': ('blade_usr',('stop','loop')),
+}
+
+
+def _dream_scene(main,marks):
+    return main=='bg_all' and all(k in marks[main] for k in _DREAM_SCENES)
+
+
 def _background_labels(chart,main,marks):
     bpl = 'bg_hatch' in marks
     channels = _gate_channels(main)
-    dream = main=='bg_all' and {'in1','in2','in3','out'} <= marks[main].keys()
+    dream = _dream_scene(main,marks)
     if main=='bg_main':
         channels = {'x00010000':'bg_on','x00020000':'bg_center',
                     'x00030000':'bg_main','x00040000':'bg_clea_all'}
         if bpl:
             channels = {'x00010000':'bg_main','x00020000':'bg_on','x00030000':'bg_under'}
-    elif dream:
-        channels = {'x00000000':main}
     for t,slot,label in _events(chart,'EXMC_LABEL'):
-        key = channels.get(slot.lower())
-        if key not in marks or not re.fullmatch(r'i[0-9]{1,3}',label):
+        if not re.fullmatch(r'i[0-9]{1,3}',label):
             continue
         index = int(label[1:])
+        if dream:
+            key,scenes = _DREAM_SLOTS.get(slot.lower(),('',()))
+            if index < len(scenes):
+                # NON is a visible sky on the stage, not a hide command.
+                cue = scenes[index]
+                yield t,key,'intro' if key==main and cue=='non' else cue
+            continue
+        key = channels.get(slot.lower())
+        if key not in marks:
+            continue
         if main=='bg_main':
             cue = _movie_label(index,key,bpl)
-        elif dream:
-            # 'non' has the opening sky and rocks, before the first character cue.
-            cue = {0:'intro',4:'out'}.get(index,f'in{index}')
         else:
             cue = f'in{index}' if index else 'in'
         if cue in ('non','intro') or cue in marks[key]:
@@ -411,8 +433,8 @@ def _mixxion_labels(chart, marks):
                 continue
 
 
-def _jump_target(anim, frame):
-    """Read literal aeplib.gotoAndPlay(this, label) calls only."""
+def _frame_control(anim, frame):
+    """Read literal calls on this clip only. A stop holds its current frame."""
     from .actions import Program, Ref
     timeline = anim.timeline
     if not 0 <= frame < len(timeline.frames):
@@ -425,17 +447,19 @@ def _jump_target(anim, frame):
             ops = list(Program(data,anim.movie.string).actions.values())
         except (ValueError,TypeError,IndexError,KeyError,OverflowError,RecursionError,struct.error):
             continue
-        if (len(ops)<4 or [op for op,_,_ in ops[:4]] != [67,14,67,50]
-                or ops[2][1]!=['gotoAndPlay']):
+        if len(ops)<4 or [op for op,_,_ in ops[:4]] != [67,14,67,50]:
             continue
         args = ops[0][1]
-        if len(args)==4 and args[1:]==[Ref('this'),2,'aeplib'] and isinstance(args[0],str):
-            return args[0]
+        if ops[2][1]==['stop'] and args==[Ref('this'),1,'aeplib']:
+            return frame
+        if (ops[2][1]==['gotoAndPlay'] and len(args)==4 and
+                args[1:]==[Ref('this'),2,'aeplib'] and isinstance(args[0],str)):
+            return args[0].casefold()
     return None
 
 
 def _movie_jumps(anim):
-    """Index unconditional backward jumps once per movie, including nested sprites."""
+    """Index exclusive loop ends and STOP holds once per labelled timeline."""
     timeline = anim.timeline
     cached = getattr(timeline,'_sdvx_jumps',None)
     if cached is None:
@@ -443,10 +467,13 @@ def _movie_jumps(anim):
         jumps = []
         if labels:
             for frame,(_,count) in enumerate(timeline.frames):
-                if count and (label := _jump_target(anim,frame)):
-                    name = label.casefold()
-                    if name in labels and labels[name]<frame:
-                        jumps.append((frame,name,labels[name]))
+                if not count:
+                    continue
+                target = _frame_control(anim,frame)
+                if isinstance(target,int):
+                    jumps.append((frame+1,None,frame))
+                elif target in labels and labels[target]<frame:
+                    jumps.append((frame,target,labels[target]))
         cached = timeline._sdvx_jumps = labels,jumps
     return cached
 
@@ -455,7 +482,7 @@ def _loop_exits(anim):
     """A driven post movie can jump back before its unused cleanup frames."""
     exits = {}
     for frame,name,_ in _movie_jumps(anim)[1]:
-        if name.endswith('_loop'):
+        if name and name.endswith('_loop'):
             exits.setdefault(name,frame)
     return exits
 
@@ -466,10 +493,10 @@ def _return_loops(anim, marks):
     for label,frame in marks.items():
         if not label.startswith('out') or not label.endswith('_end'):
             continue
-        target = _jump_target(anim,frame)
-        if target:
-            first = marks.get(target.casefold())
-            stop = marks.get(target.casefold()+'_end')
+        target = _frame_control(anim,frame)
+        if isinstance(target,str):
+            first = marks.get(target)
+            stop = marks.get(target+'_end')
             if first is not None and stop is not None and 0<=first<stop<=frame:
                 loops[label[:-4]] = (first,stop)
     return loops
@@ -497,7 +524,7 @@ def _foreground_frame(marks, cue, elapsed, fps, length, exits=None):
 
 class _Backdrop:
     loop_exits = None
-    monitors = None
+    child_channels = ()
 
     def __init__(self, path, chart, gpu):
         from .resources import open_package
@@ -519,8 +546,13 @@ class _Backdrop:
         self.marks = {k: {name.casefold(): f for f, name in v.timeline.labels} for k, v in self.roots.items()}
         self.returns = {k:_return_loops(v,self.marks[k]) for k,v in self.roots.items() if self.marks[k]}
         self.main = _background_root(self.roots,path.stem)
+        self.commands = {}
         if 'bg_monitor' in self.roots and 'bg_bpl' in self.roots:
-            self.monitors = {}
+            self.child_channels = (('bg_bpl_usr','bpl2_monitor','non'),
+                                   ('monitor_usr','bpl2_monitor_grace','non'))
+        elif _dream_scene(self.main,self.marks):
+            self.child_channels = tuple((key,key,'stop' if key=='blade_usr' else 'non')
+                                        for key,_ in _DREAM_SLOTS.values() if key!=self.main)
         self.labels = list(_background_labels(chart,self.main,self.marks))
         if 'mixxion' in self.marks:
             self.loop_exits = _loop_exits(self.roots['mixxion'])
@@ -565,8 +597,8 @@ class _Backdrop:
             return
         if key not in self.clips:
             self.clips[key] = _Clip(self.package, anim, self.gpu)
-            if self.monitors is not None and key==self.main:
-                self.clips[key].commands = self.monitors
+            if self.child_channels and key==self.main:
+                self.clips[key].commands = self.commands
         return self.clips[key].render(frame, (rect.width(), rect.height()),loop)
 
     def draw(self, painter, rect, t, events):
@@ -588,14 +620,13 @@ class _Backdrop:
                     break
                 active[key]=(t-start,cue)
 
-        if self.monitors is not None:
-            # These commands address bg_bpl_usr and its nested monitor_usr,
-            # independently of the stadium's short lighting loop.
-            for child,channel in (('bg_bpl_usr','bpl2_monitor'),('monitor_usr','bpl2_monitor_grace')):
-                elapsed,cue = active.get(channel,(-1,'non'))
-                self.monitors[child] = elapsed if cue=='in' else -1
+        for child,channel,initial in self.child_channels:
+            elapsed,cue = active.get(channel,(t,initial))
+            self.commands[child] = (elapsed,initial if cue=='off' else cue)
 
         def show(key, channel, default=None):
+            if not key:
+                return
             if channel in active:
                 self._draw(painter,rect,key,*active[channel])
             elif default:
@@ -662,7 +693,8 @@ class _Backdrop:
         if 'bg_top' in self.roots and self.main!='bg_top':
             channel = 'base' if 'base' in active or self.actor else ''
             show('bg_top',channel,_first_scene(self.marks['bg_top']))
-        show(self.main,self.main,_first_scene(self.marks[self.main]))
+        initial = 'intro' if _dream_scene(self.main,self.marks) else _first_scene(self.marks[self.main])
+        show(self.main,self.main,initial)
         if 'bg_haruka_main' in self.roots:
             for key in ('bg_effect','bg_haruka_1','bg_haruka_2','bg_haruka_3','bg_effect_on'):
                 show(key,'haruka')
@@ -680,7 +712,10 @@ class _Backdrop:
             show('bg_1and2','ex2')
         if 'bg_grace_on' in self.roots:
             show('bg_grace_un','')
-            show('bg_grace_on','ex2')
+            # The level badges and beams cover Grace's arms, but sit
+            # below the notes. Keep them out of the over-lane foreground.
+            if 'ex2' in active:
+                return self._frame(rect,'bg_grace_on',*active['ex2'])
         if 'bg_blind' in self.roots:
             show('bg_blind','ex2')
             show('bg_blind_ue','ex3')
@@ -833,6 +868,10 @@ class _Actor:
             else:
                 follow = _following(key)
             loop = self.motions.get(follow) or self.motions.get(follow.rstrip('ab'))
+            # MixxioN's second shot returns to the flying pose. The final
+            # shot is a separate cue, several seconds after Gun2 finishes.
+            if not loop and key == 'gun2':
+                loop = self.motions.get('idle3')
             if not loop and (key.startswith(('last','final','in3','gun2','eg4_')) or not idle):
                 return anim, max(0,anim.length-1)
             frame -= length
@@ -1095,14 +1134,16 @@ class Stage:
         painter = QPainter(out)
         try:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            if self.bg:
-                self.bg.draw(painter,out.rect(),t,self.visuals)
+            over_cast = self.bg.draw(painter,out.rect(),t,self.visuals) if self.bg else None
             if self.cast:
                 if self.visuals and self.cast_exit:
                     start,end = self.cast_exit
                     painter.setOpacity(max(0,min(1,(end-t)/(end-start))))
                 if painter.opacity() > 0:
                     self.cast.draw(painter,t,self.visuals,self.actor_scale,self.actor_offset)
+            if over_cast is not None:
+                painter.setOpacity(1.)
+                painter.drawImage(out.rect(),over_cast)
         finally:
             painter.end()
         if self.visuals and self.post:

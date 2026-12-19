@@ -497,7 +497,9 @@ def _corners(image, name, append):
     # keeps all three states inside the fixed native texture budget.
     height = 20 if name.endswith('_miss') else 30
     y = (np.arange(height)[:,None]+.5)/height
-    for n in range(23):
+    # A double-range slam spans up to 35 quarter-widths. Both native
+    # renderers mirror the right turn so the atlas still fits in 80 MiB.
+    for n in range(36):
         length = n/4
         width = round(height*(1+length))
         x = (np.arange(width)+.5)*(1+length)/width
@@ -507,7 +509,6 @@ def _corners(image, name, append):
         pixels = row[(u*len(row)).astype(int)]
         corner = QImage(pixels.data,width,height,4*width,QImage.Format.Format_RGBA8888)
         append(f'{name}_R_{n}',corner)
-        append(f'{name}_L_{n}',corner.mirrored(True,False))
 
 
 def _light_alpha(image):
@@ -592,7 +593,7 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
                 return
             if name.startswith(('ef_cursor_s', 'io_eff_wa_', 'sweep_', 'turn_', 'hit_', 'word_', 'hold_', 'slam_', 'spin_', 'release_')):
                 _light_alpha(image)
-            if name.startswith(('hit_', 'word_', 'hold_', 'spin_', 'slam_', 'release_', 'deck_', 'turn_')):
+            if name.startswith(('hit_', 'word_', 'hold_', 'spin_', 'slam_', 'release_', 'deck_', 'turn_', 'notice_')):
                 digest = (image.width(),image.height(),blake2s(image.constBits(),digest_size=12).digest())
                 if digest in repeated:
                     sprites[name] = sprites[repeated[digest]]
