@@ -204,6 +204,14 @@ struct MacChartPreviewSmoke {
             precondition(ChartTimeline.heldLaser(at:t,missed:false) == expected)
             precondition(ChartTimeline.heldLaser(at:t,missed:true) == "miss")
         }
+        // A full-width six-beat diagonal can cross both clipping planes.
+        let sweep = [0.0,6,0,1,0]
+        let enter = ChartTimeline.visibleLaser(sweep,from:-1,to:2.25)
+        let middle = ChartTimeline.visibleLaser(sweep,from:1.5,to:4.5)
+        let leave = ChartTimeline.visibleLaser(sweep,from:3,to:8)
+        precondition(enter == (0,2.25,1,0.625) && middle == (1.5,4.5,0.75,0.25))
+        precondition(leave == (3,6,0.5,0))
+        precondition(ChartTimeline.visibleLaser([1,1,1,0,1],from:0,to:2) == (1,1,0,1))
         let down = ChartVisuals(lane:0.25), up = ChartVisuals(lane:-0.25)
         precondition(down.laneCut(far:1,travel:1,behind:0) == 0.25)
         precondition(up.laneCut(far:1,travel:1,behind:0) == 0.75)

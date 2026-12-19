@@ -282,8 +282,12 @@ class Scene:
             return
         if clip.rect_mask is not None:
             x0,x1,y0,y1=clip.rect_mask
-            a,b,c,d,tx,ty=matrix
-            polygon=tuple((a*x+c*y+tx,b*x+d*y+ty) for x,y in [(x0,y0),(x1,y0),(x1,y1),(x0,y1)])
+            corners = ((x0,y0),(x1,y0),(x1,y1),(x0,y1))
+            if plane is not None:
+                polygon = afp_projection.projected_mask(corners,plane,self.camera)
+            else:
+                a,b,c,d,tx,ty=matrix
+                polygon=tuple((a*x+c*y+tx,b*x+d*y+ty) for x,y in corners)
             mask_id=-len(self.rect_masks)-1
             self.rect_masks[mask_id]=mask_edges(polygon)
             inherited_masks=inherited_masks+(mask_id,)

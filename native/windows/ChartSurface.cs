@@ -430,9 +430,10 @@ internal sealed class ChartSurface : IDisposable
                 foreach (var s in segments) {
                     if (s[2]!=side || s[1]<start) continue;
                     bool lit=effects && time<=chainEnd && s[0]>=chainStart && s[0]<nextStart && (next>0 || s[0]<=time);
-                    double a=Y(s[0]),b=Y(s[1]);
+                    var line=ChartTimeline.VisibleLaser(s,Math.Min(earlier,time),end);
+                    double a=Y(line.Start),b=Y(line.End);
                     if (a<top-radius || b>noteBottom+radius) continue;
-                    double x0=Center(s[3]),x1=Center(s[4]);
+                    double x0=Center(line.X0),x1=Center(line.X1);
                     while (headIndex<heads.Length && heads[headIndex]<s[0]) headIndex++;
                     bool head=headIndex<heads.Length && heads[headIndex]==s[0];
                     if (head) headIndex++;
@@ -474,8 +475,8 @@ internal sealed class ChartSurface : IDisposable
                         Ribbon(far,near,u,v,-radius,-radius*.93,white,.84);
                         Ribbon(far,near,u,v,radius*.93,radius,white,.84);
                     }
-                    if (s[0]<time && time<s[1] && upper<cursor && cursor<lower) {
-                        double contact=x0+(x1-x0)*(time-s[0])/(s[1]-s[0]);
+                    if (line.Start<time && time<line.End && upper<cursor && cursor<lower) {
+                        double contact=x0+(x1-x0)*(time-line.Start)/(line.End-line.Start);
                         RunBand(upper,cursor,x1,contact);
                         RunBand(cursor,lower,contact,x0);
                     } else RunBand(upper,lower,x1,x0);

@@ -145,6 +145,69 @@ def _events(chart, event):
         yield t, fields[5], (fields[6] if len(fields)>6 else 'i0')
 
 
+def _cycle(tick, first, stop):
+    """Local frame and the elapsed time hidden by a parent loop."""
+    if tick < stop or stop <= first:
+        return tick, None
+    frame = first + (tick-first) % (stop-first)
+    return frame, (first, stop, tick-frame)
+
+
+def _child_time(clip, age, command):
+    # The BPL screen and its inset have their own IN commands. NON keeps
+    # the stadium's logo on the screen until the guest animation is cued.
+    labels, jumps = _movie_jumps(clip)
+    start = 0
+    if command is not None:
+        if command < 0:
+            start = labels.get('non',0)
+        else:
+            start = labels.get('in',0)
+            age = int(command*clip.movie.fps+1e-7)
+    tick = start+age
+    for end, _, target in jumps:
+        if end <= start:
+            continue
+        if tick < end:
+            break
+        if target < start:
+            # The inset returns to the normal feed, never back to IN.
+            return _cycle(target+tick-end, target, next(
+                (f for f,_,dest in jumps if dest==target), end))
+        return _cycle(tick,target,end)
+    return _cycle(tick,0,clip.total)
+
+
+def _sync_children(parent, loop, commands):
+    """Reconstruct nested clocks after playback, looping or a direct seek."""
+    from .afp import display_list
+    prior = None
+    changed = False
+    for depth, child in parent.children.items():
+        if not child.timeline or getattr(child,'dynamic',False) or child.name=='usr_hatch':
+            continue
+        start = child.spec.get('start',parent.frame)
+        age = max(0,parent.frame-start)
+        if loop and start <= loop[0]:
+            # Carry only a placement that survives the jump. A particle
+            # created inside the loop must start fresh on each pass.
+            if prior is None:
+                prior = display_list(parent.timeline,loop[1]-1)
+            previous = prior.get(depth)
+            if previous and previous.get('start')==start and previous.get('character')==child.spec.get('character'):
+                age += loop[2]
+        subloop = None
+        command = commands.get(child.name)
+        if child.playing or command is not None:
+            target, subloop = _child_time(child,age,command)
+            if target != child.frame:
+                child.load(target)
+                changed = True
+        if child.children and _sync_children(child,subloop,commands):
+            changed = True
+    return changed
+
+
 class _Clip:
     def __init__(self, package, animation, gpu):
         from .render import SceneRenderer
@@ -159,33 +222,22 @@ class _Clip:
             from .afp_projection import camera_at_start
             self.drawing.scene.camera = camera_at_start(animation.timeline)
 
-        self.age_offset = 0
+        self.commands = {}
         self.last_frame = self.image = None
 
-    def render(self, frame, size, age_offset=0):
+    def render(self, frame, size, loop=None):
         playback = self.drawing.scene.playback
-        if playback and (age_offset or self.age_offset) and self.animation.name != 'bg_main':
-            # A held root or a short parent loop must not rewind a longer
-            # animation inside it. Use the VOX clock, including after seeking.
+        if playback and self.animation.name not in ('cutline','cutin','mixxion'):
             root = playback.frame(frame)
-            for child in root.children.values():
-                if not child.timeline or not child.playing or child.total <= 1:
-                    continue
-                start = child.spec.get('start',frame)
-                age = max(0,frame-start+age_offset) % child.total
-                if age!=child.frame:
-                    child.load(age)
-                    playback._seek_children(child)
-                    playback.settle(child)
-            self.age_offset = age_offset
-        if playback and self.animation.name == 'bg_main':
-            # The door is a separately driven, shorter movie. Wrapping it at
-            # its own total length would close it over the sky on later cues.
-            root = playback.frame(frame)
-            for child in root.children.values():
-                if child.name == 'usr_hatch':
-                    _drive_hatch(playback,child,frame)
-                    break
+            if _sync_children(root,loop,self.commands):
+                playback.settle(root)
+            if self.animation.name == 'bg_main':
+                # The door is driven separately. Wrapping at its own length
+                # would close it over the sky on later cues.
+                for child in root.children.values():
+                    if child.name == 'usr_hatch':
+                        _drive_hatch(playback,child,frame)
+                        break
         # Keep advancing the timeline (including children of a held root).
         # A static layer in the read-only backdrop needs no new GPU readback.
         scene = self.drawing.scene
@@ -225,16 +277,20 @@ def _drive_hatch(playback, hatch, frame):
 
 
 def _cue_frame(marks, cue, elapsed, fps, length, returns=None):
+    return _cue_time(marks,cue,elapsed,fps,length,returns)[0]
+
+
+def _cue_time(marks, cue, elapsed, fps, length, returns=None, jumps=()):
     """Run an entrance once, then wrap its own authored loop, never the exit."""
     if cue in ('off','non') or length <= 0:
-        return None
+        return None, None
     if cue=='intro' and 'non' in marks:
         cue='non'
     if cue == 'normal' and 'normal_loop' in marks:
         cue='normal_loop'
     if cue not in marks:
         if 'non' in marks:
-            return None
+            return None, None
         cue = 'normal_loop' if 'normal_loop' in marks else 'loop'
     start=marks.get(cue,0)
     # Some backgrounds use in -> loop1, others in1 -> loop2. Find
@@ -248,16 +304,22 @@ def _cue_frame(marks, cue, elapsed, fps, length, returns=None):
     if cue.startswith('out') and loops:
         stop=repeat
     frame=start+int(max(0,elapsed)*fps+1e-7)
+    for end, name, target in jumps:
+        if start < end <= stop:
+            if name=='non' and cue!='non' and frame>=end:
+                return None,None
+            if start<=target:
+                repeat,stop = target,end
+            break
     if frame>=stop:
         if cue.startswith('out'):
             if returns and cue in returns and marks.get(cue+'_end')==stop:
                 first,last = returns[cue]
-                return first+(frame-stop)%(last-first)
-            return None
+                return _cycle(first+frame-stop,first,last)
+            return None,None
         if not loops and cue.startswith('in') and cue+'_end' in marks and 'non' in marks:
-            return max(start,stop-1)
-        frame=repeat+(frame-repeat)%max(1,stop-repeat)
-    return min(length-1,frame)
+            repeat=max(start,stop-1)
+    return _cycle(frame,repeat,stop)
 
 
 def _movie_label(index,key,bpl):
@@ -372,14 +434,29 @@ def _jump_target(anim, frame):
     return None
 
 
+def _movie_jumps(anim):
+    """Index unconditional backward jumps once per movie, including nested sprites."""
+    timeline = anim.timeline
+    cached = getattr(timeline,'_sdvx_jumps',None)
+    if cached is None:
+        labels = {name.casefold(): f for f,name in getattr(timeline,'labels',())}
+        jumps = []
+        if labels:
+            for frame,(_,count) in enumerate(timeline.frames):
+                if count and (label := _jump_target(anim,frame)):
+                    name = label.casefold()
+                    if name in labels and labels[name]<frame:
+                        jumps.append((frame,name,labels[name]))
+        cached = timeline._sdvx_jumps = labels,jumps
+    return cached
+
+
 def _loop_exits(anim):
     """A driven post movie can jump back before its unused cleanup frames."""
-    targets = {name:f for f,name in anim.timeline.labels if name.endswith('_loop')}
     exits = {}
-    if targets:
-        for frame,(_,count) in enumerate(anim.timeline.frames):
-            if count and (name := _jump_target(anim,frame)) in targets and targets[name]<frame:
-                exits.setdefault(name,frame)
+    for frame,name,_ in _movie_jumps(anim)[1]:
+        if name.endswith('_loop'):
+            exits.setdefault(name,frame)
     return exits
 
 
@@ -420,6 +497,7 @@ def _foreground_frame(marks, cue, elapsed, fps, length, exits=None):
 
 class _Backdrop:
     loop_exits = None
+    monitors = None
 
     def __init__(self, path, chart, gpu):
         from .resources import open_package
@@ -441,6 +519,8 @@ class _Backdrop:
         self.marks = {k: {name.casefold(): f for f, name in v.timeline.labels} for k, v in self.roots.items()}
         self.returns = {k:_return_loops(v,self.marks[k]) for k,v in self.roots.items() if self.marks[k]}
         self.main = _background_root(self.roots,path.stem)
+        if 'bg_monitor' in self.roots and 'bg_bpl' in self.roots:
+            self.monitors = {}
         self.labels = list(_background_labels(chart,self.main,self.marks))
         if 'mixxion' in self.marks:
             self.loop_exits = _loop_exits(self.roots['mixxion'])
@@ -474,23 +554,20 @@ class _Backdrop:
         # Published duration may include nested sprites which outlive the
         # controlled root (e.g. 7,200 vs 1,560 frames in VN26's clear FX).
         marks, fps, length = self.marks[key], anim.movie.fps, len(anim.timeline.frames)
+        loop = None
         if key in ('cutline','cutin','mixxion'):
             exits = self.loop_exits if key == 'mixxion' else None
             frame = _foreground_frame(marks, cue, when, fps, length, exits)
         else:
             returns = self.returns.get(key) if cue.startswith('out') else None
-            frame = _cue_frame(marks, cue, when, fps, length, returns)
+            frame,loop = _cue_time(marks,cue,when,fps,length,returns,_movie_jumps(anim)[1])
         if frame is None:
             return
         if key not in self.clips:
             self.clips[key] = _Clip(self.package, anim, self.gpu)
-        extra = 0
-        if self.actor_key(key):
-            extra = max(0,self.marks[key].get(cue,0)+int(when*anim.movie.fps)-frame)
-        return self.clips[key].render(frame, (rect.width(), rect.height()),extra)
-
-    def actor_key(self,key):
-        return key in ('bg_rasis','bg_grace','bg_kanade','bg_hiyuki','bg_tama','bg_inoten','bg_nana')
+            if self.monitors is not None and key==self.main:
+                self.clips[key].commands = self.monitors
+        return self.clips[key].render(frame, (rect.width(), rect.height()),loop)
 
     def draw(self, painter, rect, t, events):
         # Replay the latest command *per channel*. A blackout, character and
@@ -510,6 +587,13 @@ class _Backdrop:
                 if start>t:
                     break
                 active[key]=(t-start,cue)
+
+        if self.monitors is not None:
+            # These commands address bg_bpl_usr and its nested monitor_usr,
+            # independently of the stadium's short lighting loop.
+            for child,channel in (('bg_bpl_usr','bpl2_monitor'),('monitor_usr','bpl2_monitor_grace')):
+                elapsed,cue = active.get(channel,(-1,'non'))
+                self.monitors[child] = elapsed if cue=='in' else -1
 
         def show(key, channel, default=None):
             if channel in active:

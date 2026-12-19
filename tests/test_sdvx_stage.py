@@ -110,23 +110,39 @@ class CameraTests(unittest.TestCase):
             width = at(preview['camera'],chart.end+elapsed,4)
             self.assertAlmostEqual(width,60.12/min(80,40+10*elapsed),delta=.0003)
 
+    def test_disabled_vox_rows_do_not_end_a_control_section(self):
+        chart = Chart(VOX + """#SPCONTROLER
+001,01,00 Realize 4 0 .55 .72 1.57 0
+#334,01,00 HudY 2 2 -800 0 0 0
+#334,01,00 SpecialN 0 0 SIDE 1 0 0
+001,01,00 CAM_RotX 2 48 0 1 0 0
+# 001,01,00 CAM_RotX 2 48 0 -1 0 0
+001,02,00 CAM_RotX 2 48 1 1 0 0
+#OTHER
+001,02,00 CAM_RotX 2 48 0 .2 0 0
+#END
+""")
+        self.assertEqual(len(chart.camera_rows), 3)
+        self.assertFalse(chart.effect_rows)
+        self.assertGreater(at(camera_path(chart, [], 2), .75, 3), .995)
+
     @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional local SDVX archives')
-    def test_666_first_cut_camera_is_difficulty_specific_but_second_cut_is_shared(self):
+    def test_666_both_cuts_across_difficulties(self):
         music = Path(os.environ['SDVX_GAME_ROOT'])/'data/music'
         charts = {p.stem[-2:]:p for p in music.glob('1580*666*/*.vox')}
-        if not {'5m','3e'} <= charts.keys():
-            self.skipTest('666 MXM and EXH unavailable')
-        for difficulty in ('5m','3e'):
+        if not charts:
+            self.skipTest('666 unavailable')
+        for difficulty in sorted(charts):
             with self.subTest(difficulty=difficulty):
                 data = vox_timeline(read_chart(charts[difficulty]))
                 first = next(cue['time'] for cue in data['cues']
                              if cue['name']=='EXBG' and cue['value']=='EX3_IN')
                 camera = data['camera']
-                if difficulty=='5m':
-                    self.assertGreater(at(camera,first,3),.99)
-                    self.assertGreater(at(camera,first,5),2.8)
-                else:
-                    self.assertAlmostEqual(at(camera,first,3),.17)
+                for time in (first-.15, first, first+.4):
+                    self.assertGreater(at(camera,time,3),.995)
+                    self.assertGreater(at(camera,time,5),2.8)
+                    self.assertLess(at(camera,time,6),.25)
+                self.assertAlmostEqual(at(camera,first+1,3),.17)
                 self.assertAlmostEqual(at(camera,first+1,5),1)
                 self.assertAlmostEqual(at(data['visuals'],86,3),.2)
                 self.assertAlmostEqual(at(data['visuals'],117,3),0)
@@ -193,6 +209,28 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(points[0],(540,1047,0,0))
         self.assertLess(points[-1][1],points[0][1])
         self.assertEqual(project(flat,model(None,IDENTITY,dict(z=-2000)),camera),())
+
+    def test_tilted_masks_follow_the_mesh_across_the_near_plane(self):
+        from math import isfinite
+        from iidxviewer.afp_projection import model, project, projected_mask
+        from iidxviewer.scene import IDENTITY, clip_edges, mask_edges
+        camera = 0,0,-100,100
+        corners = ((0,0),(10,0),(10,10),(0,10))
+        triangle = ((0,0,0,0),(10,0,1,0),(10,10,1,1))
+        for z in (0,-105,-120):
+            plane = model(None,IDENTITY,dict(basis=(1,0,1,0,1,0,0,0,1),z=z))
+            polygon = projected_mask(corners,plane,camera)
+            vertices = project(triangle,plane,camera)
+            if z==-120:
+                self.assertEqual((polygon,vertices),((),()))
+                continue
+            self.assertEqual(len(polygon),4)
+            self.assertTrue(all(isfinite(k) for p in polygon for k in p))
+            for corner in polygon[:3]:
+                self.assertIn(corner,[v[:2] for v in vertices])
+            self.assertAlmostEqual(polygon[1][0],1000/(110+z))
+            self.assertAlmostEqual(polygon[2][1],1000/(110+z))
+            self.assertTrue(clip_edges(vertices[:3],mask_edges(polygon)))
 
     def test_stage_gate_stays_open_on_jumps_and_rewinds(self):
         from types import SimpleNamespace
@@ -352,6 +390,36 @@ bad SpecialN 0 0 EXBG EX3_OUT
         self.assertIn(2, alternate['effect_bars'])
         self.assertEqual(alternate['visuals'][-1], (1, .125, .5, .25, 0x80202020, 0))
         self.assertEqual([row['name'] for row in alternate['cues']], ['EXBG', 'LIVE2D'])
+
+
+@unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional local SDVX archives')
+class BackgroundPlaybackTests(unittest.TestCase):
+    def test_suddendeath_monitor_commands_survive_parent_loops_and_seek(self):
+        data = Path(os.environ['SDVX_GAME_ROOT'])/'data'
+        chart = next((data/'music').glob('1938_*/*_3e.vox'),None)
+        if not chart or not (data/'graphics/game_bg/gmbg_bpl_grace.ifs').is_file():
+            self.skipTest('SuddeИDeath and its background unavailable')
+        audio = chart.with_name(chart.stem[:-3]+'.s3v')
+        stage = Stage(dict(audio=audio,chart=chart,width=180,background='gmbg_bpl_grace',
+                           visuals=True,renderer='cpu'))
+        self.addCleanup(stage.close)
+        def child(parent,name):
+            return next(c for c in parent.children.values() if c.name==name)
+        saved = {}
+        for t in (0,.25,4.5,13.15,13.24,15.5,17.24,4.5,15.5):
+            image = stage.render(t)
+            root = stage.bg.clips['bg_all'].drawing.scene.playback.root
+            stadium = child(root,'bg_bpl_usr')
+            inset = child(stadium,'monitor_usr')
+            if t==.25:
+                self.assertEqual(stadium.frame,78)
+            if 13.22 <= t < 17.22:
+                self.assertEqual(inset.frame,120+int((t-13.220338983)*120))
+            else:
+                self.assertLess(inset.frame,40)
+            if t in saved:
+                self.assertEqual(image,saved[t])
+            saved[t] = image.copy()
 
 
 class StageTests(unittest.TestCase):

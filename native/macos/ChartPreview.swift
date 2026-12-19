@@ -114,6 +114,17 @@ final class ChartTimeline: Decodable {
         reference = try data.decode(Double.self, forKey: .reference)
         normal = try data.decode([Int].self, forKey: .normal)
     }
+    // The core splits slopes at every tempo or scroll change. Clip in song
+    // time before perspective division. A projected off-screen endpoint can
+    // have negative depth and pull a long diagonal across the opposite rail.
+    static func visibleLaser(_ s: [Double], from near: Double, to far: Double)
+        -> (start: Double, end: Double, x0: Double, x1: Double) {
+        let a = s[0], b = s[1], x = s[3], y = s[4]
+        guard b > a, x != y, a < near || b > far else { return (a,b,x,y) }
+        let lo = min(b,max(a,near)), hi = max(lo,min(b,far))
+        let slope = (y-x)/(b-a)
+        return (lo,hi, x+(lo-a)*slope, y-(b-hi)*slope)
+    }
     // A held laser alternates ON and LP every 50 ms across the whole chain.
     // Phase-lock to chart time for deterministic pause, seek and movie frames.
     static func heldLaser(at time: Double, missed: Bool) -> String {
@@ -1117,9 +1128,10 @@ final class ChartCanvas: NSView {
                 for segment in segments where Int(segment[2]) == side && segment[1] >= start {
                     let current = effects && position <= chainEnd && segment[0] >= chainStart &&
                         segment[0] < nextStart && (next > 0 || segment[0] <= position)
-                    let a = y(segment[0]), b = y(segment[1])
+                    let line = ChartTimeline.visibleLaser(segment,from:min(earlier,position),to:end)
+                    let a = y(line.start), b = y(line.end)
                     if a < top-radius || b > noteBottom+radius { continue }
-                    let x0 = x(segment[3]), x1 = x(segment[4])
+                    let x0 = x(line.x0), x1 = x(line.x1)
                     let instant = segment[0] == segment[1]
                     let first = lowerBound(heads.count) { heads[$0] >= segment[0] }
                     let head = first < heads.count && heads[first] == segment[0]
@@ -1193,8 +1205,8 @@ final class ChartCanvas: NSView {
                                 ribbon(borders,far,near,u,v,edge*0.93,edge)
                             }
                         }
-                        if segment[0] < position, position < segment[1], upper < cursor, cursor < lower {
-                            let p = (position-segment[0])/(segment[1]-segment[0])
+                        if line.start < position, position < line.end, upper < cursor, cursor < lower {
+                            let p = (position-line.start)/(line.end-line.start)
                             let contact = x0+(x1-x0)*p
                             runBand(upper,cursor,x1,contact)
                             runBand(cursor,lower,contact,x0)

@@ -94,7 +94,10 @@ class Chart:
         for line in text.splitlines():
             line = line.split('//', 1)[0].strip()
             if line.startswith('#'):
-                section = line[1:].strip().upper()
+                # A hash before a timestamp disables just that event. Treating
+                # it as a header also hides every following controller row.
+                if not re.match(r'#\s*\d+,\d+,\d+\b', line):
+                    section = line[1:].strip().upper()
             elif line and section and section != 'END':
                 sections[section].append(line)
         self.version = int(sections['FORMAT VERSION'][0])

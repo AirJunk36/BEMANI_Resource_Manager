@@ -35,6 +35,33 @@ def model(parent, flat, spec):
                         for j in range(3))
 
 
+def _clip_near(points, near):
+    """Keep the visible part of a convex polygon, including any UV coordinates."""
+    if not all(isfinite(k) for p in points for k in p[:3]):
+        return ()
+    if all(p[2]>=near for p in points):
+        return points
+    visible = []
+    last = points[-1]
+    for point in points:
+        if (point[2]<near) != (last[2]<near):
+            t = (near-last[2])/(point[2]-last[2])
+            visible.append(tuple(a+t*(b-a) for a,b in zip(last,point)))
+        if point[2]>=near:
+            visible.append(point)
+        last = point
+    return visible
+
+
+def projected_mask(corners, matrix, camera):
+    """Project a local mask through the same camera as its sprite."""
+    cx,cy,cz,focal = camera
+    a,b,c,d,e,f,_,_,_,x,y,z = matrix
+    points = [(a*s+d*t+x-cx,b*s+e*t+y-cy,c*s+f*t+z-cz) for s,t in corners]
+    return tuple((cx+dx*(focal/depth),cy+dy*(focal/depth))
+                 for dx,dy,depth in _clip_near(points,max(.01,focal*.001)))
+
+
 def project(vertices, matrix, camera):
     """Clip against the eye plane before division. Bound the approximation
     error on textured planes, since both renderers consume affine UVs."""
@@ -59,19 +86,7 @@ def project(vertices, matrix, camera):
     for i in range(0,len(vertices)-2,3):
         tri = [(a*s+d*t+x-cx,b*s+e*t+y-cy,c*s+f*t+z-cz,u,v)
                for s,t,u,v in vertices[i:i+3]]
-        if not all(isfinite(k) for p in tri for k in p[:3]):
-            continue
-        if any(p[2]<near for p in tri):
-            points = []
-            last = tri[-1]
-            for point in tri:
-                if (point[2] < near) != (last[2] < near):
-                    t = (near-last[2])/(point[2]-last[2])
-                    points.append(tuple(a0+t*(a1-a0) for a0,a1 in zip(last,point)))
-                if point[2]>=near:
-                    points.append(point)
-                last = point
-            tri = points
+        tri = _clip_near(tri,near)
         for n in range(2,len(tri)):
             emit(tri[0],tri[n-1],tri[n],4 if len(vertices)<=48 else 0)
     return tuple(result)

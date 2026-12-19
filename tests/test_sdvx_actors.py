@@ -3,7 +3,10 @@ from types import SimpleNamespace
 import unittest
 
 from iidxviewer.playback import Playback
-from iidxviewer.sdvx_stage import _Actor, _Backdrop, _cue_frame, _motion_names, _movie_label, _slot
+from iidxviewer.sdvx_stage import (
+    _Actor, _Backdrop, _child_time, _cue_frame, _cue_time, _motion_names, _movie_label,
+    _slot, _sync_children,
+)
 
 
 def actor(groups, events, slot=0):
@@ -218,6 +221,54 @@ bad       0 0 SetFrameLabel 0 0 in 0.0f 0.0f
         rect = SimpleNamespace(width=lambda:216,height=lambda:384)
         bg._draw(painter,rect,'fx',15,'in3')
         self.assertEqual(frames,[1260])
+
+    def test_entrance_uses_jump_before_unused_frames(self):
+        marks = {'non':0, 'in':40, 'loop':100, 'in1':220}
+        jumps = ((30,'non',0), (130,'loop',100), (260,'non',0))
+        def clock(cue,tick):
+            return _cue_time(marks,cue,tick/60,60,300,jumps=jumps)
+        self.assertEqual(clock('in',89),(129,None))
+        self.assertEqual(clock('in',90),(100,(100,130,30)))
+        self.assertEqual(clock('in',154),(104,(100,130,90)))
+        self.assertEqual(clock('in1',39),(259,None))
+        self.assertEqual(clock('in1',40),(None,None))
+
+    def test_monitor_entrance_plays_once_then_returns_to_standby(self):
+        labels = {'non':0,'in':120}
+        jumps = [(40,'non',0),(600,'non',0)]
+        screen = SimpleNamespace(timeline=SimpleNamespace(_sdvx_jumps=(labels,jumps)),
+                                 movie=SimpleNamespace(fps=120), total=3509)
+        for command,frame in ((-1,28),(0,120),(3.99,598),(4,0),(4.25,30),(9,0)):
+            self.assertEqual(_child_time(screen,588,command)[0],frame)
+
+    def test_placement_lifetime_survives_shorter_ancestor_loops(self):
+        def sprite(frames, tags=()):
+            return SimpleNamespace(frames=frames,tags=tags,labels=[])
+        def place(depth,character):
+            return 127,dict(depth=depth,character=character,flags=2)
+        # The same movie appears at three depths. Only the first placement
+        # survives the jump from 6 to 2. The third is removed at frame 5.
+        root = sprite([(0,2),(2,0),(2,0),(2,1),(3,0),(3,1)],
+                      [place(1,1),place(3,1),place(2,1),(128,3)])
+        movies = {1:sprite([(0,1)]+[(1,0)]*7,[place(1,2)]),
+                  2:sprite([(0,0)]*17)}
+        movie = SimpleNamespace()
+        movie.definition = lambda i: (movie,('sprite',movies[i]))
+        engine = Playback(None,SimpleNamespace(timeline=root,movie=movie),set())
+        self.addCleanup(engine.close)
+        engine.driven = True
+        for elapsed in (0,4,5,6,7,8,24,52,4,24):
+            frame,loop = _cue_time({'in':0,'loop':2},'in',elapsed/60,60,6)
+            scene = engine.frame(frame)
+            _sync_children(scene,loop,{})
+            first = scene.children[1]
+            self.assertEqual(first.frame,elapsed%8)
+            self.assertEqual(first.children[1].frame,elapsed%17)
+            if frame>=3:
+                self.assertEqual(scene.children[2].frame,frame-3)
+            if frame<5:
+                self.assertEqual(scene.children[3].frame,frame)
+        self.assertFalse(engine.issues)
 
     def test_driven_seek_ages_existing_child_and_resets_stale_state(self):
         child = SimpleNamespace(frames=[(0,0)]*7,tags=[])

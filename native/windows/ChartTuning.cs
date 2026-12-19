@@ -34,6 +34,14 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
     // on every zoom frame. The deck is rendered on a separate layer.
     internal readonly double MaxLaneLength=Camera is { Length:>0 }
         ? Camera.Max(p=>p.Length>=6 ? Math.Abs(p[5]) : 1) : 1;
+    // Linear in song time between the core's tempo and scroll boundaries.
+    // Clip before projection so an endpoint beyond the horizon cannot reverse a slope.
+    internal static (double Start,double End,double X0,double X1) VisibleLaser(double[] s,double near,double far) {
+        double a=s[0],b=s[1],x=s[3],y=s[4];
+        if (a>=b || x==y || (a>=near && b<=far)) return (a,b,x,y);
+        double lo=Math.Clamp(near,a,b),hi=Math.Clamp(far,lo,b),slope=(y-x)/(b-a);
+        return (lo,hi,x+(lo-a)*slope,y-(b-hi)*slope);
+    }
     // Use chart time for the 50 ms ON/LP cycle, including paused and exported frames.
     internal static int HeldLaser(double time,bool missed) =>
         missed ? 2 : (Math.Max(0,time)*20+1e-8)%2 < 1 ? 1 : 0;
