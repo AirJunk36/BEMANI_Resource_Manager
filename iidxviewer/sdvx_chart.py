@@ -85,12 +85,12 @@ class Laser:
     ease: int
     roll: int = 0
     roll_length: int = 0
-    wide: bool = False
+    scale: float = 1.
 
     @property
     def lane_x(self):
-        # C6 expands travel about the centre, not the texture or filter range.
-        return 2*self.position - .5 if self.wide else self.position
+        # Only the displayed ribbon expands. Audio and tilt use position.
+        return (self.position-.5)*self.scale+.5 if self.scale != 1 else self.position
 
 
 class Chart:
@@ -166,7 +166,8 @@ class Chart:
         self.fx_tracks = [[self.note(row) for row in sections[track]] for track in ('TRACK2','TRACK7')]
         self.fx = self.fx_tracks[0] + self.fx_tracks[1]
         self.auto = [self.note(row) for row in sections['TRACK AUTO TAB']]
-        self.lasers = [self.laser_track(sections[key]) for key in ('TRACK1','TRACK8')]
+        ranges = self.laser_ranges(controls)
+        self.lasers = [self.laser_track(sections[key],ranges) for key in ('TRACK1','TRACK8')]
         # Keep button rows by lane. Audio-only playback never needs to parse them.
         self.bt_tracks = [sections[f'TRACK{i}'] for i in range(3,7)]
         self.bt_count = sum(map(len, self.bt_tracks))
@@ -213,13 +214,43 @@ class Chart:
                 slot = 14
         return self.tick(point), length, slot
 
-    def laser_track(self, rows):
+    def laser_ranges(self, controls):
+        # AIRL/R are two selectable scale channels shared by both VOL tracks.
+        channels = [{0:1.}, {0:2.}]
+        for row in controls:
+            if '_ScaX' not in row:
+                continue
+            fields = row.split()
+            if len(fields)<6 or fields[1] not in ('AIRL_ScaX','AIRR_ScaX'):
+                continue
+            try:
+                scale = float(fields[5].removeprefix('f'))
+                tick = self.tick(fields[0])
+            except (IndexError,ValueError,OverflowError):
+                continue
+            if 0 < scale <= 8:
+                channels[fields[1]=='AIRR_ScaX'][tick] = scale
+        return [sorted(channel.items()) for channel in channels]
+
+    def laser_track(self, rows, ranges):
         points = sorted(map(self.laser, rows), key=lambda p:p.tick)
-        # The last point has no outgoing span. A number of charts reset
-        # C6 there, even on a single wide slam. Keep the release on its tip.
-        for i, (a,b) in enumerate(zip(points,points[1:]), 1):
-            if b.flag == 2 and not a.flag & 2 and a.wide != b.wide:
-                points[i] = replace(b, wide=a.wide)
+        # TumamiNote chooses the most frequent C6 in the whole chain,
+        # including its release. A tie selects the higher channel. Resolve
+        # its scale at the head so a later controller cannot bend a hold.
+        start = votes = 0
+        for i,p in enumerate(points):
+            votes += p.scale == 2
+            if not p.flag & 2 and i+1 < len(points) and not points[i+1].flag & 1:
+                continue
+            count = i+1-start
+            channel = ranges[2*votes >= count]
+            index = bisect_right(channel, (points[start].tick,math.inf))
+            scale = channel[max(0,index-1)][1]
+            if votes not in (0,count) or scale != p.scale:
+                for j in range(start,i+1):
+                    if points[j].scale != scale:
+                        points[j] = replace(points[j],scale=scale)
+            start, votes = i+1, 0
         return points
 
     def laser(self, row):
@@ -234,4 +265,4 @@ class Chart:
                      int(extra[1]) if self.version >= 10 and len(extra) > 1 else 0,
                      int(rotation) if rotation in ('1','2','3','4','5','6','7') else 0,
                      int(length) if 0 < len(length) <= 4 and length.isdecimal() else 0,
-                     bool(extra and extra[0] == '2'))
+                     2. if extra and extra[0] == '2' else 1.)

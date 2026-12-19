@@ -4,7 +4,7 @@ import unittest
 
 from iidxviewer.playback import Playback
 from iidxviewer.sdvx_stage import (
-    _Actor, _Backdrop, _child_time, _cue_frame, _cue_time, _motion_names, _movie_label,
+    _Actor, _Backdrop, _cast_framing, _child_time, _cue_frame, _cue_time, _motion_names, _movie_label,
     _movie_jumps, _slot, _sync_children,
 )
 
@@ -18,6 +18,14 @@ def actor(groups, events, slot=0):
 
 
 class ActorTests(unittest.TestCase):
+    def test_sudden_death_uses_the_game_viewport_even_during_entrance(self):
+        doc = SimpleNamespace(path=SimpleNamespace(name='grace_sudden_game.model3.json'))
+        grace = SimpleNamespace(package=SimpleNamespace(archive=doc))
+        for w,h in [(2800,4200),(1400,2100)]:
+            height,center = _cast_framing((0,w,0,h),[grace])
+            self.assertAlmostEqual(height,.512)
+            self.assertAlmostEqual(center*1920,750)
+
     def test_second_shot_resumes_flight_until_the_written_final(self):
         a = actor(['idle', 'idle3', 'gun2', 'final'],
                   [(10, 'LIVE2D_GRACE_GUN2'), (24, 'LIVE2D_GRACE_FINAL')])

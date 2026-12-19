@@ -135,7 +135,7 @@ def clip_edges(vertices, edges):
 
 
 class Scene:
-    camera = None
+    stage_cameras = None
 
     def close(self):
         if self.gauge_scene:self.gauge_scene.close();self.gauge_scene=None
@@ -276,15 +276,19 @@ class Scene:
         self.geometry[key] = draws
         return draws
 
-    def timeline(self, clip, matrix, multiply, add, blend, depth, output, inherited_masks=(), digit=None, plane=None):
+    def timeline(self, clip, matrix, multiply, add, blend, depth, output, inherited_masks=(), digit=None, plane=None, camera=None):
         if depth > 32:
             self.issues.add("动画递归超出限制")
             return
+        if self.stage_cameras is not None and plane is None and clip.timeline:
+            # A child timeline can supply its own stage camera without
+            # changing its parent or a sibling on the same frame.
+            camera = afp_projection.local_camera(clip.timeline,matrix,self.stage_cameras) or camera
         if clip.rect_mask is not None:
             x0,x1,y0,y1=clip.rect_mask
             corners = ((x0,y0),(x1,y0),(x1,y1),(x0,y1))
             if plane is not None:
-                polygon = afp_projection.projected_mask(corners,plane,self.camera)
+                polygon = afp_projection.projected_mask(corners,plane,camera)
             else:
                 a,b,c,d,tx,ty=matrix
                 polygon=tuple((a*x+c*y+tx,b*x+d*y+ty) for x,y in corners)
@@ -321,20 +325,20 @@ class Scene:
             mode = obj.get("blend", blend)
             if mode not in AFP_BLENDS:self.issues.add(f'未识别的 AFP 混合模式：{mode}')
             spatial = None
-            if self.camera and (plane is not None or obj.get('flags',0) & 0x04000000):
+            if camera and (plane is not None or obj.get('flags',0) & 0x04000000):
                 spatial = afp_projection.model(plane,matrix,obj)
             kind, data = definition
             number=getattr(child,'hp_digit',digit)
             if child.name=='body' and self.actor_index is not None:
                 self.draw_actor(child,transform,mul,plus,masks,target)
             elif kind == "sprite":
-                self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number,spatial)
+                self.timeline(child, transform, mul, plus, mode, depth+1, target, masks,number,spatial,camera)
             elif kind == "image":
                 geometry = self.image_geometry(data, child.movie.asset_package(self.package))
                 if geometry:
                     vertices, texture_owner = geometry
                     if spatial:
-                        vertices = afp_projection.project(vertices,spatial,self.camera)
+                        vertices = afp_projection.project(vertices,spatial,camera)
                         transform = IDENTITY
                     if not vertices: continue
                     target.append(Draw(data, vertices, transform, mul, plus, AFP_BLENDS.get(mode,0), masks, child.layer_key,
@@ -353,7 +357,7 @@ class Scene:
                         if not vertices: continue
                     tint = mul if name else tuple(a*b for a,b in zip(mul,color))
                     if spatial:
-                        vertices = afp_projection.project(vertices,spatial,self.camera)
+                        vertices = afp_projection.project(vertices,spatial,camera)
                         if not vertices: continue
                     draw = Draw(name, vertices, IDENTITY if spatial else transform, tint, plus, AFP_BLENDS.get(mode,0), masks, key,
                                 package=texture_owner if texture_owner is not self.package else None)

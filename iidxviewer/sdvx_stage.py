@@ -215,8 +215,7 @@ class _Clip:
             self.drawing = GpuSceneRenderer(package, animation, gpu)
         if self.drawing.scene.playback is not None:
             self.drawing.scene.playback.driven = True
-            from .afp_projection import camera_at_start
-            self.drawing.scene.camera = camera_at_start(animation.timeline)
+            self.drawing.scene.stage_cameras = {}
 
         self.commands = {}
         self.last_frame = self.image = None
@@ -955,6 +954,15 @@ def _actor_framing(aspect, spans):
     return fitted,min(.50,max(.26,center))
 
 
+def _cast_framing(rect, actors):
+    # The BPL2 game model has its own 1024-unit viewport and anchor. Keep
+    # one uniform scale for its wings, body and all four entrance motions.
+    aspect = (rect[1]-rect[0])/(rect[3]-rect[2])
+    if any(a.package.archive.path.name.casefold() == 'grace_sudden_game.model3.json' for a in actors):
+        return 1024*.64/aspect/1920, .5-210/1920
+    return _actor_framing(aspect,[span for a in actors if (span := _rest_span(a))])
+
+
 class _Cast:
     """Composite the active Cubism models in one pass in preview coordinates."""
     def __init__(self,actors,gpu,width,height):
@@ -976,14 +984,11 @@ class _Cast:
                 if gpu:
                     self.warm.extend((owner,i) for i in range(len(paths)))
             actor.owner = owners[paths]
-        spans = {}
+        # Paired models and effects share their origin and scale.
+        groups = {}
         for actor in actors:
-            # Paired models and effects must retain the same origin and scale.
-            group = spans.setdefault(actor.idle.movie.rect,[])
-            if span := _rest_span(actor):
-                group.append(span)
-        self.framing = {rect:_actor_framing((rect[1]-rect[0])/(rect[3]-rect[2]),group)
-                        for rect,group in spans.items()}
+            groups.setdefault(actor.idle.movie.rect,[]).append(actor)
+        self.framing = {rect:_cast_framing(rect,group) for rect,group in groups.items()}
         if not gpu:
             from .render import SceneRenderer
             self.renderer = SceneRenderer(actors[0].package,self.animation,self)
@@ -1121,7 +1126,7 @@ class Stage:
 
     def render(self, seconds, poor_seconds=None, live_gauge=None, seek=False):
         from PySide6.QtCore import Qt
-        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtGui import QColor, QImage, QPainter
         if not math.isfinite(seconds):
             return None
         t = max(0,seconds)
@@ -1144,6 +1149,13 @@ class Stage:
             if over_cast is not None:
                 painter.setOpacity(1.)
                 painter.drawImage(out.rect(),over_cast)
+            if self.visuals and self.bg and 'bg_grace_on' in self.bg.roots:
+                # Keep the combined BPL2 artwork behind the highway. A
+                # single exposure adjustment preserves the AP2 transitions
+                # and leaves the separately drawn notes and HUD untouched.
+                painter.setOpacity(1.)
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+                painter.fillRect(out.rect(),QColor(0,0,0,102))
         finally:
             painter.end()
         if self.visuals and self.post:

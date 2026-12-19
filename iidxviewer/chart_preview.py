@@ -247,7 +247,7 @@ def vox_timeline(chart, *, static=False, path=None):
         result['spins'] = turns
     # Auto tilt follows knob travel, not the expanded ribbon coordinates.
     controls = lasers
-    if any(p.wide for track in chart.lasers for p in track):
+    if any(p.scale != 1 for track in chart.lasers for p in track):
         controls = list(laser_segments(chart, changes, normalized=True))
     result['camera'] = camera_path(chart, controls, min(MAX_SECONDS, end + tail_seconds))
     result.update(visual_controls(chart, result['bars'], MAX_SECONDS, result['play_end']))

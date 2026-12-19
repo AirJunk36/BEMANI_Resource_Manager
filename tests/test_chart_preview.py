@@ -76,6 +76,33 @@ class ChartPreviewTests(unittest.TestCase):
         self.assertGreaterEqual((1344-40)/sheet.cols, 240+68+2*sheet.gutter)
         self.assertEqual(Sheet(normal).cols,4)
 
+    def test_vol_scale_uses_whole_chain_and_channel_at_its_head(self):
+        chart = Chart(VOX + """#SPCONTROLER
+001,01,00 AIRR_ScaX 1 0 0 2 0 0
+001,02,00 AIRR_ScaX 1 0 0 3 0 0
+001,02,24 AIRR_ScaX 1 0 0 nan 0 0
+001,03,00 AIRL_ScaX 1 0 0 5 0 0
+#END
+#TRACK1
+001,01,00 0 1 0 0 1
+001,02,00 0.5 0 0 0 2
+001,02,24 1 2 0 0 2
+001,03,00 1 1 0 0 1
+001,03,00 0 2 0 0 2
+#END
+#TRACK8
+001,02,00 0 1 0 0 2
+001,03,00 0.25 0 0 0 1
+001,04,00 1 2 0 0 1
+002,01,00 0 1 0 0 1
+002,01,00 1 2 0 0 1
+#END
+""")
+        left,right = chart.lasers
+        self.assertEqual([p.lane_x for p in left], [-.5,.5,1.5,2,-1])
+        self.assertEqual([p.lane_x for p in right], [0,.25,1,-2,3])
+        self.assertEqual([p.position for p in left], [0,.5,1,1,0])
+
     def test_wide_vol_reads_old_integer_positions_without_changing_filter_input(self):
         chart = Chart(VOX.replace('13\n','10\n')+"""#TRACK8
 001,01,00 127 1 0 2 2 0

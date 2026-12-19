@@ -210,6 +210,29 @@ class CameraTests(unittest.TestCase):
         self.assertLess(points[-1][1],points[0][1])
         self.assertEqual(project(flat,model(None,IDENTITY,dict(z=-2000)),camera),())
 
+    def test_mirrored_submovie_has_a_local_camera(self):
+        from struct import pack
+        from iidxviewer.afp import Timeline
+        from iidxviewer.afp_projection import local_camera, model, project
+        from iidxviewer.scene import IDENTITY
+        clip = Timeline([(0,1)],[(136,pack('<HHiiii',3,0,10800,19200,-30000,30000))])
+        plain = Timeline([(0,0)],[])
+        cache = {}
+        matrix = (-1,0,0,1,1180,36)
+        lens = local_camera(clip,matrix,cache)
+        self.assertEqual(lens,(640,996,-1500,1500))
+        self.assertIsNone(local_camera(plain,matrix,cache))
+        spec = dict(position=(140,620),basis=(-.7,0,-.87, -.11,1,.12, .9,.17,-.72),z=-94)
+        triangle = ((0,0,0,0),(300,0,1,0),(0,120,0,1))
+        direct = project(triangle,model(None,IDENTITY,spec),local_camera(clip,IDENTITY,cache))
+        flipped = project(triangle,model(None,matrix,spec),lens)
+        self.assertEqual(len(direct),len(flipped))
+        self.assertLess(flipped[1][1],flipped[0][1])
+        for (x,y,*uv),(mx,my,*muv) in zip(direct,flipped):
+            self.assertAlmostEqual(mx,1180-x)
+            self.assertAlmostEqual(my,y+36)
+            self.assertEqual(uv,muv)
+
     def test_tilted_masks_follow_the_mesh_across_the_near_plane(self):
         from math import isfinite
         from iidxviewer.afp_projection import model, project, projected_mask

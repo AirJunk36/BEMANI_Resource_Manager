@@ -206,6 +206,8 @@ struct MacChartPreviewSmoke {
         }
         // A full-width six-beat diagonal can cross both clipping planes.
         let sweep = [0.0,6,0,1,0]
+        let coverage = [-0.5,0,0.25,0.5,0.75,1,2].map(ChartTimeline.laserEntry)
+        precondition(coverage == [0,0,0.15625,0.5,0.84375,1,1])
         let enter = ChartTimeline.visibleLaser(sweep,from:-1,to:2.25)
         let middle = ChartTimeline.visibleLaser(sweep,from:1.5,to:4.5)
         let leave = ChartTimeline.visibleLaser(sweep,from:3,to:8)

@@ -16,6 +16,21 @@ def camera_at_start(timeline):
             return x/20,y/20,z/20,f/20
 
 
+def local_camera(timeline, matrix, cache):
+    """Place a sprite's camera in the enclosing affine coordinate system."""
+    key = id(timeline)
+    if key not in cache:
+        cache[key] = camera_at_start(timeline)
+    camera = cache[key]
+    if not camera:
+        return None
+    # Projection commutes with an affine XY transform if the eye is
+    # transformed too. A mirrored child must also mirror its camera.
+    cx,cy,z,f = camera
+    a,b,c,d,x,y = matrix
+    return a*cx+c*cy+x, b*cx+d*cy+y, z, f
+
+
 def model(parent, flat, spec):
     """Column-major affine matrix. Retain Z all the way to each mesh."""
     if parent is None:
