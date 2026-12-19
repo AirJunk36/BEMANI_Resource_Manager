@@ -12,7 +12,7 @@ internal sealed class ChartSurface : IDisposable
     private static readonly uint[] colors=[0xffe6edff,0xff447bff,0xffff3556,0xffff9525];
     private static readonly uint[] laserColors=[0xff21dfff,0xffff40c3];
     private static readonly uint[] laneColors=[0xff222639,0xff0c0f1c,0xff321b29];
-    private readonly Dictionary<double,(double Row,double Half,int Chain)> joints=[];
+    private readonly Dictionary<double,(double Row,double Half,int Chain,double Alpha)> joints=[];
     private bool beamPass;
     private byte[] pixels=[], background=[];
     private double[]? cachedEdges;
@@ -65,14 +65,13 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         if (end<=start) return;
-        uint opacity256=(uint)Math.Round(opacity*256);
+        uint alpha=(uint)Math.Round(opacity*256);
         double dl=(c-a)*sx/dy,dr=(d-b)*sx/dy;
         double l=(a+padding)*sx+(start+.5-y0)*dl,r=(b+padding)*sx+(start+.5-y0)*dr;
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
         for (int y=start;y<end;y++,l+=dl,r+=dr) {
             double left=Math.Max(0,l),right=Math.Min(stride,r);
             if (right<=left) continue;
-            uint alpha=beamPass ? BeamCoverage(y,opacity256) : opacity256;
             int x=(int)left,z=(int)right;
             var row=target.Slice(y*stride,stride);
             if (x==z) {
@@ -89,17 +88,13 @@ internal sealed class ChartSurface : IDisposable
         }
     }
 
-    // Fade just the VOL plane in projected coordinates. Leave the
-    // far end of the road opaque, including through a tilt or full turn.
-    private const double LaserFadeHeight=.06;
-    internal static double LaserEntry(double progress) {
-        double t=Math.Clamp(progress,0,1);
-        return t*t*(3-2*t);
-    }
-
-    private uint BeamCoverage(int y,uint opacity) {
-        double row=(y+.5)/sy-originY,ramp=height*LaserFadeHeight;
-        return row>=ramp ? opacity : (uint)Math.Round(opacity*LaserEntry(row/ramp));
+    // A start plate is 0.1 long in lane coordinates. Project both ends
+    // and use travelled depth for the leading edge, not screen distance.
+    internal static (double Length,double Alpha) LaserTip(double row,double height,double far,double radius) {
+        double d=Math.Max(.001,far+(1-far)*row/height);
+        double projected=.1*height*d*d/Math.Max(.001,far-.1*(1-far)*d);
+        double t=Math.Clamp(row/(.05*height*d),0,1);
+        return (Math.Min(2*radius*d,projected),t*t*(3-2*t));
     }
 
     private double Depth(double row) => sdvx ? 1-(1-ratio)*(cursor-row)/height : 1;
@@ -119,10 +114,9 @@ internal sealed class ChartSurface : IDisposable
         return row+lead-trail;
     }
 
-    private void Slam(double x0,double x1,double y,double radius,double h,int tone,SdvxSkin? skin,int state) {
+    private void Slam(double x0,double x1,double y,double radius,double h,int tone,SdvxSkin? skin,int state,double entry) {
         double lo=Math.Min(x0,x1)-radius,hi=Math.Max(x0,x1)+radius;
         int n=(int)Math.Round(Math.Abs(x1-x0)*2/radius,MidpointRounding.AwayFromZero);
-        double entry=LaserEntry(y/(height*LaserFadeHeight));
         if (n<=35 && skin?[joinKeys[tone,state,n]] is {} joint) {
             // Align the openings to the real laser coordinates even when the
             // length falls between two precomputed turn textures.
@@ -145,11 +139,11 @@ internal sealed class ChartSurface : IDisposable
         Ribbon(hi,hi,y-h,y+h,-1.3,0,white,.78);
     }
 
-    private void LaserHead(SdvxSkin.Sprite tag,double x,double y,double radius,double entry) {
-        double half=radius*Depth(y);
-        y-=.14*half+.3;
-        double end=y+1.98*half;
-        Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end,entry);
+    private void LaserHead(SdvxSkin.Sprite tag,double x,double y,double radius,double? entry=null) {
+        var plate=LaserTip(y,height,ratio,radius);
+        y-=.04*plate.Length;
+        double end=y+plate.Length;
+        Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end,entry ?? plate.Alpha);
     }
 
     // One direction covers both turns. Mirror the texture coordinates per row.
@@ -192,10 +186,9 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
-        uint opacity256=(uint)Math.Round(opacity*256);
+        uint rowOpacity=(uint)Math.Round(opacity*256);
+        if (rowOpacity==0) return;
         for (int y=start;y<end;y++) {
-            uint rowOpacity=beamPass ? BeamCoverage(y,opacity256) : opacity256;
-            if (rowOpacity==0) continue;
             double p=(y+.5-y0)/dy;
             double sourceP=sourceTop+p*(sourceBottom-sourceTop);
             double left=(a+(c-a)*p+padding)*sx,right=(b+(d-b)*p+padding)*sx;
@@ -327,12 +320,12 @@ internal sealed class ChartSurface : IDisposable
         if (data.Tail_bars is { Length:>0 } tailBars && end>=tailBars[0]) DrawBars(tailBars);
         int pressed=0;
         double size=Math.Clamp(height*.016,3.5,9);
-        void Cap(double a,double b,double y,double h,double faceWidth,uint color,bool fx,bool hold,bool tail=false,bool stacked=false) {
+        void Cap(double a,double b,double y,double h,double faceWidth,uint color,bool fx,bool hold,bool tail=false,bool stacked=false,bool sound=false) {
             h=Math.Max(2,h*Depth(y));
             double left=X(a,y), w=X(b,y)-left;
             string chip=fx ? "notes_FX_chip" : "notes_BT_chip";
             string key=tail ? "notes_FX_long_end" : hold ? fx ? "notes_FX_long_st" : "notes_BT_long_st" :
-                stacked ? "notes_BT_onFX" : chip;
+                stacked ? "notes_BT_onFX" : sound ? "notes_FX_sound" : chip;
             if (tail && skin is not null && (!fx || skin[key] is null)) return;
             var sprite=skin?[key] ?? skin?[chip];
             if (sprite is not null) {
@@ -350,10 +343,12 @@ internal sealed class ChartSurface : IDisposable
         // the upper layer, including chords whose BT event sorts before FX.
         int fxIndex=0;
         Span<double> fxEnd=stackalloc double[2] { -1,-1 };
-        for (int pass=sdvx ? 1 : 0;pass>=0;pass--) {
+        // Holds first, then FX chips crossing them, then the BT faces.
+        for (int pass=sdvx ? 3 : 0;pass>=0;pass--) {
             foreach (var note in visible) {
-                int lane=(int)note[2]; bool fx=sdvx && lane>=4;
-                if (note[1]<start || fx!=(pass==1)) continue;
+                int lane=(int)note[2];
+                bool fx=sdvx && lane>=4, hold=note[1]>note[0];
+                if (note[1]<start || (sdvx && pass!=((hold ? 2 : 0)+(fx ? 1 : 0)))) continue;
                 int col=fx ? (lane-4)*2 : slots[lane];
                 if (col<0) continue;
                 bool down=note[0]<=time, miss=sdvx && down && run?.Missed(lane,Math.Min(note[1],time))==true;
@@ -362,7 +357,7 @@ internal sealed class ChartSurface : IDisposable
                 if (head<top-size || tail>noteBottom+size) continue;
                 double min=Edge(col),max=Edge(col+(fx ? 2 : 1),true);
                 double faceWidth=max-min;
-                double inset=sdvx && skin!=null ? (max-min)*(fx ? 1d/272 : .5-(note[1]>note[0] ? .07 : .085)/.1775) : .7;
+                double inset=sdvx && skin!=null ? faceWidth*(fx ? 1d/272 : .5-(hold ? .07 : .085)/.1775) : .7;
                 double a=min+inset,b=max-inset,h=fx ? size*1.3 : size;
                 var color=colors[fx ? 3 : tones[col]];
                 if (effects && down && !miss) {
@@ -370,11 +365,11 @@ internal sealed class ChartSurface : IDisposable
                     Band(a,b,cursor-height*.18,cursor,color,.12*glow);
                     Band(a,b,cursor-height*.07,cursor,white,.21*glow);
                 }
-                if (note[1]>note[0]) {
+                if (hold) {
                     double u=Math.Max(-size,tail),v=Math.Min(head,noteBottom);
-                    string hold=fx ? (!down ? "notes_FX_long_lp" : miss ? "notes_FX_long_offlp" : "notes_FX_long_onlp")
+                    string key=fx ? (!down ? "notes_FX_long_lp" : miss ? "notes_FX_long_offlp" : "notes_FX_long_onlp")
                                    : (!down ? "notes_BT_long_lp" : miss ? "notes_BT_long_offlp" : "notes_BT_long_onlp");
-                    if ((skin?[hold] ?? skin?[fx ? "notes_FX_long_lp" : "notes_BT_long_lp"]) is {} body)
+                    if ((skin?[key] ?? skin?[fx ? "notes_FX_long_lp" : "notes_BT_long_lp"]) is {} body)
                         Texture(body,X(a,u),X(b,u),X(a,v),X(b,v),u,v);
                     else {
                         Band(a,b,u,v,color,down && !miss ? .78 : .47);
@@ -383,7 +378,7 @@ internal sealed class ChartSurface : IDisposable
                     if (tail>-size) Cap(a,b,tail,h,faceWidth,color,fx,true,tail:true);
                 }
                 bool stacked=false;
-                if (sdvx && !fx) {
+                if (sdvx && !fx && !hold) {
                     while (fxIndex<visible.Length && visible[fxIndex][0]<=note[0]+.0005) {
                         var other=visible[fxIndex++];
                         int side=(int)other[2]-4;
@@ -391,8 +386,10 @@ internal sealed class ChartSurface : IDisposable
                     }
                     stacked=fxEnd[col/2]>=note[0]-.0005;
                 }
-                if (!sdvx || !down || (note[1]>note[0] && head<=noteBottom))
-                    Cap(a,b,head,h,faceWidth,color,fx,note[1]>note[0],stacked:stacked);
+                if (!sdvx || !down || (hold && head<=noteBottom)) {
+                    bool sampled=fx && !hold && data.Fx_sounds is {} shots && lane-4<shots.Length && shots[lane-4].Contains(note[0]);
+                    Cap(a,b,head,h,faceWidth,color,fx,hold,stacked:stacked,sound:sampled);
+                }
             }
         }
         if (sdvx) {
@@ -429,8 +426,11 @@ internal sealed class ChartSurface : IDisposable
                 foreach (var s in segments)
                     if (s[2]==side && s[0]==s[1]) {
                         double row=Y(s[0]);
-                        if (row>=-radius*3 && row<=noteBottom+radius*3)
-                            joints[s[0]]=(row,Math.Max(2,radius*Depth(row)*.825),Chain(s[0]));
+                        if (row>=-radius*3 && row<=noteBottom+radius*3) {
+                            var tip=LaserTip(row,height,ratio,radius);
+                            double half=Math.Min(radius*Depth(row)*.825,tip.Length/2);
+                            joints[s[0]]=(row,Math.Max(.01,half*tip.Alpha),Chain(s[0]),tip.Alpha);
+                        }
                     }
                 int headIndex=ChartTrack.LowerBound(heads,start);
                 foreach (var s in segments) {
@@ -443,23 +443,22 @@ internal sealed class ChartSurface : IDisposable
                     while (headIndex<heads.Length && heads[headIndex]<s[0]) headIndex++;
                     bool head=headIndex<heads.Length && heads[headIndex]==s[0];
                     if (head) headIndex++;
-                    double entry=head ? LaserEntry(a/(height*LaserFadeHeight)) : 1;
                     if (s[0]==s[1]) {
-                        if (!joints.TryGetValue(s[0],out var joint)) continue;
-                        double half=joint.Half,tip=half*2.45;
+                        if (!joints.TryGetValue(s[0],out var joint) || joint.Alpha<=0) continue;
+                        double half=joint.Half,tip=half*2.45,entry=joint.Alpha;
                         int lo=EndIndex(s[0]);
                         if ((lit ? illuminated : straight) is {} tipTexture) {
                             if (head) Texture(tipTexture,X(x0-radius,a+half),X(x0+radius,a+half),
                                 X(x0-radius,a+tip),X(x0+radius,a+tip),a+half,a+tip,entry);
                             if (lo<ends.Length && ends[lo][0]==s[0])
                                 Texture(tipTexture,X(x1-radius,a-tip),X(x1+radius,a-tip),
-                                    X(x1-radius,a-half),X(x1+radius,a-half),a-tip,a-half);
+                                    X(x1-radius,a-half),X(x1+radius,a-half),a-tip,a-half,entry);
                         }
-                        Slam(x0,x1,a,radius,half,tone,skin,lit ? state : 0);
-                        if (tag is not null && head) LaserHead(tag,x0,a+tip,radius,entry);
+                        Slam(x0,x1,a,radius,half,tone,skin,lit ? state : 0,entry);
+                        if (tag is not null && head && s[0]>time) LaserHead(tag,x0,a+tip,radius,entry);
                         continue;
                     }
-                    if (tag is not null && head) LaserHead(tag,x0,a,radius,entry);
+                    if (tag is not null && head && s[0]>time) LaserHead(tag,x0,a,radius);
                     int id=Chain(s[0]);
                     double upper=Trimmed(b,s[1],true,id),lower=Trimmed(a,s[0],false,id);
                     var ribbon=lit ? illuminated : straight;

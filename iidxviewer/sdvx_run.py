@@ -43,7 +43,7 @@ def chain_events(chart, buttons, *, subdivision=None):
     for lane, points in enumerate(chart.lasers,6):
         start = None
         for a, b in zip(points, points[1:]):
-            if a.flag & 2:
+            if not a.connects(b):
                 start = None
                 continue
             if start is None or a.flag & 1:
@@ -119,7 +119,7 @@ def _events(path, size, stamp, maximum):
                     break
     slams = frozenset((chart.seconds(a.tick),lane) for lane,points in enumerate(chart.lasers,6)
                       for a,b in zip(points,points[1:])
-                      if a.tick==b.tick and a.position!=b.position and not a.flag & 2)
+                      if a.tick==b.tick and a.position!=b.position and a.connects(b))
     return _calibrate(beats,maximum),holds,slams
 
 

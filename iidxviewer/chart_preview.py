@@ -131,7 +131,7 @@ def laser_segments(chart, speeds=(), *, normalized=False):
     changes = sorted({chart.seconds(t) for t in chart.tempo_ticks} | set(speeds))
     for side, points in enumerate(chart.lasers):
         for a, b in zip(points, points[1:]):
-            if a.flag & 2 or b.flag & 1:
+            if not a.connects(b):
                 continue
             start, end = chart.seconds(a.tick), chart.seconds(b.tick)
             x0, x1 = (a.position, b.position) if normalized else (a.lane_x, b.lane_x)
@@ -213,7 +213,7 @@ def vox_timeline(chart, *, static=False, path=None):
     # subdivisions and straight-to-curve joints must not retrigger the HUD.
     result['laser_starts'] = [
         sorted({chart.seconds(a.tick) for a, b in zip(points, points[1:])
-                if a.flag & 1 and not a.flag & 2 and (b.tick != a.tick or b.position != a.position)})
+                if a.flag & 1 and a.connects(b) and (b.tick != a.tick or b.position != a.position)})
         for points in chart.lasers]
     result['laser_ends'] = [
         [[chart.seconds(p.tick),p.lane_x] for p in points if p.flag & 2]
@@ -223,6 +223,10 @@ def vox_timeline(chart, *, static=False, path=None):
         result['meter'] = [(end-start)//max(1,unit)
                            for start,end,unit in zip(chart.measures,chart.measures[1:],chart.beat_ticks)]
         return result
+    # Keep the three-column note format shared with the sheet renderer.
+    # FX chips with a sample use a separate plate in the newer note sets.
+    result['fx_sounds'] = [[chart.seconds(t) for t, length, slot in track if not length and slot > 0]
+                           for track in chart.fx_tracks]
     # The READY overlay has its own clock. Extend the first written meter
     # backwards to the downbeat without creating notes, measures or score ticks.
     # A tempo change inside measure one must not shorten the count-in.

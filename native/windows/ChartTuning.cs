@@ -27,7 +27,7 @@ internal readonly record struct SdvxCameraView(double Angle,double Tilt,double D
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
     double[][] Clock, double Reference, int[] Normal, double[][]? Camera=null,double[][]? Visuals=null,
     double[]? Effect_bars=null,ChartCue[]? Cues=null,SdvxCatalog? Stage=null,double[][]? Laser_starts=null,double[]? Chain=null,string? Vox=null,double[][][]? Laser_ends=null,
-    double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0,double[]? Tail_bars=null)
+    double[][]? Spins=null,double[][]? Blackouts=null,double[]? Lead_bars=null,double Play_end=0,double[]? Tail_bars=null,HashSet<double>[]? Fx_sounds=null)
 {
     public bool Sdvx => Layout=="sdvx";
     // Size the overscan once per chart instead of reallocating the surface

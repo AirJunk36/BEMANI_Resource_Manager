@@ -93,6 +93,84 @@ class SDVXTests(unittest.TestCase):
                 finally:
                     svc.close()
 
+    def test_vol_shots_follow_turns_judgement_and_the_available_sample_bank(self):
+        import struct
+        import numpy as np
+        from iidxviewer.sdvx import RATE
+        from tests.test_s3p_song import s3p
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            music, sound, cache = root/'data/music', root/'data/sound', root/'worker'
+            for path in (music,sound,cache):
+                path.mkdir(parents=True)
+            (music/'song.wav').write_bytes(pcm(0,2*RATE))
+            chart = music/'song_3e.vox'
+            chart.write_text(VOX.replace('001,02,00 48 2','') + """#TRACK1
+001,02,00 0.50 1 0 6
+001,02,00 0.52 2 0 6
+#END
+#TRACK8
+001,03,00 1 1 0 6
+001,03,00 0 2 0 6
+#END
+""")
+            (sound/'sys_sd_shotfx.2dx').write_bytes(two_tracks(pcm(5000),pcm(-5000)))
+            turns = sound/'sys_sd_virtical.2dx'
+            with patch('iidxviewer.preview_cache.ROOT',root/'cache'):
+                svc = ResourceService(cache)
+                try:
+                    svc.open(chart)
+                    query = dict(method='prepare_song',chart=3)
+
+                    def check(left,right):
+                        reply = svc.dispatch(query)
+                        self.assertEqual(reply['effects'],2)
+                        with wave.open(reply['path'],'rb') as data:
+                            samples = np.frombuffer(data.readframes(2*RATE),dtype='<i2').reshape(-1,2)
+                        for t,value in ((RATE//2,left),(RATE,right)):
+                            self.assertEqual(samples[t-1,0],0)
+                            self.assertAlmostEqual(samples[t,0],.7*value,delta=1)
+                        return Path(reply['path']).read_bytes()
+
+                    check(5000,-5000)
+                    turns.write_bytes(two_tracks(pcm(10000),pcm(-7000)))
+                    wet = check(10000,-7000)
+                    target = root/'with-turns.wav'
+                    svc.dispatch(dict(query,method='export_song',target=str(target)))
+                    self.assertEqual(wet,target.read_bytes())
+                    dry = svc.dispatch(dict(query,sdvx_fx=False))
+                    missed = svc.dispatch(dict(query,sdvx_run=dict(mode='custom',weights=[0,0,0,100])))
+                    self.assertEqual(missed['effects'],0)
+                    self.assertEqual(Path(dry['path']).read_bytes(),Path(missed['path']).read_bytes())
+                    turns.write_bytes(b'S3P0')
+                    check(5000,-5000)
+                    # On a partial S3P, use the first sample with its own gain
+                    # and fall back for the second slot only.
+                    (sound/'ver5').mkdir()
+                    sample = bytearray(s3p(pcm(12000)))
+                    offset, = struct.unpack_from('<I',sample,8)
+                    struct.pack_into('<h',sample,offset+20,-6*256)
+                    (sound/'ver5/virtical_shot.s3p').write_bytes(sample)
+                    check(12000 * 10**(-6/20),-5000)
+                finally:
+                    svc.close()
+
+    def test_vol_restarts_do_not_cause_phantom_turns(self):
+        from iidxviewer.sdvx import laser_control, RATE
+        from iidxviewer.sdvx_run import chain_events
+        chart = Chart(VOX + """#TRACK1
+001,01,00 0 1 0 6
+001,01,00 1 1 0 6
+001,02,00 1 2 0 6
+001,03,00 1 1 0 6
+001,03,00 0 2 0 6
+#END
+""")
+        # The first incoming head supersedes an orphan, the last turn is past EOF.
+        self.assertFalse(laser_control(chart,RATE)[-1])
+        self.assertEqual(laser_control(chart,2*RATE)[-1],{(RATE,0)})
+        self.assertEqual(chain_events(chart,[]).count((0,6,False)),1)
+
     def test_missed_fx_preserves_the_song_and_resumes_on_the_next_good_tick(self):
         import numpy as np
         from iidxviewer.sdvx import apply_timeline, RATE

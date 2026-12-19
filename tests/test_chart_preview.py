@@ -43,6 +43,23 @@ class ChartPreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '没有可预览'):
             iidx_timeline(chart_file([(0,7,0,1)]), 1, '12_test/song.2dx')
 
+    def test_sampled_fx_taps_keep_the_bt_hold_and_sheet_coordinates(self):
+        chart = Chart(VOX + """#TRACK6
+001,01,00 96 0
+#END
+#TRACK7
+001,01,00 0 0
+001,02,00 0 3
+001,03,00 0 255
+#END
+""")
+        live = vox_timeline(chart)
+        self.assertEqual(live['fx_sounds'],[[],[.5]])
+        self.assertEqual(live['notes'],[(0,0,5),(0,1,3),(.5,.5,5),(.5,1,4),(1,1,5)])
+        sheet = vox_timeline(chart,static=True)
+        self.assertEqual(sheet['notes'],live['notes'])
+        self.assertNotIn('fx_sounds',sheet)
+
     def test_wide_vol_uses_the_same_span_for_curves_slams_and_release(self):
         from iidxviewer.chart_sheet import Sheet
         track = """#TRACK1

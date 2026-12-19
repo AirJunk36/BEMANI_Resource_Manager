@@ -87,6 +87,10 @@ class Laser:
     roll_length: int = 0
     scale: float = 1.
 
+    def connects(self, following):
+        # A new head also breaks the path when the preceding tail flag is absent.
+        return not (self.flag & 2 or following.flag & 1)
+
     @property
     def lane_x(self):
         # Only the displayed ribbon expands. Audio and tilt use position.
@@ -240,7 +244,7 @@ class Chart:
         start = votes = 0
         for i,p in enumerate(points):
             votes += p.scale == 2
-            if not p.flag & 2 and i+1 < len(points) and not points[i+1].flag & 1:
+            if i+1 < len(points) and p.connects(points[i+1]):
                 continue
             count = i+1-start
             channel = ranges[2*votes >= count]

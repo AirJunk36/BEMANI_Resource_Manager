@@ -21,12 +21,15 @@ def data_directory(path):
     return None
 
 
-def sample_bank(path):
+def sample_banks(path):
+    """FX chips and VOL slams have separate mixer banks, including on older HDDs."""
     root = data_directory(path)
-    if root:
-        return next((p for name in ('ver5/general_sampler.s3p','sys_sd_shotfx.2dx')
-                     if (p := root/'sound'/name).is_file()), None)
-    return None
+    if not root:
+        return None, None
+    def find(*names):
+        return next((p for name in names if (p := root/'sound'/name).is_file()), None)
+    return (find('ver5/general_sampler.s3p', 'sys_sd_shotfx.2dx'),
+            find('ver5/virtical_shot.s3p', 'sys_sd_virtical.2dx'))
 
 
 def song_info(source, external=None):
@@ -64,11 +67,14 @@ def laser_control(chart, frames, misses=None):
     slams = set()
     for lane, points in enumerate(chart.lasers):
         for a,b in zip(points,points[1:]):
-            if a.flag & 2:
+            if not a.connects(b):
                 continue
             if a.tick == b.tick:
-                if abs(a.position-b.position) >= .04 and not missed(misses,6+lane,chart.seconds(a.tick)):
-                    slams.add((sample_position(chart,a.tick,frames),lane))
+                # Use the same edge as the ribbon, even for a short turn.
+                if a.position != b.position and not missed(misses,6+lane,chart.seconds(a.tick)):
+                    start = sample_position(chart,a.tick,frames)
+                    if start < frames:
+                        slams.add((start,lane))
                 continue
             start = sample_position(chart,a.tick,frames)
             stop = sample_position(chart,b.tick,frames)
@@ -89,7 +95,50 @@ def laser_control(chart, frames, misses=None):
     return step, value, indices, slams
 
 
-def apply_timeline(chart, audio, cache, bank, misses=None):
+def _mix_shots(audio, cache, bank, slam_bank, shots):
+    # Slots 0 and 1 are VOL. Keep only unresolved slots for the general
+    # sampler so missing or damaged optional samples never double a hit.
+    pending = {}
+    for start,index in sorted(shots):
+        if start < len(audio):
+            pending.setdefault(index,[]).append(start)
+    applied = 0
+    for kind,source in (('vol',slam_bank),('shot',bank)):
+        if not source or not pending:
+            continue
+        slots = [i for i in pending if kind == 'shot' or i < 2]
+        if not slots:
+            continue
+        try:
+            data = source.read_bytes()
+            tracks = audio_assets(data,source.name)
+        except (OSError,ValueError,struct.error):
+            continue
+        for index in slots:
+            if index >= len(tracks):
+                continue
+            try:
+                path, size = decode_sample(tracks[index].read(),cache,f'{kind}-{index}')
+            except (ValueError,struct.error):
+                continue
+            if not size:
+                continue
+            pcm = np.fromfile(path,dtype='<f4').reshape(-1,2)
+            gain = .7
+            if data[:4] == b'S3P0':
+                offset, length = struct.unpack_from('<II',data,8+8*index)
+                if length >= 24 and data[offset:offset+4] == b'S3V0':
+                    db = struct.unpack_from('<h',data,offset+20)[0]/256
+                    gain *= 10**(max(-48,min(12,db))/20)
+            pcm *= gain
+            for start in pending.pop(index):
+                stop = min(len(audio),start+len(pcm))
+                audio[start:stop] += pcm[:stop-start]
+                applied += 1
+    return applied, pending
+
+
+def apply_timeline(chart, audio, cache, bank, misses=None, slam_bank=None):
     size = len(audio)
     if misses and all(edges == [0.] for edges in misses):
         return 0, []
@@ -99,7 +148,7 @@ def apply_timeline(chart, audio, cache, bank, misses=None):
     spans = []
     if misses and chart.auto:
         spans = [(a.tick,b.tick,lane) for lane,points in enumerate(chart.lasers,6)
-                 for a,b in zip(points,points[1:]) if not (a.flag & 2) and b.tick > a.tick]
+                 for a,b in zip(points,points[1:]) if a.connects(b) and b.tick > a.tick]
     holds, gates, chips = {}, {}, set()
     for lane,track in enumerate(getattr(chart,'fx_tracks',None) or [chart.fx],4):
         for at,length,slot in track:
@@ -177,29 +226,13 @@ def apply_timeline(chart, audio, cache, bank, misses=None):
         definition = chart.filters[index-1] if 0 < index <= len(chart.filters) else None
         laser_filter(audio[start:stop],curve,definition)
         applied += 1
-    shots = chips | slams
-    if shots and bank is not None:
-        data = bank.read_bytes()
-        tracks = audio_assets(data,bank.name)
-        for index in sorted({i for _,i in shots}):
-            if index >= len(tracks):
-                skipped.add(index)
-                continue
-            path, _ = decode_sample(tracks[index].read(),cache,f'shot-{index}')
-            pcm = np.fromfile(path,dtype='<f4').reshape(-1,2)
-            gain = .7
-            if data[:4] == b'S3P0':
-                offset, length = struct.unpack_from('<II',data,8+8*index)
-                if length >= 24 and data[offset:offset+4] == b'S3V0':
-                    db = struct.unpack_from('<h',data,offset+20)[0]/256
-                    gain *= 10**(max(-48,min(12,db))/20)
-            for start,_ in sorted(event for event in shots if event[1] == index):
-                stop = min(size,start+len(pcm))
-                audio[start:stop] += pcm[:stop-start] * gain
-                applied += 1
+    mixed, missing = _mix_shots(audio,cache,bank,slam_bank,chips | slams)
+    applied += mixed
     warnings = []
-    if shots and bank is None:
+    if missing and bank is None:
         warnings.append('未找到 SDVX 游戏音效包，未混入触发音效')
+    else:
+        skipped.update(missing)
     if skipped:
         warnings.append('部分 SDVX 效果未识别')
     return applied,warnings
@@ -390,7 +423,7 @@ def decode_music(audio, chart, folder):
     return best
 
 
-def render(audio, chart_path, target, cache, fx=True, bank=None, run=None):
+def render(audio, chart_path, target, cache, fx=True, bank=None, run=None, slam_bank=None):
     chart = read_chart(chart_path)
     with tempfile.TemporaryDirectory(prefix='sdvx-',dir=cache) as directory:
         folder = Path(directory)
@@ -399,7 +432,7 @@ def render(audio, chart_path, target, cache, fx=True, bank=None, run=None):
         if not len(pcm):
             raise ValueError('SDVX 主音频为空')
         misses = preview_run(dict(run,chart=chart_path))['misses'] if fx and run else None
-        applied,warnings = apply_timeline(chart,pcm,folder,bank,misses) if fx else (0,[])
+        applied,warnings = apply_timeline(chart,pcm,folder,bank,misses,slam_bank) if fx else (0,[])
         block = RATE*4
         peak = max(1,max(float(np.max(np.abs(pcm[i:i+block]))) for i in range(0,len(pcm),block)))
         with Path(target).open('xb') as stream:

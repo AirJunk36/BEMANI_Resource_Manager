@@ -538,7 +538,7 @@ def read_skin(audio, cache, version=0, atlases=None, *, turns=False):
         'lane_00': ('lane',),
         'game_lane': ('line_01_shou',),
         'heavenly_monitor': ('hantei_line01',),
-        'game_notes': ('notes_BT_chip', 'notes_BT_onFX', 'notes_FX_chip', 'notes_BT_long_st', 'notes_FX_long_st',
+        'game_notes': ('notes_BT_chip', 'notes_BT_onFX', 'notes_FX_chip', 'notes_FX_sound', 'notes_BT_long_st', 'notes_FX_long_st',
                        'notes_FX_long_end', 'notes_BT_long_offlp', 'notes_FX_long_offlp',
                        'notes_BT_long_lp', 'notes_FX_long_lp', 'notes_BT_long_onlp', 'notes_FX_long_onlp',
                        *(f'notes_AD_{i:02}_{k}' for i in range(4) for k in ('h_lp','h_on','w_lp','w_on','stL','stR'))),

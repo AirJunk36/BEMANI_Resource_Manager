@@ -64,7 +64,7 @@ class ResourceService:
     def prepare_song(self, request):
         from .song import export_song
         from . import preview_cache
-        from .sdvx import render_input, render, sample_bank
+        from .sdvx import render_input, render, sample_banks
         context = request.get('context_path') or self.original_path
         sdvx = render_input(context, request)
         chart_path = request.get('chart_path')
@@ -83,8 +83,9 @@ class ResourceService:
                 if sdvx:
                     source, chart = sdvx
                     audio = self.editor.path(source.audio) if Path(context) != source.audio else self.package.path
-                    reply = render(audio,chart,target,self.cache,request.get('sdvx_fx',True),
-                                   sample_bank(source.audio),request.get('sdvx_run'))
+                    fx = request.get('sdvx_fx',True)
+                    bank, slams = sample_banks(source.audio) if fx else (None,None)
+                    reply = render(audio,chart,target,self.cache,fx,bank,request.get('sdvx_run'),slam_bank=slams)
                 else:
                     reply = export_song(self.package,context,target,self.cache,request.get('bank'),int(request['chart']),chart_path)
                 preview_cache.put(shared,reply)
@@ -191,7 +192,7 @@ class ResourceService:
         import hashlib
         from .song import source
         from .preview_cache import key
-        from .sdvx import render_input, sample_bank
+        from .sdvx import render_input, sample_banks
         context=request.get('context_path') or self.original_path
         files=[self.package.path,*self.package.source_files]
         files.extend(options[name] for name in ['bga_path','layer_path'] if options and options.get(name))
@@ -199,8 +200,8 @@ class ResourceService:
             game, chart = sdvx
             fx = request.get('sdvx_fx',True)
             files.extend([chart,self.editor.path(game.audio)])
-            if fx and (bank := sample_bank(game.audio)):
-                files.append(bank)
+            if fx:
+                files.extend(bank for bank in sample_banks(game.audio) if bank is not None)
             return key(kind,files,['sdvx-judged',str(context),fx,request.get('sdvx_run') if fx else None,options,stamps])
         chart = int(request['chart'])
         _, chosen, data = source(self.package, context, request.get('bank'), request.get('chart_path'), chart=chart)

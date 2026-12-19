@@ -65,6 +65,7 @@ final class ChartTimeline: Decodable {
     var home: URL?
     weak var skinCore: Backend?
     let notes, lasers: ChartTrack
+    let fxSounds: [Set<Double>]
     let laserStarts: [[Double]]
     let laserEnds: [[[Double]]]
     let vox: String?
@@ -87,7 +88,7 @@ final class ChartTimeline: Decodable {
     var modes: [ChartTuning.Mode] { sdvx ? [.lane,.direct] : [.normal,.floating,.classic] }
     var sides: [ChartTuning.Side] { layout == "dp" ? [.left,.both,.right] : [.left,.right] }
 
-    private enum Key: String, CodingKey { case layout, stage, vox, notes, lasers, chain, laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", tailBars = "tail_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
+    private enum Key: String, CodingKey { case layout, stage, vox, notes, lasers, chain, fxSounds = "fx_sounds", laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", tailBars = "tail_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: Key.self)
         layout = try data.decode(String.self, forKey: .layout)
@@ -96,6 +97,7 @@ final class ChartTimeline: Decodable {
         lasers = ChartTrack(try data.decode([[Double]].self, forKey: .lasers))
         vox = try data.decodeIfPresent(String.self,forKey:.vox)
         chain = try data.decodeIfPresent([Double].self,forKey:.chain) ?? []
+        fxSounds = try data.decodeIfPresent([Set<Double>].self,forKey:.fxSounds) ?? []
         laserEnds = try data.decodeIfPresent([[[Double]]].self,forKey:.laserEnds) ?? []
         laserStarts = try data.decodeIfPresent([[Double]].self,forKey:.laserStarts) ?? []
         bars = try data.decode([Double].self, forKey: .bars)
@@ -125,10 +127,15 @@ final class ChartTimeline: Decodable {
         let slope = (y-x)/(b-a)
         return (lo,hi, x+(lo-a)*slope, y-(b-hi)*slope)
     }
-    static let laserFadeHeight = 0.06
-    static func laserEntry(_ progress:Double) -> Double {
-        let t = min(1,max(0,progress))
-        return t*t*(3-2*t)
+    // The start plate extends 0.1 along the road, not one beam width on
+    // screen. Project its endpoints. Limit the near end at the camera pole.
+    static func laserTip(row: Double, height: Double, far: Double, radius: Double) -> (length: Double, alpha: Double) {
+        let d = max(0.001,far+(1-far)*row/height)
+        let projected = 0.1*height*d*d / max(0.001,far-0.1*(1-far)*d)
+        // row/(height*d) is the fraction travelled in chart space. Only
+        // the leading marker and the first turn need sub-frame coverage.
+        let t = min(1,max(0,row/(0.05*height*d)))
+        return (min(2*radius*d,projected),t*t*(3-2*t))
     }
     // A held laser alternates ON and LP every 50 ms across the whole chain.
     // Phase-lock to chart time for deterministic pause, seek and movie frames.
@@ -473,14 +480,6 @@ final class ChartCanvas: NSView {
     // Reuse one bitmap and apply the camera only to the final image.
     private var laserPlane: CGContext?
     private static let laserHalfWidth = 0.0925
-    // Ease only the VOL plane. The rail and notes stay opaque at the horizon.
-    private static let laserEntry: CGGradient? = {
-        let samples = (0...16).flatMap { i -> [CGFloat] in
-            [1,ChartTimeline.laserEntry(Double(i)/16)]
-        }
-        return CGGradient(colorSpace:CGColorSpaceCreateDeviceGray(),colorComponents:samples,
-                          locations:nil,count:17)
-    }()
     private func beginLasers(in target: CGContext, center: Double, width: Double, height: Double)
         -> (context: CGContext, rect: CGRect)? {
         let transform = target.ctm
@@ -1009,6 +1008,19 @@ final class ChartCanvas: NSView {
         }
         let notes = data.notes.visible(from:start,to:end)
         let size = min(9,max(3.5,height*0.016))
+        // Scan FX intervals once while drawing foreground BT chips. Both
+        // sides use the displayed lane, including with a custom BT order.
+        var fxIndex = notes.startIndex
+        var fxLeft = -1.0, fxRight = -1.0
+        func overFX(_ time: Double, _ col: Int) -> Bool {
+            while fxIndex < notes.endIndex, notes[fxIndex][0] <= time+0.0005 {
+                let other = notes[fxIndex]
+                if other[2] == 4 { fxLeft = max(fxLeft,other[1]) }
+                if other[2] == 5 { fxRight = max(fxRight,other[1]) }
+                fxIndex += 1
+            }
+            return (col < 2 ? fxLeft : fxRight) >= time-0.0005
+        }
         func drawNote(_ event: [Double], fx: Bool) {
             let lane = Int(event[2]), col = fx ? (lane-4)*2 : slots[lane]
             guard col >= 0 else { return }
@@ -1033,12 +1045,14 @@ final class ChartCanvas: NSView {
             if head < top-size || tail > noteBottom+size { return }
             func cap(_ row: Double, tailCap: Bool = false) {
                 let h = max(2,(fx ? size*1.3 : size) * depth(row))
-                let stacked = !fx && sdvx && !hold && notes.contains { other in
-                    Int(other[2]) == 4+col/2 && other[0] <= event[0]+0.0005 && other[1] >= event[0]-0.0005
-                }
                 let chip = fx ? "notes_FX_chip" : "notes_BT_chip"
-                let key = tailCap ? "notes_FX_long_end" : hold ? (fx ? "notes_FX_long_st" : "notes_BT_long_st") :
-                    (stacked ? "notes_BT_onFX" : chip)
+                let key: String
+                if tailCap { key = "notes_FX_long_end" }
+                else if hold { key = fx ? "notes_FX_long_st" : "notes_BT_long_st" }
+                else if fx {
+                    let sampled = data.fxSounds.indices.contains(lane-4) && data.fxSounds[lane-4].contains(event[0])
+                    key = sampled ? "notes_FX_sound" : chip
+                } else { key = sdvx && overFX(event[0],col) ? "notes_BT_onFX" : chip }
                 if tailCap && skin != nil && (!fx || skin?[key] == nil) { return }
                 if let sprite = skin?[key] ?? skin?[chip] {
                     let w = project(b,row)-project(a,row)
@@ -1076,15 +1090,20 @@ final class ChartCanvas: NSView {
             if !sdvx || !down || (hold && head <= noteBottom) { cap(head) }
         }
         if sdvx {
-            for note in notes where note[2] >= 4 && note[1] >= start { drawNote(note,fx:true) }
+            // A chip crosses the full width of a held lane. Keep BT chips
+            // above their FX backing plate even at a hold's first/last tick.
+            for hold in [true,false] {
+                for note in notes where note[1] >= start && note[2] >= 4 && (note[1] > note[0]) == hold { drawNote(note,fx:true) }
+                for note in notes where note[1] >= start && note[2] < 4 && (note[1] > note[0]) == hold { drawNote(note,fx:false) }
+            }
+        } else {
+            for note in notes where note[1] >= start { drawNote(note,fx:false) }
         }
-        for note in notes where (!sdvx || note[2] < 4) && note[1] >= start { drawNote(note,fx:false) }
         if sdvx && !segments.isEmpty {
             // Rasterize both lasers on one pixel grid. ScaX can exceed 2:
             // size the off-lane surface to the visible portrait after rotation.
             let radius = width * (skin?["notes_AD_00_h_lp"] == nil ? 0.0625 : Self.laserHalfWidth)
             let extent = 2*max(center-visible.minX,visible.maxX-center)
-            let ramp = height*ChartTimeline.laserFadeHeight
             let plane = beginLasers(in:ctx,center:center,width:outside ? extent : min(extent,width*wideDepth),height:noteBottom)
             if let plane { ctx = plane.context }
             ctx.saveGState()
@@ -1109,11 +1128,16 @@ final class ChartCanvas: NSView {
                 func chain(_ time:Double, ending:Bool) -> Int {
                     lowerBound(heads.count) { ending ? heads[$0] >= time : heads[$0] > time }
                 }
-                var joints = [Double:(y:Double,h:Double,chain:Int)]()
+                func footprint(_ row: Double) -> (length: Double, alpha: Double) {
+                    ChartTimeline.laserTip(row:row,height:height,far:farRatio,radius:radius)
+                }
+                var joints = [Double:(y:Double,h:Double,chain:Int,alpha:Double)]()
                 for s in segments where Int(s[2]) == side && s[0] == s[1] {
                     let row = y(s[0])
                     guard row >= -radius*3, row <= noteBottom+radius*3 else { continue }
-                    joints[s[0]] = (row,max(2,radius * depth(row) * 0.825),chain(s[0],ending:false))
+                    let tip = footprint(row)
+                    let half = min(radius*depth(row)*0.825,tip.length/2)
+                    joints[s[0]] = (row,max(0.01,half*tip.alpha),chain(s[0],ending:false),tip.alpha)
                 }
                 // Ease the entire approach into the turn. Moving only the
                 // last subdivision can invert a short segment on tight curves.
@@ -1147,19 +1171,27 @@ final class ChartCanvas: NSView {
                     let instant = segment[0] == segment[1]
                     let first = lowerBound(heads.count) { heads[$0] >= segment[0] }
                     let head = first < heads.count && heads[first] == segment[0]
-                    let h = joints[segment[0]]?.h ?? 0
-                    let tip = instant ? h*2.45 : 0
-                    // The tag extends below the head. Its opacity follows the
-                    // head itself, even on a slam which starts at the horizon.
-                    let entry = head || instant ? ChartTimeline.laserEntry(a/ramp) : 1
+                    let turn = instant ? joints[segment[0]] : nil
+                    let h = turn?.h ?? 0, tip = h*2.45
+                    let entry = turn?.alpha ?? 1
                     if head, segment[0] > position, segment[0] != lastMarker,
                        let marker = skin?[prefix + (side == 0 ? "_stL" : "_stR")] {
                         lastMarker = segment[0]
-                        let row = a+tip, half = radius*depth(row)
-                        texture(marker,CGRect(x:project(x0,row)-half,y:row-half*0.08,
-                                              width:half*2,height:half*1.98),opacity:entry)
+                        let row = a+tip, plate = footprint(row)
+                        let bottom = row+plate.length, half = radius*depth((row+bottom)/2)
+                        // Shear towards the vanishing point so wide leads stay
+                        // attached even when the start is outside the track.
+                        if plate.length > 0 {
+                            let slope = (x0-center)*(1-farRatio)/height
+                            ctx.saveGState()
+                            ctx.concatenate(CGAffineTransform(a:1,b:0,c:slope,d:1,tx:project(x0,0),ty:0))
+                            texture(marker,CGRect(x:-half,y:row-plate.length*0.04,width:2*half,height:plate.length),
+                                    opacity:turn?.alpha ?? plate.alpha)
+                            ctx.restoreGState()
+                        }
                     }
                     if instant {
+                        guard h > 0, entry > 0 else { continue }
                         let last = lowerBound(ends.count) { ends[$0][0] >= segment[0] }
                         let tail = last < ends.count && ends[last][0] == segment[0]
                         if let image = (current ? activeImage : nil) ?? ribbonImage {
@@ -1167,7 +1199,7 @@ final class ChartCanvas: NSView {
                                 band(image,a+h,a+tip,project(x0,a+h),project(x0,a+tip),radius,entry)
                             }
                             if tail {
-                                band(image,a-tip,a-h,project(x1,a-tip),project(x1,a-h),radius,1)
+                                band(image,a-tip,a-h,project(x1,a-tip),project(x1,a-h),radius,entry)
                             }
                         }
                         let lo = min(x0,x1)-radius, hi = max(x0,x1)+radius
@@ -1245,12 +1277,6 @@ final class ChartCanvas: NSView {
             }
             ctx.restoreGState()
             if let plane {
-                if let gradient = Self.laserEntry {
-                    ctx.setBlendMode(.destinationIn)
-                    ctx.setAlpha(1)
-                    ctx.clip(to:CGRect(x:plane.rect.minX,y:0,width:plane.rect.width,height:ramp))
-                    ctx.drawLinearGradient(gradient,start:.zero,end:CGPoint(x:0,y:ramp),options:[])
-                }
                 ctx = destination
                 plane.context.restoreGState()
                 if let image = plane.context.makeImage() {

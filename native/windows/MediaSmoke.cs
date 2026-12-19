@@ -182,10 +182,15 @@ public sealed partial class MainWindow
         foreach (var (t,state) in new[]{(1.049,1),(1.05,0),(1.10,1),(1.075,0)})
             if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
                 throw new Exception("SDVX held laser phase or miss state mismatch");
-        if (ChartSurface.LaserEntry(-.5)!=0 || ChartSurface.LaserEntry(.25)!=.15625 ||
-            ChartSurface.LaserEntry(.5)!=.5 || ChartSurface.LaserEntry(.75)!=.84375 ||
-            ChartSurface.LaserEntry(1.5)!=1)
-            throw new Exception("SDVX laser entry opacity mismatch");
+        foreach (double far in new[] {.17,1,1.9})
+        foreach (double p in new[] {0,.025,.05,.15}) {
+            var tip=ChartSurface.LaserTip(800*p*far/(1-p*(1-far)),800,far,60);
+            double expected=p==0 ? 0 : p<.05 ? .5 : 1;
+            if (Math.Abs(tip.Alpha-expected)>1e-9 || tip.Length<=0)
+                throw new Exception("SDVX laser entry projection mismatch");
+        }
+        if (Math.Abs(ChartSurface.LaserTip(0,800,.17,60).Length-800*.017/.917)>1e-8)
+            throw new Exception("SDVX marker position mismatch");
         double[] sweep=[0,6,0,1,0];
         if (ChartTimeline.VisibleLaser(sweep,-1,2.25)!=(0,2.25,1,.625) ||
             ChartTimeline.VisibleLaser(sweep,1.5,4.5)!=(1.5,4.5,.75,.25) ||
