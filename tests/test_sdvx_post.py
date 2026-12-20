@@ -1,5 +1,6 @@
 """SDVX post movies, capture geometry and repeatability after a seek."""
 from contextlib import closing
+import math
 import os
 from pathlib import Path
 import struct
@@ -142,6 +143,46 @@ class PostMovieTests(unittest.TestCase):
         glass.whole = 0
         glass.layers[0] = (True,*glass.layers[0][1:])
         self.assertTrue(np.array_equal(result(2.12)[:,:90],raw[:,:90]))
+
+    def test_clipped_bullet_holes_match_full_height_capture(self):
+        frame = QImage(181,321,QImage.Format.Format_ARGB32_Premultiplied)
+        raw = np.frombuffer(frame.bits(),np.uint32).reshape(321,181)
+        raw[:] = np.arange(raw.size,dtype=np.uint32).reshape(raw.shape) | 0xff000000
+        glass = Glass()
+        glass.layers = [(False,((0,0),(620,30),(450,462),(0,411)),(1,0,0,1,0,0),1),
+                        (False,((720,90),(1100,0),(1040,954),(812,680)),(1,0,0,1,0,0),.7)]
+        for t in (95.25,98.75,116.33):
+            glass.whole = 0.
+            holes = glass.compose(frame.copy(),t,32768)
+            glass.whole = 1.
+            full = glass.compose(frame.copy(),t,32768)
+            self.assertTrue(np.array_equal(pixels(holes),pixels(full)))
+            self.assertTrue(pixels(holes)[120,:,3].any())
+            self.assertFalse(pixels(holes)[162:,:,3].any())
+
+    def test_shake_and_chroma_sample_original_pixels_at_clamped_coordinates(self):
+        fx = PostEffects(Chart(VOX+"""#POSTEFFECT
+001,01,00 2 0 RandomShake 0 0 none 0 33
+001,01,00 2 0 ChromaticAbberation 0 0 Strength 0 0.025
+#END
+"""))
+        w,h = 181,97
+        frame = QImage(w,h,QImage.Format.Format_ARGB32_Premultiplied)
+        raw = np.frombuffer(frame.bits(),np.uint8).reshape(h,w,4)
+        raw[:] = np.random.default_rng(31).integers(256,size=raw.shape,dtype=np.uint8)
+        np.minimum(raw[...,:3],raw[...,3:],out=raw[...,:3])
+        x,y = np.arange(w),np.arange(h)[:,None]
+        spread = np.rint((x-(w-1)/2)*.025).astype(int)
+        for tick in (0,1,2,5,9):
+            angle = tick*2.39996323
+            xx = x+round(math.sin(angle)*33*w/1080)
+            yy = (y+round(math.cos(angle*1.73)*33*w/1080)).clip(0,h-1)
+            expected = raw[yy,xx.clip(0,w-1)]
+            for channel,source in ((0,xx-spread),(2,xx+spread)):
+                expected[...,channel] = np.minimum(raw[yy,source.clip(0,w-1),channel],expected[...,3])
+            sample = frame.copy()
+            fx.apply(sample,tick/60)
+            self.assertTrue(np.array_equal(pixels(sample),expected),tick)
 
     def test_filter_preserves_premultiplied_channels_after_resize(self):
         fx = PostEffects(Chart(VOX+"""#POSTEFFECT

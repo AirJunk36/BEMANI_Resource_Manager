@@ -378,11 +378,10 @@ class CameraTests(unittest.TestCase):
         for camera in ('','#SPCONTROLER\n001,01,00 CAM_RotX 2 12 0 -1\n#END\n'):
             original = vox_timeline(Chart(VOX+camera))
             data = vox_timeline(Chart(VOX+camera+cues))
-            start,end,hold,_,rails = data['blackouts'][0]
+            start,end,hold,_ = data['blackouts'][0]
             self.assertEqual(start,original['play_end'])
             self.assertGreater(end,start)
             self.assertGreater(hold,start+60)
-            self.assertEqual(rails,1)
             for key in ('chain','clock','bars','notes','camera'):
                 self.assertEqual(original[key],data[key])
             self.assertNotIn('blackouts',vox_timeline(Chart(VOX+camera+cues.replace('PILICA_OUT','PILICA_LAST'))))
@@ -431,6 +430,33 @@ class BackgroundPlaybackTests(unittest.TestCase):
     @staticmethod
     def child(parent,name):
         return next(c for c in parent.children.values() if c.name==name)
+
+    def test_mixxion_continuous_loop_matches_direct_seek(self):
+        from PySide6.QtCore import QRect
+        stage = self.stage_for(1767,'gmbg_diver_mixx')
+        def top(tick):
+            return stage.bg._frame(QRect(0,0,180,320),'bg_top',tick/60,'in2')
+        top(99)
+        player = stage.bg.clips['bg_top'].drawing.scene.playback
+        root = player.root
+        across = top(100).copy()
+        self.assertIs(player.root,root)
+        self.assertEqual(root.frame,290)
+        top(55)
+        self.assertIsNot(player.root,root)
+        self.assertEqual(top(100),across)
+
+    def test_saihate_final_sky_keeps_both_clear_tracks_after_seek(self):
+        stage = self.stage_for(2406,'gmbg_vn26_game')
+        def tracks(t):
+            stage.render(t)
+            root = stage.bg.clips['bg_clea_all'].drawing.scene.playback.root
+            return tuple(self.child(root,key).frame for key in ('usr_clea','usr_clea2'))
+        late = tracks(119.61)
+        self.assertTrue(all(f >= 360 for f in late))
+        self.assertNotEqual(tracks(120.18),late)
+        self.assertTrue(all(f < 300 for f in tracks(87)))
+        self.assertEqual(tracks(119.61),late)
 
     def test_eclipse_stops_until_the_next_cue_and_controls_each_sprite(self):
         stage = self.stage_for(2161,'gmbg_bpls3_dream')

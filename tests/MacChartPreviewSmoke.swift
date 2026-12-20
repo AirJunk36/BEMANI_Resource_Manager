@@ -207,10 +207,10 @@ struct MacChartPreviewSmoke {
         // A full-width six-beat diagonal can cross both clipping planes.
         let sweep = [0.0,6,0,1,0]
         for far in [0.17,1.0,1.9] {
-            for p in [0.0,0.025,0.05,0.15] {
+            for p in [0.0,0.045,0.09,0.135,0.18,0.35] {
                 let row = 800*p*far/(1-p*(1-far))
                 let tip = ChartTimeline.laserTip(row:row,height:800,far:far,radius:60)
-                let expected = p == 0 ? 0.0 : p < 0.05 ? 0.5 : 1.0
+                let expected = p == 0 ? 0.0 : p <= 0.045 ? 0.15625 : p <= 0.09 ? 0.5 : p <= 0.135 ? 0.84375 : 1.0
                 precondition(abs(tip.alpha-expected) < 1e-9 && tip.length > 0)
             }
         }

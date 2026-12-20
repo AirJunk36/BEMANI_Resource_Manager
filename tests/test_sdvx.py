@@ -129,7 +129,7 @@ class SDVXTests(unittest.TestCase):
                             samples = np.frombuffer(data.readframes(2*RATE),dtype='<i2').reshape(-1,2)
                         for t,value in ((RATE//2,left),(RATE,right)):
                             self.assertEqual(samples[t-1,0],0)
-                            self.assertAlmostEqual(samples[t,0],.7*value,delta=1)
+                            self.assertAlmostEqual(samples[t,0],value,delta=1)
                         return Path(reply['path']).read_bytes()
 
                     check(5000,-5000)
@@ -154,6 +154,18 @@ class SDVXTests(unittest.TestCase):
                     check(12000 * 10**(-6/20),-5000)
                 finally:
                     svc.close()
+
+    def test_two_turns_and_fx_chip_keep_their_own_gain(self):
+        import numpy as np
+        from iidxviewer.sdvx import _mix_shots
+        from tests.test_s3p_song import s3p
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            bank = cache/'general_sampler.s3p'
+            bank.write_bytes(s3p(pcm(10000),pcm(6000),pcm(20000)))
+            mix = np.zeros((256,2),dtype=np.float32)
+            self.assertEqual(_mix_shots(mix,cache,bank,None,{(0,0),(0,1),(0,2)}),(3,{}))
+            np.testing.assert_allclose(mix*32768,10000+6000+.7*20000,atol=1)
 
     def test_vol_restarts_do_not_cause_phantom_turns(self):
         from iidxviewer.sdvx import laser_control, RATE

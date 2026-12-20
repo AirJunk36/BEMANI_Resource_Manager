@@ -441,11 +441,13 @@ class AfpResolver:
                         for package, texture in self.prepared.get(id(provider), {}).get((kind, name), ()):
                             yield start + tick, package, texture
 
-    def prefetch(self, animation):
-        """Decode only this movie's remaining IFS sprites, never GPU objects."""
+    def prefetch(self, animation, *companions):
+        """Share one decode budget across the movie and its companion layers."""
         self.stop_prefetch()
         remaining = 128 * 1024 * 1024
-        for _, reference, name in sorted(self.texture_order(animation), key=lambda item:item[0]):
+        ordered = (item for anim in (animation,*companions)
+                   for item in sorted(self.texture_order(anim), key=lambda item:item[0]))
+        for _, reference, name in ordered:
             package = reference()
             if package is None or name in package._image_cache or name in package._pending_textures:
                 continue

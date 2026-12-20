@@ -124,7 +124,9 @@ def _mix_shots(audio, cache, bank, slam_bank, shots):
             if not size:
                 continue
             pcm = np.fromfile(path,dtype='<f4').reshape(-1,2)
-            gain = .7
+            # VOL uses 127/127 before sample trim, including slots 0 and 1
+            # when they fall back to the general sampler.
+            gain = 1.0 if index < 2 else .7
             if data[:4] == b'S3P0':
                 offset, length = struct.unpack_from('<II',data,8+8*index)
                 if length >= 24 and data[offset:offset+4] == b'S3V0':

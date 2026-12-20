@@ -428,7 +428,7 @@ def visual_controls(chart, bars, limit, play_end=0.):
         commands = ((t,value) for t,kind,value in cues if kind == 'LIVE2D')
         if play_end and (fade := exit_window(chart,commands,play_end)):
             # Stay transparent throughout the award, including the extra bars.
-            windows.append((*fade,limit+60.,limit+61.,1.))
+            windows.append((*fade,limit+60.,limit+61.))
         if windows:
             result['blackouts'] = windows
         result['cues'] = [dict(time=t, name=name, value=v) for t, name, v in sorted(cues, key=lambda row: row[0])]

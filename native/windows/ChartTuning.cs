@@ -85,14 +85,12 @@ internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][]
         double u=(t-pivot)/(1-pivot);
         return (sign*30*Math.Sin(1.4*Math.PI*u)*(1-u),deck);
     }
-    internal (double Body,double Edges) LaneFade(double time) {
+    internal double LaneFade(double time) {
         if (Blackouts!=null) foreach (var w in Blackouts) {
-            if (time>=w[0] && time<w[3]) {
-                double opacity=Math.Max(0,Math.Max((w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2])));
-                return (opacity,w.Length>4 ? 1-opacity : 0);
-            }
+            if (time>=w[0] && time<w[3])
+                return Math.Max(0,Math.Max((w[1]-time)/(w[1]-w[0]),(time-w[2])/(w[3]-w[2])));
         }
-        return (1,0);
+        return 1;
     }
     public SdvxCameraView View(double time,bool motion,SdvxRun? run=null) {
         if (!motion) return SdvxCameraView.Neutral;

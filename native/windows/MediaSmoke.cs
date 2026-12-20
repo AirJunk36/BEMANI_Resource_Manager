@@ -183,9 +183,9 @@ public sealed partial class MainWindow
             if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
                 throw new Exception("SDVX held laser phase or miss state mismatch");
         foreach (double far in new[] {.17,1,1.9})
-        foreach (double p in new[] {0,.025,.05,.15}) {
+        foreach (double p in new[] {0,.045,.09,.135,.18,.35}) {
             var tip=ChartSurface.LaserTip(800*p*far/(1-p*(1-far)),800,far,60);
-            double expected=p==0 ? 0 : p<.05 ? .5 : 1;
+            double expected=p==0 ? 0 : p<=.045 ? .15625 : p<=.09 ? .5 : p<=.135 ? .84375 : 1;
             if (Math.Abs(tip.Alpha-expected)>1e-9 || tip.Length<=0)
                 throw new Exception("SDVX laser entry projection mismatch");
         }

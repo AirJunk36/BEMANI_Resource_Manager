@@ -71,20 +71,33 @@ class Glass:
         from .scene import contour_path
         output = QImage(scene.size(),QImage.Format.Format_ARGB32_Premultiplied)
         output.fill(Qt.GlobalColor.transparent)
-        distorted = None
         scale = QTransform.fromScale(scene.width()/1080,scene.height()/1920)
+        bounds = output.rect().toRectF()
+        # Bullet holes normally sample only the upper part of the scene.
+        # Keep whole rows starting at zero so the RNG stream is identical
+        # when a hole moves or a second one appears.
+        rows = scene.height() if self.whole else 0
+        layers = []
+        for part in self.layers:
+            if not isinstance(part,tuple):
+                layers.append(part)
+                continue
+            clean, contour, transform, opacity = part
+            path = (QTransform(*transform)*scale).map(contour_path(contour))
+            rect = path.boundingRect().intersected(bounds)
+            if rect.isEmpty() or opacity <= 0:
+                continue
+            if not clean:
+                rows = max(rows,math.ceil(rect.bottom()))
+            layers.append((clean,path,opacity))
+        distorted = _noise(scene,time,strength,rows) if rows else None
         with QPainter(output) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            for part in self.layers:
+            for part in layers:
                 if not isinstance(part,tuple):
                     painter.drawImage(0,0,part)
                     continue
-                clean, contour, transform, opacity = part
-                path = (QTransform(*transform)*scale).map(contour_path(contour))
-                if not path.boundingRect().intersects(output.rect().toRectF()):
-                    continue
-                if not clean and distorted is None:
-                    distorted = _noise(scene,time,strength)
+                clean, path, opacity = part
                 painter.save()
                 painter.setOpacity(opacity)
                 painter.setClipPath(path)
@@ -93,8 +106,6 @@ class Glass:
                 painter.fillRect(output.rect(),Qt.GlobalColor.black)
                 painter.drawImage(0,0,scene if clean else distorted)
                 painter.restore()
-        if self.whole and strength and distorted is None:
-            distorted = _noise(scene,time,strength)
         if self.facets or (self.whole and strength):
             # All offset pieces sample one clean, unmodified capture. Taking a
             # new capture per piece would include other cracks and noise.
@@ -112,28 +123,51 @@ class Glass:
         return output
 
 
-
-def _noise(image, time, strength):
+def _noise(image, time, strength, rows=None):
     """Sample the same row at a different wrapped X for every pixel."""
     if not strength:
         return image
     import numpy as np
     from PySide6.QtGui import QImage
-    w,h = image.width(),image.height()
-    source = np.frombuffer(image.constBits(),np.uint32).reshape(h,-1)[:,:w]
+    w,h = image.width(),image.height() if rows is None else rows
+    source = np.frombuffer(image.constBits(),np.uint32).reshape(image.height(),-1)[:h,:w]
     # WholeNoiseStrength is packed into the two low bytes of a noise
     # texture. Each sample chooses its own displacement and direction.
     packed = min(65535,max(0,int(strength)))
     span = round(w*((packed>>8)+(packed & 255)*.01)/255)
+    if not span:
+        return image
     rng = np.random.default_rng(int(time*60+1e-7))
     shift = rng.integers(0,span+1,(h,w),dtype=np.int16)
     shift = np.where(shift > span//2, -shift, shift)
     shift += np.arange(w, dtype=np.int16)
     shift %= w
-    result = QImage(image.size(), image.format())
+    result = QImage(w,h,image.format())
     dest = np.frombuffer(result.bits(), np.uint32).reshape(h,-1)[:,:w]
     dest[:] = source.ravel()[np.arange(h, dtype=np.int32)[:, None]*w + shift]
     return result
+
+
+def _shift_channels(pixels, spread, dx, dy):
+    """Shift equal-displacement column runs together, with clamped edges."""
+    import numpy as np
+    h,w = pixels.shape[:2]
+    pad = abs(dx)+int(spread[-1])
+    source = np.pad(pixels,((abs(dy),abs(dy)),(pad,pad),(0,0)),mode='edge')
+    source = source[abs(dy)+dy:abs(dy)+dy+h]
+    x = pad+dx
+    if dx or dy:
+        pixels[:] = source[:,x:x+w]
+    if not spread[-1]:
+        return
+    start = 0
+    for end in np.append(np.flatnonzero(np.diff(spread))+1,w):
+        delta = int(spread[start])
+        pixels[:,start:end,0] = source[:,x+start-delta:x+end-delta,0]
+        pixels[:,start:end,2] = source[:,x+start+delta:x+end+delta,2]
+        start = end
+    for channel in (0,2):
+        np.minimum(pixels[...,channel],pixels[...,3],out=pixels[...,channel])
 
 
 class PostEffects:
@@ -165,6 +199,10 @@ class PostEffects:
             except (ValueError, OverflowError):
                 continue
         self.tracks = {key: (sorted(track), track) for key, track in tracks.items()}
+        if 'noise' in self.tracks:
+            # NumPy loads its random module lazily. Pay that cost while
+            # opening the stage, never at the first authored fracture.
+            import numpy.random
         self._geometry = self._shade = None
 
     def value(self, key, time):
@@ -207,24 +245,25 @@ class PostEffects:
             q = frame*2.39996323
             amp = shake*w/1080
             dx, dy = round(math.sin(q)*amp), round(math.cos(q*1.73)*amp)
-            xx = columns+dx
-            if noise:
+            spread = np.rint((columns-(w-1)/2)*chroma).astype(np.int16)
+            if not noise:
+                _shift_channels(pixels,spread[0],dx,dy)
+            else:
                 seed = rows.astype(np.uint32)*1103515245 + (frame*2654435761 & 0xffffffff)
                 stripes = (((seed ^ (seed >> 17)) >> 12) & 255).astype(np.int16)-128
-                xx = xx + np.rint(stripes*(w*.022*noise/128)).astype(np.int16)
-            yy = np.clip(rows+dy,0,h-1)
-            # Gather a complete premultiplied pixel at once, then only
-            # sample the two shifted channels from the unmodified source.
-            offset = yy.astype(np.int32)*w
-            source = pixels.reshape(-1,4)
-            base = source.view(np.uint32).ravel()[offset + np.clip(xx,0,w-1)]
-            if chroma:
-                spread = np.rint((columns-(w-1)/2)*chroma).astype(np.int16)
-                channels = base.view(np.uint8).reshape(h,w,4)
-                for channel, x in ((0,xx-spread), (2,xx+spread)):
-                    sample = source[offset + np.clip(x,0,w-1), channel]
-                    np.minimum(sample, channels[...,3], out=channels[...,channel])
-            pixels.view(np.uint32)[...,0] = base
+                xx = columns + dx + np.rint(stripes*(w*.022*noise/128)).astype(np.int16)
+                yy = np.clip(rows+dy,0,h-1)
+                # Gather a complete premultiplied pixel at once, then only
+                # sample the two shifted channels from the unmodified source.
+                offset = yy.astype(np.int32)*w
+                source = pixels.reshape(-1,4)
+                base = source.view(np.uint32).ravel()[offset + np.clip(xx,0,w-1)]
+                if chroma:
+                    channels = base.view(np.uint8).reshape(h,w,4)
+                    for channel, x in ((0,xx-spread), (2,xx+spread)):
+                        sample = source[offset + np.clip(x,0,w-1), channel]
+                        np.minimum(sample, channels[...,3], out=channels[...,channel])
+                pixels.view(np.uint32)[...,0] = base
         if crt:
             edge = min(1., max(0., self.value('edge', time)))
             scan = min(1., max(0., self.value('scan', time)))

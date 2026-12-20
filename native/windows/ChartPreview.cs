@@ -482,7 +482,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             if (stage.Picture.Opacity!=brightness) stage.Picture.Opacity=brightness;
         }
         if (!Tuning.Display.Immersive) visual=visual with { Hud=0 };
-        var fade=sdvx && Tuning.ChartVisuals ? data.LaneFade(time) : (Body:1d,Edges:0d);
+        var fade=sdvx && Tuning.ChartVisuals ? data.LaneFade(time) : 1d;
         if (force || sdvx) labelOffset.Y=-height*Tuning.Covers[2]/1000d-visual.Hud*28;
         var view=data.View(time,Tuning.TrackMotion,stage.Run);
         double under=0,padding=0,over=0,span=height,offset=0;
@@ -492,7 +492,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             double radians=view.Angle*Math.PI/180,tilt=view.Tilt*Math.PI/180;
             double entrance=Math.Clamp(intro/1.35,0,1);
             span=height*Math.Max(.10,Math.Abs(view.Length))*(1-.14*entrance*entrance);
-            fade.Body*=Math.Min(1,Math.Abs(view.Length)/.10);
+            fade*=Math.Min(1,Math.Abs(view.Length)/.10);
             // Local Y=0 is the neutral horizon. A camera zoom must never
             // carry the turn pivot off screen along with the projected lane.
             double x=portrait.Width/2,middle=portrait.Height/2-highway.Margin.Top;
@@ -501,7 +501,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             double facing=view.Length<0 ? -1 : 1,flip=height*(1-facing);
             var matrix=new Matrix(a,b,-b*facing,a*facing,x+dx-a*x-b*flip,dy-b*x+a*flip);
             if (!camera.Matrix.Equals(matrix)) camera.Matrix=matrix;
-            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,view,visual,fade.Body);
+            stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,view,visual,fade);
             under=stage.HasDeck ? (stage.Skin?["lane_mask"]?.Height ?? 300)*portrait.Width/1080 : portrait.Height*.049;
             // Clip overscan outside the portrait, never at the neutral horizon.
             over=Math.Clamp(height*(data.MaxLaneLength-1),0,Math.Max(0,portrait.Height*1.16-height));
@@ -518,7 +518,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             image.Height=imageHeight;
         }
         int pressed=surface.Render(data,Tuning,notes,lasers,tones,slots,edges,time,sdvx ? view.Far : 1,
-            visual,stage.HasArt && StageReady,stage.Skin,stage.Run,under,width*view.Width,span,offset,fade.Body,fade.Edges,view.Travel);
+            visual,stage.HasArt && StageReady,stage.Skin,stage.Run,under,width*view.Width,span,offset,fade,view.Travel);
         int changedKeys=force ? -1 : pressedKeys^pressed;
         for (int i=0;i<columns.Length;i++) {
             if ((changedKeys&(1<<i))==0) continue;

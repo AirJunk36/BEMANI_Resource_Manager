@@ -1,6 +1,7 @@
 """Stateful movie instances, independent child clocks, and deterministic seeking."""
 import math
 import random
+import weakref
 
 from .actions import CONSTANTS, Function, Program, Ref, UNDEFINED, VM, number, text, truth
 from .afp import PLACEMENT_3D_BASIS, apply_placement, display_list
@@ -17,7 +18,9 @@ BUILTINS = METHODS | {'Math','Object','Array','MovieClip','Color','String','Bool
 
 class Clip:
     def __init__(self, engine, definition, parent=None, spec=None, movie=None):
-        self.engine, self.definition, self.parent = engine, definition, parent
+        self.engine, self.definition = engine, definition
+        # A removed display subtree must not survive until a cyclic GC pass.
+        self._parent = weakref.ref(parent) if parent else None
         authored = parent.movie if parent else engine.movie
         self.movie = movie if movie is not None else authored
         if parent and self.movie is not authored:
@@ -34,6 +37,9 @@ class Clip:
         self.name=authored.string(name) if isinstance(name,int) and hasattr(authored,'string') else str(name)
         self.events=self.spec.get('events',[])
         self.frame_gate=None;self.rect_mask=None;self.set_frame_value=None
+
+    @property
+    def parent(self):return self._parent() if self._parent else None
 
     @property
     def total(self):return max(1,len(self.timeline.frames)) if self.timeline else 1
@@ -164,8 +170,13 @@ class Clip:
 
     def render_spec(self):
         if self.frame_gate is not None and self.frame<self.frame_gate:return None
-        out=dict(self.spec)
+        # A driven movie replaces placements on a new key. The interactive
+        # editor can change a spec in place, so always revalidate there.
+        reusable = self.engine.driven and not self.variables
+        if reusable and getattr(self,'_validated',None) is self.spec:
+            return self._transform
         if not truth(self.variables.get('_visible',True)):return None
+        out=dict(self.spec)
         x,y=out.get('position',(0,0));sx,sy=out.get('scale',(1,1));b,c=out.get('skew',(0,0))
         if '_x' in self.variables:x=number(self.variables['_x'])
         if '_y' in self.variables:y=number(self.variables['_y'])
@@ -182,6 +193,8 @@ class Clip:
             if '_height' in self.variables and height:sy=number(self.variables['_height'])/height
         if not all(math.isfinite(v) and abs(v)<1e8 for v in (x,y,sx,sy,b,c,*mul)):return None
         out.update(position=(x,y),scale=(sx,sy),skew=(b,c),multiply=mul)
+        if reusable:
+            self._validated,self._transform=self.spec,out
         return out
 
 
@@ -236,6 +249,19 @@ class Playback:
                 age = max(0,parent.frame-child.spec.get('start',parent.frame))
                 child.load(age % child.total)
             self._seek_children(child)
+
+    def wrap(self, target):
+        # Reconcile placements at a loop boundary without building the
+        # whole scene three times (frame zero, seek, then child clocks).
+        self.tick=target
+        self.budget=20000
+        self.root.load(target)
+        self.settle(self.root)
+        stack=[self.root]
+        while stack:
+            item=stack.pop()
+            item.created=target
+            stack.extend(item.children.values())
 
     def frame(self, target):
         # A VOX-driven timeline may stop on its hidden first frame. Rebuild
@@ -422,6 +448,7 @@ class Playback:
                     if name.startswith('deep') and not seek:
                         for child in list(target.children.values()):apply(child)
                 apply(first)
+                del apply, seek_children
             return UNDEFINED
         if name in {'play','stop'}:obj.playing=name=='play';return UNDEFINED
         if name in {'gotoAndPlay','gotoAndStop'}:obj.goto(first,name=='gotoAndPlay');return UNDEFINED

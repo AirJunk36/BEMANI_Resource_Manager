@@ -205,6 +205,9 @@ def _sync_children(parent, loop, commands):
 
 
 class _Clip:
+    elapsed = -1
+    reuse_loop = False
+
     def __init__(self, package, animation, gpu):
         from .render import SceneRenderer
         self.animation = animation
@@ -223,6 +226,14 @@ class _Clip:
     def render(self, frame, size, loop=None):
         playback = self.drawing.scene.playback
         if playback and self.animation.name not in ('cutline','cutin','mixxion'):
+            # A normal wrap is a continuous playhead. A seek still rebuilds
+            # the scene from its timeline, including all script state.
+            if (self.reuse_loop and loop and self.elapsed >= 0 and frame < playback.tick
+                    and loop[0] <= playback.tick < loop[1]):
+                delta = frame + loop[2] - self.elapsed
+                if 0 < delta <= 12 and playback.tick+delta == frame+loop[1]-loop[0]:
+                    playback.wrap(frame)
+            self.elapsed = frame + (loop[2] if loop else 0)
             root = playback.frame(frame)
             if _sync_children(root,loop,self.commands):
                 playback.settle(root)
@@ -522,6 +533,7 @@ def _foreground_frame(marks, cue, elapsed, fps, length, exits=None):
 
 
 class _Backdrop:
+    gpu = None
     loop_exits = None
     child_channels = ()
 
@@ -556,6 +568,13 @@ class _Backdrop:
         if 'mixxion' in self.marks:
             self.loop_exits = _loop_exits(self.roots['mixxion'])
             self.labels.extend(_mixxion_labels(chart,self.marks['mixxion']))
+            # The first fracture and the later bullet holes share one movie.
+            # Queue its sprites on the archive reader before their first cue.
+            if self.labels and (resolver := self.package.afp_resolver):
+                movies = [self.roots[k] for k in ('mixxion','bg_mixxion_eff','cutin') if k in self.roots]
+                for movie in movies:
+                    resolver.prepare(movie.movie)
+                resolver.prefetch(*movies)
         self.labels.sort(key=lambda e:e[0])
         self.underlay = None
         # Planet 20 is an EXBG overlay. Its NON segment is transparent,
@@ -576,7 +595,15 @@ class _Backdrop:
     def _draw(self, painter, rect, key, when, cue='normal'):
         image = self._frame(rect, key, when, cue)
         if image is not None:
-            painter.drawImage(rect, image)
+            if key == 'bg_clea_all':
+                # Stars and petals are both authored with additive blending.
+                from PySide6.QtGui import QPainter
+                painter.save()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                painter.drawImage(rect, image)
+                painter.restore()
+            else:
+                painter.drawImage(rect, image)
 
     def _frame(self, rect, key, when, cue):
         if key not in self.roots or cue in ('non','off'):
@@ -596,7 +623,9 @@ class _Backdrop:
             return
         if key not in self.clips:
             self.clips[key] = _Clip(self.package, anim, self.gpu)
-            if self.child_channels and key==self.main:
+            # Other movies can retain script variables across the boundary.
+            self.clips[key].reuse_loop = key=='bg_top' and 'mixxion' in self.roots
+            if (self.child_channels and key==self.main) or key=='bg_clea_all':
                 self.clips[key].commands = self.commands
         return self.clips[key].render(frame, (rect.width(), rect.height()),loop)
 
@@ -604,6 +633,8 @@ class _Backdrop:
         # Replay the latest command *per channel*. A blackout, character and
         # skyline can run concurrently and must not restart one another.
         self.foreground = None
+        if self.gpu and self.package.afp_resolver and self.package.afp_resolver.warming:
+            self.gpu.stage_texture(self.package.afp_resolver)
         active = {}
         if events:
             for start,label,_ in self.events:
@@ -634,6 +665,14 @@ class _Backdrop:
         if self.main=='bg_main':
             show('bg_under','bg_under')
             show('bg_main','bg_main','in')
+            # VN26 keeps its perspective streaks in two child timelines.
+            # Both must leave normal_loop during the final sky sequence.
+            elapsed,cue = active.get('bg_main',(0,''))
+            for child in ('usr_clea','usr_clea2'):
+                if cue == 'in6':
+                    self.commands[child] = (elapsed,'clear')
+                else:
+                    self.commands.pop(child,None)
             show('bg_clea_all','bg_clea_all')
             show('bg_center','bg_center')
             show('bg_on','bg_on')

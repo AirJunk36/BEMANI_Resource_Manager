@@ -104,4 +104,6 @@ def project(vertices, matrix, camera):
         tri = _clip_near(tri,near)
         for n in range(2,len(tri)):
             emit(tri[0],tri[n-1],tri[n],4 if len(vertices)<=48 else 0)
+    # Release the recursive closure and its vertex buffer in this frame.
+    del emit
     return tuple(result)

@@ -329,7 +329,12 @@ class GpuDevice:
                     old=commands[-1];commands[-1]=(texture,mode,old[2],old[3]+count,chain)
                 else:commands.append((texture,mode,first,count,chain))
             return commands
-        commands=compile_draws(draws)
+        try:
+            commands=compile_draws(draws)
+        finally:
+            # The recursive mask helpers capture each other and the entire
+            # vertex batch. Release both at frame end without a cyclic GC.
+            del compile_draws, need_chain
         data=_vertex_data(batch,vertex_count,x0,y0,width,height)
         self.prepare(size,len(data))
         self.prepare_masks(len(chains),size)

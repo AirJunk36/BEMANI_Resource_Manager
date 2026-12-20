@@ -446,6 +446,10 @@ class Scene:
                 sx,sy=spec.get('scale',(1,1));b,c=spec.get('skew',(0,0));x,y=spec.get('position',(0,0))
                 self.timeline(root,(sx,b,c,sy,x,y),spec.get('multiply',(1,1,1,1)),spec.get('add',(0,0,0,0)),0,0,result)
         if self.rect_masks:
+            if self.stage_cameras is not None:
+                # Mask geometry still participates in the scene, but hidden
+                # scenery doesn't need per-triangle clipping. Preserve erasers.
+                result=[d for d in result if d.multiply[3] or d.add[3] or d.blend == 11]
             result=self.clip_rectangles(result)
             self.masks={key:self.clip_rectangles(entries) for key,entries in self.masks.items()}
         return self.host_gauge(result,frame)
