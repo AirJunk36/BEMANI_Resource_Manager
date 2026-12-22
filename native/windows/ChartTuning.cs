@@ -19,9 +19,9 @@ internal readonly record struct ChartVisuals(double Lane,double Hud,double Split
 }
 internal sealed record ChartCue(double Time,string Name,string Value);
 internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length,double Travel=1) {
-    internal static readonly SdvxCameraView Neutral=new(0,0,0,.17,1,1);
+    internal static readonly SdvxCameraView Neutral=new(0,0,0,.09,1,1);
     internal static (double Rail,double Lane) Bounds(double height,bool deck,double position,double length) =>
-        (height*(deck ? position/100 : .951),height*(length/100+(deck ? 0 : .201)));
+        (height*(deck ? position/100 : .951),height*(length/100+(deck ? 0 : .241)));
 }
 
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
@@ -273,7 +273,7 @@ internal sealed class ChartTuning(string layout)
         Display=Display with { Gauge=Display.Gauge=="maxxive" ? "excessive" : "effective" };
         return true;
     }
-    public double TrackPosition=75,TrackLength=42,DeckSize=100,ActorSize=100,ActorOffset;
+    public double TrackPosition=71,TrackLength=36,DeckSize=100,ActorSize=100,ActorOffset;
     public string? StageSong;
     public void MatchStage(SdvxCatalog? data) {
         if (StageSong!=data?.Audio) Stage=Stage with { Scene="",Actor="" };

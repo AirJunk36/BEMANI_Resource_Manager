@@ -268,6 +268,7 @@ def _monitor(package, anim, height):
 class _Atlas:
     def __init__(self, output, font_dir, edition=0):
         self.output = output
+        self.font_dir = font_dir
         self.sprites, self.layout, self.feedback_masks = {}, {}, {}
         # Use the installed display face for Latin titles and the bundled
         # Japanese families for missing glyphs, before system fallbacks.

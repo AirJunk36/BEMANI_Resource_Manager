@@ -10,14 +10,20 @@ import random
 import re
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainterPath, QPolygonF
+from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainterPath, QPen, QPolygonF
+from .render import label_font
 from .sdvx_metadata import crew_title
 from .sdvx_hud import (_Atlas, _archive, _edition, _image, _jacket, _open, _paint,
                        _place, _stamp, _text, _texture, _fonts, _song_data)
 
 
-_RANKS = ('', '岳翔', '流星', '月衡', '瞬光', '天極', '烈風', '雷電', '麗華',
+_RANKS = ('', '岳翔', '流星', '月衝', '瞬光', '天極', '烈風', '雷電', '麗華',
           '魔騎士', '剛力羅', '或帝滅斗', '暴龍天')
+_RANK_INK = (
+    (0xADF2F2F2, 0xDA9B9B9B, 0xF4ECECEC, 0xF0C2C2C2),
+    (0xFFFFC89B, 0xFFFFC89B, 0xFFFBD8C5, 0xFFDC956E),
+    (0xFFF8F7CB, 0xFFFFFFFF, 0xFFCDB11F, 0xFFFFFF6B),
+)
 _GOALS = ('none', 'best', 'aaa', 'aaa_plus', 's', 'uc', 'puc')
 _VF = (10, 12, 14, 15, 16, 17, 18, 19, 20)
 
@@ -100,8 +106,7 @@ def _titles(path, stamp):
 
 
 def _draw_title(painter, word, rect, faces):
-    from PySide6.QtGui import QBrush, QFontMetricsF, QPen
-    from .render import label_font
+    from PySide6.QtGui import QBrush, QFontMetricsF
     if not word:
         return
     if not _TITLE_TAG.search(word):
@@ -332,10 +337,31 @@ def _skill(art, rank):
 
 def _rank_image(atlas, art, rank):
     frame = _skill(art,rank)
-    if frame is not None and rank > 0:
-        frame = frame.copy()
-        with _paint(frame) as painter:
-            _text(painter,_RANKS[rank],(56,16,152,32),atlas.text_faces,center=True,outline=True)
+    if frame is None or rank <= 0 or not isinstance(QGuiApplication.instance(),QGuiApplication):
+        return frame
+    # V's skill_base has skill_name_usr at (139,32). VI's skill_panel
+    # centers text_usr at (169,85), offset (37,53) from the panel texture.
+    modern = frame is art.get(f'skill_back_panel_{rank:02}')
+    cx, width, height = (132,160,42) if modern else (139,156,40)
+    frame = frame.copy()
+    font = label_font(_fonts(atlas.font_dir,('0004',)) + atlas.text_faces)
+    font.setPixelSize(40)
+    word = _RANKS[rank]
+    path = QPainterPath()
+    path.addText(0,0,font,' '.join(word) if len(word)==2 else word)
+    box = path.boundingRect()
+    if box.isEmpty():
+        return frame
+    gradient = QLinearGradient(0,box.top(),0,box.bottom())
+    for i,rgba in enumerate(_RANK_INK[max(0,rank-10)]):
+        gradient.setColorAt(i/3,QColor.fromRgba(rgba))
+    with _paint(frame) as painter:
+        painter.translate(cx,32)
+        painter.scale(min(1,width/box.width()),min(1,height/box.height()))
+        painter.translate(-box.center())
+        painter.strokePath(path,QPen(QColor(0,0,0,182),2,Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+        painter.fillPath(path,gradient)
     return frame
 
 
@@ -403,7 +429,8 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None, ti
         title_box = (116,25,201,10)
         name_box = (117,37,200,14) if title else (117,28,200,20)
         picture = (10,25,93,121)
-        badge_box, vf_box = (112,59,202,56), (163,116,94,39)
+        # moni_usr_game anchors are relative to the frame at (9,8).
+        badge_slot, vf_box = (172,129,.45), (119,60,112,46)
     elif version == 6:
         # play_data_small/stagemain_mine: the 212px panel sits 48px below
         # the crew anchor. Keep the ID in the first row unless a title is shown.
@@ -411,7 +438,7 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None, ti
         player = _image(336,260)
         title_box = (147,141,140,14)
         name_box, picture = (147,164 if title else 140,140,16), (10,112,98,124)
-        badge_box, vf_box = (116,200,104,30), (223,194,102,45)
+        badge_slot, vf_box = (168,217,.36), (223,194,102,45)
     else:
         # Both nameplate movies use a 300-square card. The title slot
         # is (10,4,280,18), the name slot is (23,24,254,40).
@@ -420,9 +447,9 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None, ti
         title_box = (10,5,280,16)
         name_box = (23,34.5,254,19)
         if radar is not None:
-            picture, badge_box, vf_box = (21,81,86,110),(6,196,114,32),(6,229,114,48)
+            picture, badge_slot, vf_box = (21,81,86,110),(63,212,.40),(6,229,114,48)
         else:
-            picture, badge_box, vf_box = (20,73,103,133),(168,234,128,36),(2,207,166,70)
+            picture, badge_slot, vf_box = (20,73,103,133),(235,258,.42),(2,207,166,70)
     with _paint(player) as p:
         if version == 5:
             _place(p,art.get('moni_flame01'),(0,0,324,156))
@@ -441,10 +468,16 @@ def _player(atlas, art, version, icon, name, rank, vf, crew=None, radar=None, ti
                 p.restore()
             _place(p,art.get('base_player_info_front'),(0,0,300,300))
         _place(p,card,picture)
-        _place(p,badge,badge_box)
+        if badge is not None:
+            # The 300×170 panel includes transparent margins around the
+            # 226×64 plate. Scale the plate about the same anchor.
+            x,y,scale = badge_slot
+            badge = badge.scaledToWidth(round(226*scale),Qt.TransformationMode.SmoothTransformation)
+            p.drawImage(round(x-badge.width()/2),round(y-badge.height()/2),badge)
         _place(p,force,vf_box)
         _draw_title(p,title,title_box,atlas.text_faces)
-        _text(p,name,name_box,atlas.player_faces,center=version==7,outline=True,
+        faces = atlas.text_faces if version >= 6 else _fonts(atlas.font_dir,('commaexr.ttf',)) + atlas.text_faces
+        _text(p,name,name_box,faces,center=version==7,outline=True,
               aspect=1.14 if version==7 else 1.04)
     atlas.add('profile',player,frame)
 
@@ -482,8 +515,6 @@ def build_profile(audio, version, cache, avatar=1, player_id='PLAYER', rank=0, v
     with path.open('wb') as out:
         atlas = _Atlas(out,hud.parent.parent/'font' if hud else Path(cache),version)
         if hud:
-            atlas.player_faces = (atlas.text_faces if version >= 6 else
-                                  _fonts(data/'graphics/font',('commaexr.ttf',)) + atlas.text_faces)
             _premium(atlas,art,version,challenge,retry)
             _player(atlas,art,version,icons.get(avatar),str(player_id).strip()[:24],rank,vf,portrait,radar,words.get(title))
     return dict(path=str(path),key=key,version=version,sprites=atlas.sprites,layout=atlas.layout,

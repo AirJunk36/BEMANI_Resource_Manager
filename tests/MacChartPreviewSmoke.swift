@@ -206,12 +206,28 @@ struct MacChartPreviewSmoke {
         }
         // A full-width six-beat diagonal can cross both clipping planes.
         let sweep = [0.0,6,0,1,0]
-        for far in [0.17,1.0,1.9] {
+        for (w,h,fade) in [(500.0,800.0,36.0),(600,400,21),(600,200,17)] {
+            precondition(abs(ChartTimeline.laserFadeHeight(width:w,height:h)-fade) < 1e-8)
+        }
+        // Sample actual premultiplied output, including the region past the fade.
+        let beam = CGContext(data:nil,width:4,height:64,bitsPerComponent:8,bytesPerRow:16,
+                             space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        beam.translateBy(x:0,y:64)
+        beam.scaleBy(x:1,y:-1)
+        let bounds = CGRect(x:0,y:0,width:4,height:64)
+        beam.setFillColor(CGColor.white)
+        beam.fill(bounds)
+        ChartCanvas.fadeLasers(in:beam,rect:bounds,height:41)
+        let alpha = (0..<64).map { beam.data!.load(fromByteOffset:16*$0+3,as:UInt8.self) }
+        // Core Graphics quantizes the sample phase to the backing pixel grid.
+        precondition(alpha == alpha.sorted() && alpha[0] < 3 && alpha[41] == 255)
+        precondition(alpha[19] < 128 && alpha[21] > 128)
+        for far in [0.09,0.17,1.0,1.9] {
             for p in [0.0,0.045,0.09,0.135,0.18,0.35] {
                 let row = 800*p*far/(1-p*(1-far))
                 let tip = ChartTimeline.laserTip(row:row,height:800,far:far,radius:60)
                 let expected = p == 0 ? 0.0 : p <= 0.045 ? 0.15625 : p <= 0.09 ? 0.5 : p <= 0.135 ? 0.84375 : 1.0
-                precondition(abs(tip.alpha-expected) < 1e-9 && tip.length > 0)
+                precondition(abs(tip.growth-expected) < 1e-9 && tip.length > 0)
             }
         }
         let farTip = ChartTimeline.laserTip(row:0,height:800,far:0.17,radius:60)
@@ -506,7 +522,7 @@ struct MacChartPreviewSmoke {
                 precondition(cues.feedback(0.9,threshold:1,duration:1)?[2] == 227)
                 precondition(cues.feedback(1,threshold:2,duration:1) == nil)
                 let frozen = chart.view(at:position,motion:false)
-                precondition(frozen.angle == 0 && frozen.far == 0.17 && frozen.width == 1 && frozen.length == 1)
+                precondition(frozen.angle == 0 && frozen.far == 0.09 && frozen.width == 1 && frozen.length == 1)
                 precondition(chart.effects(at:position,enabled:false).split == 0)
             }
             let trackItem = studio.player.currentItem

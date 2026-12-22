@@ -94,7 +94,7 @@ class CameraTests(unittest.TestCase):
         self.assertGreater(.8*at(path,.75,4),1)
         self.assertGreater(.35*at(path,.75,5),1)
         self.assertLess(at(path,.75,6),.25)
-        self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.17,1,1,1))
+        self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.09,1,1,1))
 
     def test_final_zoom_continues_with_result_without_delaying_score(self):
         # The radius key starts at END POSITION and runs four seconds.
@@ -142,10 +142,34 @@ class CameraTests(unittest.TestCase):
                     self.assertGreater(at(camera,time,3),.995)
                     self.assertGreater(at(camera,time,5),2.8)
                     self.assertLess(at(camera,time,6),.25)
-                self.assertAlmostEqual(at(camera,first+1,3),.17)
+                self.assertAlmostEqual(at(camera,first+1,3),.09)
                 self.assertAlmostEqual(at(camera,first+1,5),1)
                 self.assertAlmostEqual(at(data['visuals'],86,3),.2)
                 self.assertAlmostEqual(at(data['visuals'],117,3),0)
+
+    @unittest.skipUnless(os.environ.get('SDVX_GAME_ROOT'),'optional local SDVX archives')
+    def test_saihate_final_camera_uses_the_selected_chart(self):
+        music = Path(os.environ['SDVX_GAME_ROOT'])/'data/music'
+        charts = {p.stem[-2:]:p for p in music.glob('2406*saihate*/*.vox')}
+        if not {'3e','5m'} <= charts.keys():
+            self.skipTest('Saihate EXH and MXM unavailable')
+        for difficulty in ('3e','5m'):
+            with self.subTest(difficulty=difficulty):
+                chart = read_chart(charts[difficulty])
+                camera = vox_timeline(chart)['camera']
+                final = chart.seconds(chart.tick('111,03,00'))
+                stop = chart.seconds(chart.tick('111,03,12'))
+                if difficulty == '3e':
+                    self.assertAlmostEqual(at(camera,final,5),1.,places=4)
+                    self.assertGreater(at(camera,stop,4),1.45)
+                    self.assertTrue(.8 < at(camera,stop,5) < .9)
+                else:
+                    # The far end descends throughout the last two beats.
+                    for t, height in ((119.016,.373),(119.216,.407),(119.416,.433)):
+                        horizon = .71 - .36*at(camera,t,5)
+                        self.assertAlmostEqual(horizon,height,delta=.012)
+                    self.assertLess(at(camera,stop,4),.6)
+                    self.assertAlmostEqual(at(camera,stop,5),0.,places=4)
 
     def test_camera_ranges_are_local_and_typed_keys_bypass_them(self):
         from iidxviewer.sdvx_camera import _controls
@@ -164,7 +188,7 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(curves['CAM_RotX'][0][2],1.57079633)
         self.assertAlmostEqual(curves['CAM_RotX'][0][3],.72)
         neutral = Chart(VOX + "#SPCONTROLER\n001,01,00 CAM_Radi 2 0 0 0\n#END\n")
-        self.assertEqual(camera_path(neutral,[],1)[0][3:],(.17,1,1,1))
+        self.assertEqual(camera_path(neutral,[],1)[0][3:],(.09,1,1,1))
         self.assertFalse(camera_path(Chart(VOX + "#SPCONTROLER\n001,01,00 Realize 3 0 20 60 210 0\n#END\n"),[],1))
 
     def test_projected_notes_keep_depth_when_the_horizon_is_outside_the_view(self):
@@ -307,7 +331,7 @@ class CameraTests(unittest.TestCase):
         points = result['camera']
         self.assertAlmostEqual(at(points, .75), -11.875, delta=.006)
         self.assertAlmostEqual(at(points, .5, 2), -11.875, delta=.006)
-        self.assertGreater(at(points, .5, 3), .17)
+        self.assertGreater(at(points, .5, 3), .09)
         self.assertLess(at(points, .5, 4), 1.)
         self.assertAlmostEqual(at(points, 3.50)-at(points, 3.50, 2), 180, places=3)
         self.assertAlmostEqual(at(points, 4.0)-at(points, 4.0, 2), 360)

@@ -51,11 +51,11 @@ struct ChartCue: Decodable {
 
 struct SDVXCameraView {
     var angle = 0.0, tilt = 0.0, deck = 0.0
-    var far = 0.17, width = 1.0, length = 1.0, travel = 1.0
+    var far = 0.09, width = 1.0, length = 1.0, travel = 1.0
 
     static func bounds(in height: Double, deck: Bool, position: Double, length: Double) -> (rail: Double, lane: Double) {
         let rail = height * (deck ? position/100 : 0.951)
-        return (rail, height * (length/100 + (deck ? 0 : 0.201)))
+        return (rail, height * (length/100 + (deck ? 0 : 0.241)))
     }
 }
 
@@ -127,13 +127,16 @@ final class ChartTimeline: Decodable {
         let slope = (y-x)/(b-a)
         return (lo,hi, x+(lo-a)*slope, y-(b-hi)*slope)
     }
-    // The start plate extends 0.1 along the road, not one beam width on
-    // screen. Project its endpoints. Limit the near end at the camera pole.
-    static func laserTip(row: Double, height: Double, far: Double, radius: Double) -> (length: Double, alpha: Double) {
+    // Fade on the projected lane. A chart-time ramp alone collapses to a
+    // few rows under perspective and cannot soften later turns in a chain.
+    static func laserFadeHeight(width:Double, height:Double) -> Double {
+        min(height*0.085,max(height*0.045,width*0.035))
+    }
+    // Project both ends of the 0.1-lane start plate up to the camera pole.
+    static func laserTip(row: Double, height: Double, far: Double, radius: Double) -> (length: Double, growth: Double) {
         let d = max(0.001,far+(1-far)*row/height)
         let projected = 0.1*height*d*d / max(0.001,far-0.1*(1-far)*d)
-        // Ease the first 18% of travel in chart space. All subdivisions
-        // of one beam share its head's opacity, even across tempo changes.
+        // Grow the turn's footprint in lane space independently of opacity.
         let t = min(1,max(0,row/(0.18*height*d)))
         return (min(2*radius*d,projected),t*t*(3-2*t))
     }
@@ -477,6 +480,19 @@ final class ChartCanvas: NSView {
     // Build the strips in lane coordinates. Clipping adjacent pieces against
     // the tilted horizon independently leaves a hairline on every VOX tick.
     // Reuse one bitmap and apply the camera only to the final image.
+    private static let laserFade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
+        colors: (0...16).map { step -> CGColor in
+            let t = CGFloat(step)/16
+            return CGColor(gray:1,alpha:t*t*(3-2*t))
+        } as CFArray, locations:nil)
+    static func fadeLasers(in ctx:CGContext, rect:CGRect, height:Double) {
+        guard let fade = laserFade, height > 0 else { return }
+        ctx.saveGState()
+        ctx.clip(to:CGRect(x:rect.minX,y:0,width:rect.width,height:height))
+        ctx.setBlendMode(.destinationIn)
+        ctx.drawLinearGradient(fade,start:.zero,end:CGPoint(x:0,y:height),options:.drawsAfterEndLocation)
+        ctx.restoreGState()
+    }
     private var laserPlane: CGContext?
     private static let laserHalfWidth = 0.0925
     private func beginLasers(in target: CGContext, center: Double, width: Double, height: Double)
@@ -836,7 +852,7 @@ final class ChartCanvas: NSView {
         // end moves to the horizon. Mirror the same sample for lane and holds.
         let reversed = farRatio > 1
         let wideDepth = max(farRatio,depth(noteBottom))
-        let textureHeight = height*0.95*wideDepth/max(0.0005,abs(1-farRatio))
+        let textureHeight = height*0.99*wideDepth/max(0.0005,abs(1-farRatio))
         func tapered(_ image:CGImage, x:Double, width:Double, alpha:Double) {
             if reversed { ctx.scaleBy(x:1,y:-1) }
             texture(image,CGRect(x:x,y:(reversed ? 0 : noteBottom)-textureHeight,
@@ -1110,13 +1126,12 @@ final class ChartCanvas: NSView {
                 let next = lowerBound(heads.count) { heads[$0] > position }
                 let nextStart = next < heads.count ? heads[next] : Double.infinity
                 var lastMarker = -1.0
-                var body = CGMutablePath(), borders = CGMutablePath(), sheen = CGMutablePath()
-                var slams = CGMutablePath()
-                var opacity = 1.0, lastChain = -1
+                let body = CGMutablePath(), borders = CGMutablePath(), sheen = CGMutablePath()
+                let slams = CGMutablePath()
                 func flush() {
                     func fill(_ path: CGPath, _ tint: CGColor, _ alpha: CGFloat) {
                         if path.isEmpty { return }
-                        ctx.setFillColor(tint); ctx.setAlpha(alpha*opacity); ctx.addPath(path); ctx.fillPath()
+                        ctx.setFillColor(tint); ctx.setAlpha(alpha); ctx.addPath(path); ctx.fillPath()
                     }
                     fill(body,color,0.75)
                     fill(sheen,CGColor.white,0.22)
@@ -1127,10 +1142,10 @@ final class ChartCanvas: NSView {
                 let chainStart = next > 0 ? heads[next-1] : -Double.infinity
                 let endIndex = lowerBound(ends.count) { ends[$0][0] >= chainStart }
                 let chainEnd = endIndex < ends.count ? ends[endIndex][0] : nextStart
-                func chain(_ time:Double, ending:Bool) -> Int {
-                    lowerBound(heads.count) { ending ? heads[$0] >= time : heads[$0] > time }
+                func chain(_ time:Double) -> Int {
+                    lowerBound(heads.count) { heads[$0] > time }
                 }
-                func footprint(_ row: Double) -> (length: Double, alpha: Double) {
+                func footprint(_ row: Double) -> (length: Double, growth: Double) {
                     ChartTimeline.laserTip(row:row,height:height,far:farRatio,radius:radius)
                 }
                 // The plate precedes the authored head by 0.1 in lane space.
@@ -1142,17 +1157,16 @@ final class ChartCanvas: NSView {
                     let slope = (x0-center)*(1-farRatio)/height
                     ctx.saveGState()
                     ctx.concatenate(CGAffineTransform(a:1,b:0,c:slope,d:1,tx:project(x0,0),ty:0))
-                    texture(image,CGRect(x:-half,y:row-plate.length*0.04,width:2*half,height:plate.length),
-                            opacity:footprint(bottom).alpha)
+                    texture(image,CGRect(x:-half,y:row-plate.length*0.04,width:2*half,height:plate.length))
                     ctx.restoreGState()
                 }
-                var joints = [Double:(y:Double,h:Double,chain:Int,alpha:Double)]()
+                var joints = [Double:(y:Double,h:Double,chain:Int)]()
                 for s in segments where Int(s[2]) == side && s[0] == s[1] {
                     let row = y(s[0])
                     guard row >= 0, row <= noteBottom+radius*3 else { continue }
                     let tip = footprint(row)
                     let half = min(radius*depth(row)*0.825,tip.length/2)
-                    joints[s[0]] = (row,max(0.01,half*tip.alpha),chain(s[0],ending:false),tip.alpha)
+                    joints[s[0]] = (row,max(0.01,half*tip.growth),chain(s[0]))
                 }
                 // Ease the entire approach into the turn. Moving only the
                 // last subdivision can invert a short segment on tight curves.
@@ -1177,7 +1191,7 @@ final class ChartCanvas: NSView {
                 }
                 func x(_ value: Double) -> Double { left + radius + (width-2*radius) * value }
                 for segment in segments where Int(segment[2]) == side && segment[1] >= start {
-                    let id = chain(segment[0],ending:false)
+                    let id = chain(segment[0])
                     let head = id > 0 && heads[id-1] == segment[0]
                     if segment[0] > end {
                         if head, segment[0] != lastMarker, let marker = skin?[prefix + (side == 0 ? "_stL" : "_stR")] {
@@ -1197,34 +1211,21 @@ final class ChartCanvas: NSView {
                     let instant = segment[0] == segment[1]
                     let turn = instant ? joints[segment[0]] : nil
                     let h = turn?.h ?? 0, tip = h*2.45
-                    let entry = turn?.alpha ?? 1
                     if head, segment[0] > position, segment[0] != lastMarker,
                        let marker = skin?[prefix + (side == 0 ? "_stL" : "_stR")] {
                         lastMarker = segment[0]
                         drawMarker(marker,x0,a+tip)
                     }
-                    if id != lastChain || instant {
-                        let alpha = turn?.alpha ?? (id > next ? footprint(y(heads[id-1])).alpha : 1)
-                        if alpha != opacity {
-                            if !body.isEmpty || !slams.isEmpty || !borders.isEmpty {
-                                flush()
-                                body = CGMutablePath(); sheen = CGMutablePath()
-                                slams = CGMutablePath(); borders = CGMutablePath()
-                            }
-                            opacity = alpha
-                        }
-                        lastChain = instant ? -1 : id
-                    }
                     if instant {
-                        guard h > 0, entry > 0 else { continue }
+                        guard h > 0 else { continue }
                         let last = lowerBound(ends.count) { ends[$0][0] >= segment[0] }
                         let tail = last < ends.count && ends[last][0] == segment[0]
                         if let image = (current ? activeImage : nil) ?? ribbonImage {
                             if head {
-                                band(image,a+h,a+tip,project(x0,a+h),project(x0,a+tip),radius,entry)
+                                band(image,a+h,a+tip,project(x0,a+h),project(x0,a+tip),radius,1)
                             }
                             if tail {
-                                band(image,a-tip,a-h,project(x1,a-tip),project(x1,a-h),radius,entry)
+                                band(image,a-tip,a-h,project(x1,a-tip),project(x1,a-h),radius,1)
                             }
                         }
                         let lo = min(x0,x1)-radius, hi = max(x0,x1)+radius
@@ -1244,12 +1245,12 @@ final class ChartCanvas: NSView {
                                 ctx.translateBy(x:w*(1+ratio),y:0)
                                 ctx.scaleBy(x:-1,y:1)
                             }
-                            texture(corner,CGRect(x:0,y:u,width:w*(1+ratio),height:v-u),opacity:entry)
+                            texture(corner,CGRect(x:0,y:u,width:w*(1+ratio),height:v-u))
                             ctx.restoreGState()
                             continue
                         }
                         if let sprite = skin?[prefix + (current ? "_w_"+state : "_w_lp")] ?? skin?[prefix+"_w_lp"] {
-                            texture(sprite,CGRect(x:project(lo,a),y:a-h,width:(hi-lo)*depth(a),height:2*h),opacity:entry)
+                            texture(sprite,CGRect(x:project(lo,a),y:a-h,width:(hi-lo)*depth(a),height:2*h))
                         } else { ribbon(slams,lo,lo,a-h,a+h,0,hi-lo) }
                         let run = abs(x1-x0)
                         let upperX = x1 > x0 ? lo : lo+2*radius
@@ -1270,7 +1271,7 @@ final class ChartCanvas: NSView {
                             }
                             let near = at(v), far = at(u)
                             if let image = (current ? activeImage : nil) ?? ribbonImage {
-                                band(image,u,v,project(far,u),project(near,v),radius,opacity)
+                                band(image,u,v,project(far,u),project(near,v),radius,1)
                                 return
                             }
                             ribbon(body,far,near,u,v,-radius,radius)
@@ -1294,6 +1295,9 @@ final class ChartCanvas: NSView {
             }
             ctx.restoreGState()
             if let plane {
+                // Mask the combined beam layer once, before camera rotation.
+                // Keep the lane, bar lines, holds and the contact point intact.
+                Self.fadeLasers(in:ctx,rect:plane.rect,height:ChartTimeline.laserFadeHeight(width:width,height:height))
                 ctx = destination
                 plane.context.restoreGState()
                 if let image = plane.context.makeImage() {

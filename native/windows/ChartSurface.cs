@@ -12,8 +12,9 @@ internal sealed class ChartSurface : IDisposable
     private static readonly uint[] colors=[0xffe6edff,0xff447bff,0xffff3556,0xffff9525];
     private static readonly uint[] laserColors=[0xff21dfff,0xffff40c3];
     private static readonly uint[] laneColors=[0xff222639,0xff0c0f1c,0xff321b29];
-    private readonly Dictionary<double,(double Row,double Half,int Chain,double Alpha)> joints=[];
+    private readonly Dictionary<double,(double Row,double Half,int Chain)> joints=[];
     private bool beamPass;
+    private double beamFadeHeight;
     private byte[] pixels=[], background=[];
     private double[]? cachedEdges;
     private double cachedCursor,cachedBottom,cachedTravel,ratio;
@@ -65,13 +66,15 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         if (end<=start) return;
-        uint alpha=(uint)Math.Round(opacity*256);
+        uint baseAlpha=(uint)Math.Round(opacity*256);
         double dl=(c-a)*sx/dy,dr=(d-b)*sx/dy;
         double l=(a+padding)*sx+(start+.5-y0)*dl,r=(b+padding)*sx+(start+.5-y0)*dr;
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
         for (int y=start;y<end;y++,l+=dl,r+=dr) {
             double left=Math.Max(0,l),right=Math.Min(stride,r);
             if (right<=left) continue;
+            uint alpha=RowOpacity(y,baseAlpha);
+            if (alpha==0) continue;
             int x=(int)left,z=(int)right;
             var row=target.Slice(y*stride,stride);
             if (x==z) {
@@ -88,9 +91,23 @@ internal sealed class ChartSurface : IDisposable
         }
     }
 
-    // A start plate is 0.1 long in lane coordinates. Project both ends
-    // and use travelled depth for the leading edge, not screen distance.
-    internal static (double Length,double Alpha) LaserTip(double row,double height,double far,double radius) {
+    // Fade by projected row so every segment shares the same horizon,
+    // even if the head of a curved laser has already reached the player.
+    internal static double LaserFadeHeight(double width,double height) =>
+        Math.Clamp(width*.035,height*.045,height*.085);
+
+    internal static uint LaserOpacity(double row,double fadeHeight,uint alpha) {
+        if (row>=fadeHeight) return alpha;
+        double t=Math.Max(0,row/fadeHeight);
+        return (uint)Math.Round(alpha*t*t*(3-2*t));
+    }
+
+    private uint RowOpacity(int y,uint alpha) =>
+        beamPass ? LaserOpacity((y+.5)/sy-originY,beamFadeHeight,alpha) : alpha;
+
+    // A start plate is 0.1 long in lane coordinates. Its projection and
+    // the growth of a new turn depend on depth, independently of brightness.
+    internal static (double Length,double Growth) LaserTip(double row,double height,double far,double radius) {
         double d=Math.Max(.001,far+(1-far)*row/height);
         double projected=.1*height*d*d/Math.Max(.001,far-.1*(1-far)*d);
         double t=Math.Clamp(row/(.18*height*d),0,1);
@@ -114,7 +131,7 @@ internal sealed class ChartSurface : IDisposable
         return row+lead-trail;
     }
 
-    private void Slam(double x0,double x1,double y,double radius,double h,int tone,SdvxSkin? skin,int state,double entry) {
+    private void Slam(double x0,double x1,double y,double radius,double h,int tone,SdvxSkin? skin,int state) {
         double lo=Math.Min(x0,x1)-radius,hi=Math.Max(x0,x1)+radius;
         int n=(int)Math.Round(Math.Abs(x1-x0)*2/radius,MidpointRounding.AwayFromZero);
         if (n<=35 && skin?[joinKeys[tone,state,n]] is {} joint) {
@@ -124,27 +141,26 @@ internal sealed class ChartSurface : IDisposable
             double wu=2*radius*Depth(u),wv=2*radius*Depth(v);
             double a=X(x1,u)-wu*(.5+(x1>x0 ? units : 0));
             double c=X(x0,v)-wv*(.5+(x1<x0 ? units : 0));
-            Texture(joint,a,a+wu*(1+units),c,c+wv*(1+units),u,v,entry,mirror:x1<x0);
+            Texture(joint,a,a+wu*(1+units),c,c+wv*(1+units),u,v,mirror:x1<x0);
             return;
         }
         var body=(state==1 ? skin?[turnsOn[tone]] : null) ?? skin?[turns[tone]];
         if (body is not null) {
-            Texture(body,X(lo,y-h),X(hi,y-h),X(lo,y+h),X(hi,y+h),y-h,y+h,entry);
-        } else Ribbon(lo,lo,y-h,y+h,0,hi-lo,LaserPalette.Colors[tone],.76*entry);
+            Texture(body,X(lo,y-h),X(hi,y-h),X(lo,y+h),X(hi,y+h),y-h,y+h);
+        } else Ribbon(lo,lo,y-h,y+h,0,hi-lo,LaserPalette.Colors[tone],.76);
         double front=x1>x0 ? lo : lo+2*radius,back=x1>x0 ? lo+2*radius : lo;
         double run=Math.Abs(x1-x0);
-        Ribbon(front,front,y-h,y-h+1.2,0,run,white,.78*entry);
-        Ribbon(back,back,y+h-1.2,y+h,0,run,white,.78*entry);
-        Ribbon(lo,lo,y-h,y+h,0,1.3,white,.78*entry);
-        Ribbon(hi,hi,y-h,y+h,-1.3,0,white,.78*entry);
+        Ribbon(front,front,y-h,y-h+1.2,0,run,white,.78);
+        Ribbon(back,back,y+h-1.2,y+h,0,run,white,.78);
+        Ribbon(lo,lo,y-h,y+h,0,1.3,white,.78);
+        Ribbon(hi,hi,y-h,y+h,-1.3,0,white,.78);
     }
 
     private void LaserHead(SdvxSkin.Sprite tag,double x,double y,double radius) {
         var plate=LaserTip(y,height,ratio,radius);
-        double alpha=LaserTip(y+plate.Length,height,ratio,radius).Alpha;
         y-=.04*plate.Length;
         double end=y+plate.Length;
-        Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end,alpha);
+        Texture(tag,X(x-radius,y),X(x+radius,y),X(x-radius,end),X(x+radius,end),y,end);
     }
 
     // One direction covers both turns. Mirror the texture coordinates per row.
@@ -187,9 +203,11 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
-        uint rowOpacity=(uint)Math.Round(opacity*256);
-        if (rowOpacity==0) return;
+        uint baseAlpha=(uint)Math.Round(opacity*256);
+        if (baseAlpha==0) return;
         for (int y=start;y<end;y++) {
+            uint rowOpacity=RowOpacity(y,baseAlpha);
+            if (rowOpacity==0) continue;
             double p=(y+.5-y0)/dy;
             double sourceP=sourceTop+p*(sourceBottom-sourceTop);
             double left=(a+(c-a)*p+padding)*sx,right=(b+(d-b)*p+padding)*sx;
@@ -274,7 +292,7 @@ internal sealed class ChartSurface : IDisposable
         }
         double fillBottom=sdvx ? noteBottom : cursor;
         double wideDepth=Math.Max(ratio,Depth(fillBottom));
-        double textureHeight=height*.95*wideDepth/Math.Max(.0005,Math.Abs(1-ratio));
+        double textureHeight=height*.99*wideDepth/Math.Max(.0005,Math.Abs(1-ratio));
         double TextureRow(double y) => Math.Clamp(1-(ratio>1 ? y : fillBottom-y)/textureHeight,0,1);
         if (cachedEdges!=edges || cachedCursor!=cursor || cachedBottom!=fillBottom || cachedTravel!=travel || cachedVisuals!=visual || cachedArt!=art) {
             MemoryMarshal.Cast<byte,uint>(pixels).Fill(sdvx ? 0u : 0xff10151fu);
@@ -400,6 +418,7 @@ internal sealed class ChartSurface : IDisposable
             // Keep one cabinet texture running along the full beam. Restarting
             // its vertical UVs at each VOX point makes every bend look tiled.
             double Center(double x)=>radius+(width-2*radius)*x;
+            beamFadeHeight=LaserFadeHeight(width,height);
             beamPass=true;
             for (int side=0;side<2;side++) {
                 int tone=tuning.Lasers[side];
@@ -431,12 +450,10 @@ internal sealed class ChartSurface : IDisposable
                         if (row>=0 && row<=noteBottom+radius*3) {
                             var tip=LaserTip(row,height,ratio,radius);
                             double half=Math.Min(radius*Depth(row)*.825,tip.Length/2);
-                            joints[s[0]]=(row,Math.Max(.01,half*tip.Alpha),Chain(s[0]),tip.Alpha);
+                            joints[s[0]]=(row,Math.Max(.01,half*tip.Growth),Chain(s[0]));
                         }
                     }
                 int headIndex=ChartTrack.LowerBound(heads,start);
-                int lastChain=-1;
-                double opacity=1;
                 foreach (var s in segments) {
                     if (s[2]!=side || s[1]<start) continue;
                     while (headIndex<heads.Length && heads[headIndex]<s[0]) headIndex++;
@@ -457,26 +474,21 @@ internal sealed class ChartSurface : IDisposable
                     double x0=Center(line.X0),x1=Center(line.X1);
                     if (s[0]==s[1]) {
                         if (!joints.TryGetValue(s[0],out var joint)) continue;
-                        double half=joint.Half,tip=half*2.45,entry=joint.Alpha;
+                        double half=joint.Half,tip=half*2.45;
                         if (tag is not null && head && s[0]>time) LaserHead(tag,x0,a+tip,radius);
-                        if (entry<=0) continue;
                         int lo=EndIndex(s[0]);
                         if ((lit ? illuminated : straight) is {} tipTexture) {
                             if (head) Texture(tipTexture,X(x0-radius,a+half),X(x0+radius,a+half),
-                                X(x0-radius,a+tip),X(x0+radius,a+tip),a+half,a+tip,entry);
+                                X(x0-radius,a+tip),X(x0+radius,a+tip),a+half,a+tip);
                             if (lo<ends.Length && ends[lo][0]==s[0])
                                 Texture(tipTexture,X(x1-radius,a-tip),X(x1+radius,a-tip),
-                                    X(x1-radius,a-half),X(x1+radius,a-half),a-tip,a-half,entry);
+                                    X(x1-radius,a-half),X(x1+radius,a-half),a-tip,a-half);
                         }
-                        Slam(x0,x1,a,radius,half,tone,skin,lit ? state : 0,entry);
+                        Slam(x0,x1,a,radius,half,tone,skin,lit ? state : 0);
                         continue;
                     }
                     if (tag is not null && head && s[0]>time) LaserHead(tag,x0,a,radius);
                     int id=Chain(s[0]);
-                    if (lastChain!=id) {
-                        opacity=id>next ? LaserTip(Y(heads[id-1]),height,ratio,radius).Alpha : 1;
-                        lastChain=id;
-                    }
                     double upper=Trimmed(b,s[1],true,id),lower=Trimmed(a,s[0],false,id);
                     var ribbon=lit ? illuminated : straight;
                     void RunBand(double hi,double lo,double farX,double nearX) {
@@ -488,15 +500,15 @@ internal sealed class ChartSurface : IDisposable
                         }
                         double far=At(u),near=At(v);
                         if (ribbon is not null) {
-                            Texture(ribbon,X(far-radius,u),X(far+radius,u),X(near-radius,v),X(near+radius,v),u,v,opacity,
+                            Texture(ribbon,X(far-radius,u),X(far+radius,u),X(near-radius,v),X(near+radius,v),u,v,
                                 sourceTop:TextureRow(u),sourceBottom:TextureRow(v));
                             return;
                         }
-                        Ribbon(far,near,u,v,-radius,radius,color,.75*opacity);
-                        Ribbon(far,near,u,v,-radius,-radius*.68,white,.22*opacity);
-                        Ribbon(far,near,u,v,radius*.68,radius,white,.22*opacity);
-                        Ribbon(far,near,u,v,-radius,-radius*.93,white,.84*opacity);
-                        Ribbon(far,near,u,v,radius*.93,radius,white,.84*opacity);
+                        Ribbon(far,near,u,v,-radius,radius,color,.75);
+                        Ribbon(far,near,u,v,-radius,-radius*.68,white,.22);
+                        Ribbon(far,near,u,v,radius*.68,radius,white,.22);
+                        Ribbon(far,near,u,v,-radius,-radius*.93,white,.84);
+                        Ribbon(far,near,u,v,radius*.93,radius,white,.84);
                     }
                     if (line.Start<time && time<line.End && upper<cursor && cursor<lower) {
                         double contact=x0+(x1-x0)*(time-line.Start)/(line.End-line.Start);

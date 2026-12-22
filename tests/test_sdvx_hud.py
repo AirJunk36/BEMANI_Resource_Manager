@@ -246,6 +246,41 @@ class HudTests(unittest.TestCase):
             del art[prefix+'none']
             self.assertEqual(_skill(art,0),'legacy')
 
+    def test_rank_plate_uses_authored_scale_and_empty_state(self):
+        from iidxviewer.sdvx_hud import _image
+        from iidxviewer.sdvx_profile import _player, _rank_image
+        badge = _image(226,64)
+        badge.fill(QColor('white'))
+        for version,radar,x,y,w in ((5,None,172,129,102), (6,None,168,217,81),
+                                   (7,None,235,258,95), (7,(),63,212,90)):
+            with self.subTest(version=version,radar=radar):
+                atlas = _Atlas(BytesIO(),self.tmp,version)
+                prefix = 'skill_' if version == 5 else 'skill_back_panel_'
+                art = {prefix+'none':badge}
+                self.assertIs(_rank_image(atlas,art,0),badge)
+                self.assertIsNone(_rank_image(atlas,art,-1))
+                with patch.object(atlas,'add') as add:
+                    _player(atlas,art,version,None,'',0,-1,radar=radar)
+                card = add.call_args.args[1]
+                row = [i for i in range(card.width()) if card.pixelColor(i,y).alpha()]
+                self.assertEqual(len(row),w)
+                self.assertAlmostEqual((row[0]+row[-1]+1)/2,x,delta=.5)
+
+    def test_rank_ink_is_centered_on_its_own_plate_and_leaves_template_clean(self):
+        from iidxviewer.sdvx_hud import _image
+        from iidxviewer.sdvx_profile import _rank_image
+        plate = _image(226,64)
+        for edition,prefix,cx in ((5,'skill_',139), (6,'skill_back_panel_',132)):
+            atlas = _Atlas(BytesIO(),self.tmp,edition)
+            art = {f'{prefix}{i:02}':plate for i in (3,10,11,12)}
+            for rank in (3,10,11,12):
+                image = _rank_image(atlas,art,rank)
+                ink = [x for x in range(226) if any(image.pixelColor(x,y).alpha() for y in range(64))]
+                self.assertAlmostEqual((min(ink)+max(ink)+1)/2,cx,delta=1)
+                self.assertGreater(min(ink),49)
+                self.assertLess(max(ink),220)
+        self.assertEqual(plate,_image(226,64))
+
     def test_akaname_picker_preserves_colour_runs_only_for_display(self):
         from iidxviewer.sdvx_hud import _image, _paint
         path = self.db.with_name('akaname_parts.xml')

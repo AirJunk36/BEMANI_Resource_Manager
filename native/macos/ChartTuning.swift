@@ -98,7 +98,7 @@ struct ChartTuning: Equatable {
     var anchor: Double?
     var manual = 3.0
     var laneSpeed = 6.0
-    var trackLength = 42.0, trackPosition = 75.0
+    var trackLength = 36.0, trackPosition = 71.0
     var actorSize = 100.0, actorOffset = 0.0, deckSize = 100.0
     private let allowsCovers: Bool
     private(set) var top = 0, bottom = 0, lift = 0

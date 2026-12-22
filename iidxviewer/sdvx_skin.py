@@ -85,7 +85,7 @@ def skin_catalog(audio):
 
 
 def skin_key(files):
-    digest = blake2s(digest_size=16)
+    digest = blake2s(b'lane-99', digest_size=16)
     for path in files.values():
         stat = path.stat()
         digest.update(f'{path}:{stat.st_mtime_ns}:{stat.st_size}'.encode('utf-8'))
@@ -253,10 +253,11 @@ def _project_lane(image, *, origin=.5):
     painter = QPainter(result)
     try:
         painter.setRenderHints(QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.Antialiasing)
-        # Leave room above the visible horizon, even when the lane extends
-        # behind the controller. Both native projections crop the same 95%.
-        shift = .95*w*origin
-        painter.setTransform(QTransform(.05, 0, 0, -shift/h, .05, -.95/h, shift, 0, 1))
+        # Both players crop this 99% taper. Its tip must extend past the
+        # visible horizon even at close zoom with the lane behind the rail.
+        taper = .99
+        shift = taper*w*origin
+        painter.setTransform(QTransform(1-taper, 0, 0, -shift/h, 1-taper, -taper/h, shift, 0, 1))
         painter.drawImage(0, 0, image)
     finally:
         painter.end()

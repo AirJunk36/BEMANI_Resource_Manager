@@ -182,12 +182,24 @@ public sealed partial class MainWindow
         foreach (var (t,state) in new[]{(1.049,1),(1.05,0),(1.10,1),(1.075,0)})
             if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
                 throw new Exception("SDVX held laser phase or miss state mismatch");
-        foreach (double far in new[] {.17,1,1.9})
+        foreach (double far in new[] {.09,.17,1,1.9})
         foreach (double p in new[] {0,.045,.09,.135,.18,.35}) {
             var tip=ChartSurface.LaserTip(800*p*far/(1-p*(1-far)),800,far,60);
             double expected=p==0 ? 0 : p<=.045 ? .15625 : p<=.09 ? .5 : p<=.135 ? .84375 : 1;
-            if (Math.Abs(tip.Alpha-expected)>1e-9 || tip.Length<=0)
-                throw new Exception("SDVX laser entry projection mismatch");
+            if (Math.Abs(tip.Growth-expected)>1e-9 || tip.Length<=0)
+                throw new Exception("SDVX turn growth mismatch");
+        }
+        foreach (var (width,height,expectedHeight) in new[] {(500,800,36),(600,400,21),(600,200,17)}) {
+            double laserFade=ChartSurface.LaserFadeHeight(width,height);
+            if (Math.Abs(laserFade-expectedHeight)>1e-9 ||
+                ChartSurface.LaserOpacity(-1,laserFade,256)!=0 ||
+                ChartSurface.LaserOpacity(0,laserFade,256)!=0 ||
+                ChartSurface.LaserOpacity(laserFade*.25,laserFade,256)!=40 ||
+                ChartSurface.LaserOpacity(laserFade*.5,laserFade,192)!=96 ||
+                ChartSurface.LaserOpacity(laserFade*.75,laserFade,256)!=216 ||
+                ChartSurface.LaserOpacity(laserFade,laserFade,256)!=256 ||
+                ChartSurface.LaserOpacity(height,laserFade,192)!=192)
+                throw new Exception("SDVX laser opacity must follow each projected row");
         }
         if (Math.Abs(ChartSurface.LaserTip(0,800,.17,60).Length-800*.017/.917)>1e-8)
             throw new Exception("SDVX marker position mismatch");

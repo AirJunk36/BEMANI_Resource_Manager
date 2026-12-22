@@ -13,7 +13,9 @@ import math
 # specifies the physical samples for normalized controller values -1, 0 and 1.
 _BASE_DISTANCE = 60.12
 _BASE_PITCH = .72  # radians
-_BASE_FAR = .17
+# Neutral distant width / rail width, measured on a 9:16 playfield.
+# Keep the eight-beat approach independent of the projected screen length.
+_BASE_FAR = .09
 _PLANE_LENGTH = _BASE_DISTANCE * (1/_BASE_FAR - 1) / math.cos(_BASE_PITCH)
 _BASE_RISE = _PLANE_LENGTH * math.sin(_BASE_PITCH) * _BASE_FAR / _BASE_DISTANCE
 _LENS_NAMES = {'3':'CAM_Radi', '4':'CAM_RotX'}
