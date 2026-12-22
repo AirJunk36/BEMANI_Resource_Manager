@@ -9,15 +9,16 @@ from collections import defaultdict
 import math
 
 
-# Perspective is calibrated to the preview's neutral lane dimensions. Realize
-# specifies the physical samples for normalized controller values -1, 0 and 1.
+# Pseudo3dGameWorld scales the unit lane to 61 by 755. The transposed
+# view/projection matrix uses w = 2Q * z + 3 (eye at -3, near 1, far 5000).
+# Keep authored radius keys in their own units until projection.
 _BASE_DISTANCE = 60.12
-_BASE_PITCH = .72  # radians
-# Neutral distant width / rail width, measured on a 9:16 playfield.
-# Keep the eight-beat approach independent of the projected screen length.
-_BASE_FAR = .09
-_PLANE_LENGTH = _BASE_DISTANCE * (1/_BASE_FAR - 1) / math.cos(_BASE_PITCH)
-_BASE_RISE = _PLANE_LENGTH * math.sin(_BASE_PITCH) * _BASE_FAR / _BASE_DISTANCE
+_BASE_PITCH = .72
+_PLANE_LENGTH = 755.
+_EYE_OFFSET = 3 * 4999 / 10000
+_BASE_DEPTH = _BASE_DISTANCE + _EYE_OFFSET
+_BASE_RISE = (_PLANE_LENGTH * math.sin(_BASE_PITCH) /
+              (_BASE_DEPTH + _PLANE_LENGTH * math.cos(_BASE_PITCH)))
 _LENS_NAMES = {'3':'CAM_Radi', '4':'CAM_RotX'}
 # Fallback polynomials used when a VOX has no calibration block.
 _DEFAULT_LENSES = {'CAM_Radi': (_BASE_DISTANCE, 46.5, 3.5),
@@ -43,7 +44,7 @@ def _projection(pitch, radius):
     This keeps notes fixed to the moving lane and avoids a singularity when a
     scripted pitch takes the far end behind the camera.
     """
-    near = max(10., min(1000., radius))
+    near = max(10., min(1000., radius)) + _EYE_OFFSET
     z, y = _PLANE_LENGTH*math.cos(pitch), _PLANE_LENGTH*math.sin(pitch)
     limit = 3*_BASE_RISE  # clears the full viewport even at 35% track length
     travel = 1.
@@ -52,7 +53,7 @@ def _projection(pitch, radius):
     if z*travel < -near*2/3:
         travel = -near*2/(3*z)
     far = near + z*travel
-    return near/far, _BASE_DISTANCE/near, y*travel/(far*_BASE_RISE), travel
+    return near/far, _BASE_DEPTH/near, y*travel/(far*_BASE_RISE), travel
 
 
 class _Curve:

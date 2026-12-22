@@ -251,7 +251,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             portrait.Clip=new RectangleGeometry { Rect=new(0,0,w,h) };
         }
         stage.Arrange(w,h,Tuning);
-        var (rail,lane)=SdvxCameraView.Bounds(h,stage.HasDeck,Tuning.TrackPosition,Tuning.TrackLength);
+        var (rail,lane)=SdvxCameraView.Bounds(h,Tuning.TrackPosition,Tuning.TrackLength);
         double horizon=rail-lane;
         double keyHeight=stage.HasDeck ? 0 : Math.Min(24,h-rail);
         double reserve=h-rail-keyHeight;
@@ -342,7 +342,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         UpdateWidth();
     }
     private void UpdateWidth() {
-        double lane=stage.Skin?["lane"] is null ? 544d/960 : 768d/960;
+        double lane=SdvxCameraView.WidthRatio*(stage.Skin?["lane"] is null ? 544d/768 : 1);
         double limit=Timeline?.Sdvx==true ? Math.Max(52,portrait.Width*lane) : columns.Length*50;
         if (field.MaxWidth!=limit) field.MaxWidth=labels.MaxWidth=limit;
     }
@@ -497,12 +497,14 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             // carry the turn pivot off screen along with the projected lane.
             double x=portrait.Width/2,middle=portrait.Height/2-highway.Margin.Top;
             double a=Math.Cos(radians),b=Math.Sin(radians);
-            double dx=middle*Math.Sin(tilt),dy=middle*(1-Math.Cos(tilt));
+            double pivot=portrait.Height*SdvxCameraView.Pivot-highway.Margin.Top;
+            double dx=middle*Math.Sin(tilt)+pivot*(b-Math.Sin(tilt));
+            double dy=middle*(1-Math.Cos(tilt))+pivot*(Math.Cos(tilt)-a);
             double facing=view.Length<0 ? -1 : 1,flip=height*(1-facing);
             var matrix=new Matrix(a,b,-b*facing,a*facing,x+dx-a*x-b*flip,dy-b*x+a*flip);
             if (!camera.Matrix.Equals(matrix)) camera.Matrix=matrix;
             stage.DrawField(data,Tuning,notes,lasers,slots,time,width*view.Width,view,visual,fade);
-            under=stage.HasDeck ? (stage.Skin?["lane_mask"]?.Height ?? 300)*portrait.Width/1080 : portrait.Height*.049;
+            under=stage.HasDeck ? (stage.Skin?["lane_mask"]?.Height ?? 300)*portrait.Width/1080 : portrait.Height*(1-Tuning.TrackPosition/100);
             // Clip overscan outside the portrait, never at the neutral horizon.
             over=Math.Clamp(height*(data.MaxLaneLength-1),0,Math.Max(0,portrait.Height*1.16-height));
             offset=over+height-span;

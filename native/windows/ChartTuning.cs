@@ -19,9 +19,11 @@ internal readonly record struct ChartVisuals(double Lane,double Hud,double Split
 }
 internal sealed record ChartCue(double Time,string Name,string Value);
 internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length,double Travel=1) {
-    internal static readonly SdvxCameraView Neutral=new(0,0,0,.09,1,1);
-    internal static (double Rail,double Lane) Bounds(double height,bool deck,double position,double length) =>
-        (height*(deck ? position/100 : .951),height*(length/100+(deck ? 0 : .241)));
+    // Neutral projection of the 61 by 755 lane in sdvx_camera.py.
+    internal const double WidthRatio=.782268514, VisibleBeats=(3640d-240)/480, Pivot=660d/1920;
+    internal static readonly SdvxCameraView Neutral=new(0,0,0,.097928,1,1);
+    internal static (double Rail,double Lane) Bounds(double height,double position,double length) =>
+        (height*position/100,height*length/100);
 }
 
 internal sealed record ChartTimeline(string Layout, double[][] Notes, double[][] Lasers, double[] Bars,
@@ -273,7 +275,7 @@ internal sealed class ChartTuning(string layout)
         Display=Display with { Gauge=Display.Gauge=="maxxive" ? "excessive" : "effective" };
         return true;
     }
-    public double TrackPosition=71,TrackLength=36,DeckSize=100,ActorSize=100,ActorOffset;
+    public double TrackPosition=70.31,TrackLength=35.17,DeckSize=100,ActorSize=100,ActorOffset;
     public string? StageSong;
     public void MatchStage(SdvxCatalog? data) {
         if (StageSong!=data?.Audio) Stage=Stage with { Scene="",Actor="" };
@@ -391,11 +393,9 @@ internal sealed partial class ChartOptions : StackPanel
             });
         } else {
             Children.Add(Label(Tr("轨道长度")+" (%)"));
-            Children.Add(Number(Tr("轨道长度"),35,67,1,()=>Value.TrackLength,v=>Value.TrackLength=v));
-            if (data.Stage is {} s && (s.Default_deck!="" || s.Themes.Any(t=>t.Has_controller))) {
-                Children.Add(Label(Tr("轨道位置")+" (%)"));
-                Children.Add(Number(Tr("轨道位置"),68,83,1,()=>Value.TrackPosition,v=>Value.TrackPosition=v));
-            }
+            Children.Add(Number(Tr("轨道长度"),35,67,.01,()=>Value.TrackLength,v=>Value.TrackLength=v));
+            Children.Add(Label(Tr("轨道位置")+" (%)"));
+            Children.Add(Number(Tr("轨道位置"),68,83,.01,()=>Value.TrackPosition,v=>Value.TrackPosition=v));
             Effects(audioFX);
             Children.Add(Palette(0,Tr("左激光")));
             Children.Add(Palette(1,Tr("右激光")));

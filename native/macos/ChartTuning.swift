@@ -98,7 +98,7 @@ struct ChartTuning: Equatable {
     var anchor: Double?
     var manual = 3.0
     var laneSpeed = 6.0
-    var trackLength = 36.0, trackPosition = 71.0
+    var trackLength = 35.17, trackPosition = 70.31
     var actorSize = 100.0, actorOffset = 0.0, deckSize = 100.0
     private let allowsCovers: Bool
     private(set) var top = 0, bottom = 0, lift = 0
@@ -473,13 +473,11 @@ struct ChartOptions: View {
             speedControls
             if data.sdvx {
                 Text(tr("轨道长度")+" (%)").font(.caption.weight(.semibold))
-                TuningNumber(live:live,name:tr("轨道长度"),range:35...67,step:1,value:Binding(
-                    get:{ tuning.trackLength },set:{ tuning.trackLength=min(67,max(35,$0.rounded())) }))
-                if tuning.stage.nemsys && (data.stage?.default_deck.isEmpty == false || data.stage?.theme(tuning.stage.version)?.has_controller == true) {
-                    Text(tr("轨道位置")+" (%)").font(.caption.weight(.semibold))
-                    TuningNumber(live:live,name:tr("轨道位置"),range:68...83,step:1,value:Binding(
-                        get:{ tuning.trackPosition },set:{ tuning.trackPosition=min(83,max(68,$0.rounded())) }))
-                }
+                TuningNumber(live:live,name:tr("轨道长度"),range:35...67,step:0.01,value:Binding(
+                    get:{ tuning.trackLength },set:{ tuning.trackLength=min(67,max(35,($0*100).rounded()/100)) }))
+                Text(tr("轨道位置")+" (%)").font(.caption.weight(.semibold))
+                TuningNumber(live:live,name:tr("轨道位置"),range:68...83,step:0.01,value:Binding(
+                    get:{ tuning.trackPosition },set:{ tuning.trackPosition=min(83,max(68,($0*100).rounded()/100)) }))
             }
             Divider()
             if !data.sdvx {

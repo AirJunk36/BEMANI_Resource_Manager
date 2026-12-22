@@ -14,7 +14,6 @@ internal sealed class ChartSurface : IDisposable
     private static readonly uint[] laneColors=[0xff222639,0xff0c0f1c,0xff321b29];
     private readonly Dictionary<double,(double Row,double Half,int Chain)> joints=[];
     private bool beamPass;
-    private double beamFadeHeight;
     private byte[] pixels=[], background=[];
     private double[]? cachedEdges;
     private double cachedCursor,cachedBottom,cachedTravel,ratio;
@@ -66,15 +65,14 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         if (end<=start) return;
-        uint baseAlpha=(uint)Math.Round(opacity*256);
+        uint alpha=(uint)Math.Round(opacity*256);
+        if (alpha==0) return;
         double dl=(c-a)*sx/dy,dr=(d-b)*sx/dy;
         double l=(a+padding)*sx+(start+.5-y0)*dl,r=(b+padding)*sx+(start+.5-y0)*dr;
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
         for (int y=start;y<end;y++,l+=dl,r+=dr) {
             double left=Math.Max(0,l),right=Math.Min(stride,r);
             if (right<=left) continue;
-            uint alpha=RowOpacity(y,baseAlpha);
-            if (alpha==0) continue;
             int x=(int)left,z=(int)right;
             var row=target.Slice(y*stride,stride);
             if (x==z) {
@@ -91,27 +89,18 @@ internal sealed class ChartSurface : IDisposable
         }
     }
 
-    // Fade by projected row so every segment shares the same horizon,
-    // even if the head of a curved laser has already reached the player.
-    internal static double LaserFadeHeight(double width,double height) =>
-        Math.Clamp(width*.035,height*.045,height*.085);
+    // Project through the top edge. FirstRow clips the plate and the tip
+    // of a leading turn as they enter the visible plane.
+    internal static double ApproachRow(double progress,double height,double far) =>
+        height*far*progress/Math.Max(.001,1-(1-far)*progress);
 
-    internal static uint LaserOpacity(double row,double fadeHeight,uint alpha) {
-        if (row>=fadeHeight) return alpha;
-        double t=Math.Max(0,row/fadeHeight);
-        return (uint)Math.Round(alpha*t*t*(3-2*t));
-    }
-
-    private uint RowOpacity(int y,uint alpha) =>
-        beamPass ? LaserOpacity((y+.5)/sy-originY,beamFadeHeight,alpha) : alpha;
-
-    // A start plate is 0.1 long in lane coordinates. Its projection and
-    // the growth of a new turn depend on depth, independently of brightness.
-    internal static (double Length,double Growth) LaserTip(double row,double height,double far,double radius) {
+    internal static (double Length,double Half) LaserTip(double row,double height,double far,double radius) {
         double d=Math.Max(.001,far+(1-far)*row/height);
         double projected=.1*height*d*d/Math.Max(.001,far-.1*(1-far)*d);
-        double t=Math.Clamp(row/(.18*height*d),0,1);
-        return (Math.Min(2*radius*d,projected),t*t*(3-2*t));
+        double length=Math.Min(2*radius*d,projected);
+        // Limit the leading stub on reverse pitches as well.
+        double stub=.1225*height*d*d/Math.Max(.001,far-.1225*(1-far)*d);
+        return (length,Math.Min(radius*d*.825,Math.Min(length/2,stub/2.45)));
     }
 
     private double Depth(double row) => sdvx ? 1-(1-ratio)*(cursor-row)/height : 1;
@@ -203,11 +192,9 @@ internal sealed class ChartSurface : IDisposable
         double y0=(top+originY)*sy,dy=(bottom-top)*sy;
         int start=FirstRow(top),end=LastRow(bottom);
         var target=MemoryMarshal.Cast<byte,uint>(pixels);
-        uint baseAlpha=(uint)Math.Round(opacity*256);
-        if (baseAlpha==0) return;
+        uint rowOpacity=(uint)Math.Round(opacity*256);
+        if (rowOpacity==0) return;
         for (int y=start;y<end;y++) {
-            uint rowOpacity=RowOpacity(y,baseAlpha);
-            if (rowOpacity==0) continue;
             double p=(y+.5-y0)/dy;
             double sourceP=sourceTop+p*(sourceBottom-sourceTop);
             double left=(a+(c-a)*p+padding)*sx,right=(b+(d-b)*p+padding)*sx;
@@ -270,7 +257,7 @@ internal sealed class ChartSurface : IDisposable
         double top=tuning.Covers[0]*height/1000, bottom=cursor-tuning.Covers[1]*height/1000;
         under=Math.Min(under,.90*height/Math.Max(.001,Math.Abs(1-ratio)));
         double noteBottom=sdvx ? Math.Min(bufferHeight-originY,cursor+under) : bottom;
-        double span=(sdvx ? 8*travel : 174000d/36000)/tuning.Speed(data);
+        double span=(sdvx ? SdvxCameraView.VisibleBeats*travel : 174000d/36000)/tuning.Speed(data);
         double beat=data.Beat(time),behind=-under*ratio/(height+(1-ratio)*under);
         double earlier=sdvx ? data.Seconds(beat+span*behind) : time;
         double start=Math.Max(0,Math.Min(time-.065,earlier)),end=data.Seconds(beat+span);
@@ -413,12 +400,14 @@ internal sealed class ChartSurface : IDisposable
         }
         if (sdvx) {
             // The plate extends 0.1 ahead of the authored laser head.
-            var segments=lasers.Visible(start,data.Seconds(beat+span*1.10));
+            // A turn can add 2.45 half-plates ahead of the 0.1 start plate.
+            double markerEnd=data.Seconds(beat+span*1.25);
+            var segments=lasers.Visible(start,markerEnd);
+            double LaserRow(double at) => at<=end ? Y(at) : ApproachRow(1-(data.Beat(at)-beat)/span,height,ratio);
             double radius=width*LaserHalfWidth;
             // Keep one cabinet texture running along the full beam. Restarting
             // its vertical UVs at each VOX point makes every bend look tiled.
             double Center(double x)=>radius+(width-2*radius)*x;
-            beamFadeHeight=LaserFadeHeight(width,height);
             beamPass=true;
             for (int side=0;side<2;side++) {
                 int tone=tuning.Lasers[side];
@@ -446,12 +435,9 @@ internal sealed class ChartSurface : IDisposable
                 joints.Clear();
                 foreach (var s in segments)
                     if (s[2]==side && s[0]==s[1]) {
-                        double row=Y(s[0]);
-                        if (row>=0 && row<=noteBottom+radius*3) {
-                            var tip=LaserTip(row,height,ratio,radius);
-                            double half=Math.Min(radius*Depth(row)*.825,tip.Length/2);
-                            joints[s[0]]=(row,Math.Max(.01,half*tip.Growth),Chain(s[0]));
-                        }
+                        double row=LaserRow(s[0]);
+                        if (row<=noteBottom+radius*3)
+                            joints[s[0]]=(row,LaserTip(row,height,ratio,radius).Half,Chain(s[0]));
                     }
                 int headIndex=ChartTrack.LowerBound(heads,start);
                 foreach (var s in segments) {
@@ -459,23 +445,22 @@ internal sealed class ChartSurface : IDisposable
                     while (headIndex<heads.Length && heads[headIndex]<s[0]) headIndex++;
                     bool head=headIndex<heads.Length && heads[headIndex]==s[0];
                     if (head) headIndex++;
-                    if (s[0]>end) {
+                    if (s[0]>end && s[0]!=s[1]) {
                         if (tag is not null && head) {
-                            double p=1-(data.Beat(s[0])-beat)/span;
-                            double row=height*ratio*p/Math.Max(.001,1-(1-ratio)*p);
-                            LaserHead(tag,Center(s[3]),row,radius);
+                            LaserHead(tag,Center(s[3]),LaserRow(s[0]),radius);
                         }
                         continue;
                     }
                     bool lit=effects && time<=chainEnd && s[0]>=chainStart && s[0]<nextStart && (next>0 || s[0]<=time);
-                    var line=ChartTimeline.VisibleLaser(s,Math.Min(earlier,time),end);
-                    double a=Y(line.Start),b=Y(line.End);
-                    if (a<top-radius || b>noteBottom+radius) continue;
+                    var line=ChartTimeline.VisibleLaser(s,Math.Min(earlier,time),markerEnd);
+                    double a=LaserRow(line.Start),b=LaserRow(Math.Min(markerEnd,line.End));
+                    if ((s[0]!=s[1] && a<top-radius) || b>noteBottom+radius) continue;
                     double x0=Center(line.X0),x1=Center(line.X1);
                     if (s[0]==s[1]) {
                         if (!joints.TryGetValue(s[0],out var joint)) continue;
                         double half=joint.Half,tip=half*2.45;
                         if (tag is not null && head && s[0]>time) LaserHead(tag,x0,a+tip,radius);
+                        if (a+tip<=0) continue;
                         int lo=EndIndex(s[0]);
                         if ((lit ? illuminated : straight) is {} tipTexture) {
                             if (head) Texture(tipTexture,X(x0-radius,a+half),X(x0+radius,a+half),

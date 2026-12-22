@@ -82,7 +82,7 @@ internal sealed partial class SdvxStage
         unit=w/1080; center=w/2;
         hudScale.ScaleX=hudScale.ScaleY=unit;
         Transition.Width=w; Transition.Height=h;
-        var (line,lane)=SdvxCameraView.Bounds(h,HasDeck,tuning.TrackPosition,tuning.TrackLength);
+        var (line,lane)=SdvxCameraView.Bounds(h,tuning.TrackPosition,tuning.TrackLength);
         double top=Math.Max(0,line-lane);
         lineY=line;
         impactCamera.CenterX=deckCamera.CenterX=center;

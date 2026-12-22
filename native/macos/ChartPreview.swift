@@ -51,12 +51,12 @@ struct ChartCue: Decodable {
 
 struct SDVXCameraView {
     var angle = 0.0, tilt = 0.0, deck = 0.0
-    var far = 0.09, width = 1.0, length = 1.0, travel = 1.0
-
-    static func bounds(in height: Double, deck: Bool, position: Double, length: Double) -> (rail: Double, lane: Double) {
-        let rail = height * (deck ? position/100 : 0.951)
-        return (rail, height * (length/100 + (deck ? 0 : 0.241)))
-    }
+    // Neutral projection of the 61 x 755 lane (see sdvx_camera.py).
+    // DrawRangeEx advances by 480 units/beat and reserves 240 behind the rail.
+    static let widthRatio = 0.782268514
+    static let visibleBeats = (3640.0-240)/480
+    static let pivot = 660.0/1920
+    var far = 0.097928, width = 1.0, length = 1.0, travel = 1.0
 }
 
 final class ChartTimeline: Decodable {
@@ -127,18 +127,20 @@ final class ChartTimeline: Decodable {
         let slope = (y-x)/(b-a)
         return (lo,hi, x+(lo-a)*slope, y-(b-hi)*slope)
     }
-    // Fade on the projected lane. A chart-time ramp alone collapses to a
-    // few rows under perspective and cannot soften later turns in a chain.
-    static func laserFadeHeight(width:Double, height:Double) -> Double {
-        min(height*0.085,max(height*0.045,width*0.035))
+    // Keep projecting just beyond the far edge so the plate and a leading
+    // slam can cross it continuously. The beam surface clips at row zero.
+    static func approachRow(_ progress: Double, height: Double, far: Double) -> Double {
+        height*far*progress / max(0.001,1-(1-far)*progress)
     }
     // Project both ends of the 0.1-lane start plate up to the camera pole.
-    static func laserTip(row: Double, height: Double, far: Double, radius: Double) -> (length: Double, growth: Double) {
+    static func laserTip(row: Double, height: Double, far: Double, radius: Double) -> (length: Double, half: Double) {
         let d = max(0.001,far+(1-far)*row/height)
         let projected = 0.1*height*d*d / max(0.001,far-0.1*(1-far)*d)
-        // Grow the turn's footprint in lane space independently of opacity.
-        let t = min(1,max(0,row/(0.18*height*d)))
-        return (min(2*radius*d,projected),t*t*(3-2*t))
+        let length = min(2*radius*d,projected)
+        // A leading stub reaches 2.45 half-turns. Bound its projected
+        // length too, especially when the lens looks back along the lane.
+        let stub = 0.1225*height*d*d / max(0.001,far-0.1225*(1-far)*d)
+        return (length,min(radius*d*0.825,length/2,stub/2.45))
     }
     // A held laser alternates ON and LP every 50 ms across the whole chain.
     // Phase-lock to chart time for deterministic pause, seek and movie frames.
@@ -480,19 +482,6 @@ final class ChartCanvas: NSView {
     // Build the strips in lane coordinates. Clipping adjacent pieces against
     // the tilted horizon independently leaves a hairline on every VOX tick.
     // Reuse one bitmap and apply the camera only to the final image.
-    private static let laserFade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(),
-        colors: (0...16).map { step -> CGColor in
-            let t = CGFloat(step)/16
-            return CGColor(gray:1,alpha:t*t*(3-2*t))
-        } as CFArray, locations:nil)
-    static func fadeLasers(in ctx:CGContext, rect:CGRect, height:Double) {
-        guard let fade = laserFade, height > 0 else { return }
-        ctx.saveGState()
-        ctx.clip(to:CGRect(x:rect.minX,y:0,width:rect.width,height:height))
-        ctx.setBlendMode(.destinationIn)
-        ctx.drawLinearGradient(fade,start:.zero,end:CGPoint(x:0,y:height),options:.drawsAfterEndLocation)
-        ctx.restoreGState()
-    }
     private var laserPlane: CGContext?
     private static let laserHalfWidth = 0.0925
     private func beginLasers(in target: CGContext, center: Double, width: Double, height: Double)
@@ -670,7 +659,8 @@ final class ChartCanvas: NSView {
     }
     var portraitRect: CGRect {
         let w = min(bounds.width,bounds.height*9/16)
-        return CGRect(x:bounds.midX-w/2,y:0,width:w,height:bounds.height)
+        let h = min(bounds.height,w*16/9)
+        return CGRect(x:bounds.midX-w/2,y:bounds.midY-h/2,width:w,height:h)
     }
     override func draw(_ dirtyRect: NSRect) {
         Self.background.setFill(); bounds.fill()
@@ -689,8 +679,12 @@ final class ChartCanvas: NSView {
             sdvx && run?.missed(lane,at:time) == true
         }
         let deck = stage?.hasDeck == true
-        let field = portraitRect
+        let portrait = portraitRect
+        let field = portrait.offsetBy(dx:0,dy:-portrait.minY)
         let stageWidth = field.width, stageHeight = field.height
+        ctx.saveGState()
+        defer { destination.restoreGState() }
+        if sdvx { ctx.translateBy(x:0,y:portrait.minY) }
         func texture(_ image: CGImage, _ rect: CGRect, opacity: CGFloat = 1) {
             guard rect.width > 0, rect.height > 0 else { return }
             ctx.saveGState()
@@ -713,11 +707,12 @@ final class ChartCanvas: NSView {
         // surface for clipping, while the console stays at the rail.
         laneAlpha *= min(1,abs(view.length)/0.10)
         // The console's transparent top lip sits behind the judgement line.
-        let viewport = SDVXCameraView.bounds(in:stageHeight,deck:deck,position:tuning.trackPosition,length:tuning.trackLength)
+        let rail = stageHeight*tuning.trackPosition/100
+        let laneHeight = stageHeight*tuning.trackLength/100
         let entrance = min(1,remaining/1.35)
-        let spanY = viewport.lane * max(0.10,abs(view.length)) * (1-0.14*entrance*entrance)
-        let horizon = viewport.rail-spanY
-        let hudHorizon = max(0,viewport.rail-viewport.lane)
+        let spanY = laneHeight * max(0.10,abs(view.length)) * (1-0.14*entrance*entrance)
+        let horizon = rail-spanY
+        let hudHorizon = max(0,rail-laneHeight)
         if sdvx {
             ctx.interpolationQuality = .medium
             ctx.saveGState()
@@ -767,9 +762,7 @@ final class ChartCanvas: NSView {
         let top = height * Double(tuning.top)/1000
         let bottom = cursor - height * Double(tuning.bottom)/1000
         let available = Double(bounds.width)-20
-        // The projected field spans 768 of 960 units at the rail. Without
-        // a lane texture draw only the 544-unit playable part of the field.
-        let laneWidth = skin?["lane"] == nil ? 544.0/960 : 768.0/960
+        let laneWidth = SDVXCameraView.widthRatio * (skin?["lane"] == nil ? 544.0/768 : 1)
         let width = sdvx ? stageWidth*laneWidth*view.width :
             min(available,max(180,height*0.78) * (dual ? 2 : 1))
         let center = Double(bounds.midX), left = center-width/2
@@ -820,21 +813,20 @@ final class ChartCanvas: NSView {
             ctx.translateBy(x:-center,y:-axis)
         }
         let cameraPivot = field.midY-horizon
-        // Keep the turn axis at the neutral horizon. The projected far end
-        // can move off screen when a VOX rotates a vertical lane.
+        // The authored spin axis is independent of camera pitch and zoom.
         ctx.saveGState()
         rotatePlane(view.tilt,around:cameraPivot)
-        rotatePlane(view.angle-view.tilt,around:hudHorizon-horizon)
+        rotatePlane(view.angle-view.tilt,around:stageHeight*SDVXCameraView.pivot-horizon)
         if view.length < 0 {
             ctx.translateBy(x:0,y:2*cursor)
             ctx.scaleBy(x:1,y:-1)
         }
         let unit = stageWidth/1080
         let apron = sdvx ? (deck ? Double(skin?["lane_mask"]?.height ?? 300)*unit :
-            max(0,stageHeight-viewport.rail)) : 0
+            max(0,stageHeight-rail)) : 0
         let extensionHeight = min(apron,0.90*height/max(0.001,abs(1-farRatio)))
         let noteBottom = sdvx ? cursor+extensionHeight : bottom
-        let beat = data.beat(at:position), span = (sdvx ? 8*view.travel : 174000.0/36000) / tuning.speed(data)
+        let beat = data.beat(at:position), span = (sdvx ? SDVXCameraView.visibleBeats*view.travel : 174000.0/36000) / tuning.speed(data)
         // Invert the same projection behind the rail, up to the visible
         // edge of the cabinet. The denominator stays positive past that edge.
         let behind = -extensionHeight*farRatio/(height+(1-farRatio)*extensionHeight)
@@ -881,7 +873,8 @@ final class ChartCanvas: NSView {
             ctx.addLine(to:CGPoint(x:project(b,v),y:v)); ctx.addLine(to:CGPoint(x:project(a,v),y:v))
             ctx.closePath(); ctx.fillPath()
         }
-        let markerEnd = sdvx ? data.seconds(atBeat:beat+span*1.10) : end
+        // A turn can add 2.45 half-plates ahead of the 0.1 start plate.
+        let markerEnd = sdvx ? data.seconds(atBeat:beat+span*1.25) : end
         let segments = sdvx ? data.lasers.visible(from:start,to:markerEnd) : []
         let outside = segments.contains { $0[3] < 0 || $0[4] < 0 || $0[3] > 1 || $0[4] > 1 }
         let isolate = sdvx && outside && art
@@ -1145,7 +1138,11 @@ final class ChartCanvas: NSView {
                 func chain(_ time:Double) -> Int {
                     lowerBound(heads.count) { heads[$0] > time }
                 }
-                func footprint(_ row: Double) -> (length: Double, growth: Double) {
+                func laserRow(_ t:Double) -> Double {
+                    if t <= end { return y(t) }
+                    return ChartTimeline.approachRow(1-(data.beat(at:t)-beat)/span,height:height,far:farRatio)
+                }
+                func footprint(_ row: Double) -> (length: Double, half: Double) {
                     ChartTimeline.laserTip(row:row,height:height,far:farRatio,radius:radius)
                 }
                 // The plate precedes the authored head by 0.1 in lane space.
@@ -1162,11 +1159,9 @@ final class ChartCanvas: NSView {
                 }
                 var joints = [Double:(y:Double,h:Double,chain:Int)]()
                 for s in segments where Int(s[2]) == side && s[0] == s[1] {
-                    let row = y(s[0])
-                    guard row >= 0, row <= noteBottom+radius*3 else { continue }
-                    let tip = footprint(row)
-                    let half = min(radius*depth(row)*0.825,tip.length/2)
-                    joints[s[0]] = (row,max(0.01,half*tip.growth),chain(s[0]))
+                    let row = laserRow(s[0])
+                    guard row <= noteBottom+radius*3 else { continue }
+                    joints[s[0]] = (row,footprint(row).half,chain(s[0]))
                 }
                 // Ease the entire approach into the turn. Moving only the
                 // last subdivision can invert a short segment on tight curves.
@@ -1193,23 +1188,21 @@ final class ChartCanvas: NSView {
                 for segment in segments where Int(segment[2]) == side && segment[1] >= start {
                     let id = chain(segment[0])
                     let head = id > 0 && heads[id-1] == segment[0]
-                    if segment[0] > end {
+                    if segment[0] > end && segment[0] != segment[1] {
                         if head, segment[0] != lastMarker, let marker = skin?[prefix + (side == 0 ? "_stL" : "_stR")] {
-                            let p = 1-(data.beat(at:segment[0])-beat)/span
-                            let row = height*farRatio*p/max(0.001,1-(1-farRatio)*p)
-                            drawMarker(marker,x(segment[3]),row)
+                            drawMarker(marker,x(segment[3]),laserRow(segment[0]))
                             lastMarker = segment[0]
                         }
                         continue
                     }
                     let current = effects && position <= chainEnd && segment[0] >= chainStart &&
                         segment[0] < nextStart && (next > 0 || segment[0] <= position)
-                    let line = ChartTimeline.visibleLaser(segment,from:min(earlier,position),to:end)
-                    let a = y(line.start), b = y(line.end)
-                    if a < top-radius || b > noteBottom+radius { continue }
-                    let x0 = x(line.x0), x1 = x(line.x1)
+                    let line = ChartTimeline.visibleLaser(segment,from:min(earlier,position),to:markerEnd)
                     let instant = segment[0] == segment[1]
                     let turn = instant ? joints[segment[0]] : nil
+                    let a = turn?.y ?? y(line.start), b = laserRow(min(markerEnd,line.end))
+                    if (!instant && a < top-radius) || b > noteBottom+radius { continue }
+                    let x0 = x(line.x0), x1 = x(line.x1)
                     let h = turn?.h ?? 0, tip = h*2.45
                     if head, segment[0] > position, segment[0] != lastMarker,
                        let marker = skin?[prefix + (side == 0 ? "_stL" : "_stR")] {
@@ -1217,7 +1210,7 @@ final class ChartCanvas: NSView {
                         drawMarker(marker,x0,a+tip)
                     }
                     if instant {
-                        guard h > 0 else { continue }
+                        guard h > 0, a+tip > 0 else { continue }
                         let last = lowerBound(ends.count) { ends[$0][0] >= segment[0] }
                         let tail = last < ends.count && ends[last][0] == segment[0]
                         if let image = (current ? activeImage : nil) ?? ribbonImage {
@@ -1295,9 +1288,6 @@ final class ChartCanvas: NSView {
             }
             ctx.restoreGState()
             if let plane {
-                // Mask the combined beam layer once, before camera rotation.
-                // Keep the lane, bar lines, holds and the contact point intact.
-                Self.fadeLasers(in:ctx,rect:plane.rect,height:ChartTimeline.laserFadeHeight(width:width,height:height))
                 ctx = destination
                 plane.context.restoreGState()
                 if let image = plane.context.makeImage() {

@@ -89,12 +89,12 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(curves['CAM_Radi'][0][3],37.3075)
         self.assertAlmostEqual(curves['CAM_RotX'][0][3],1.57)
         path = camera_path(chart, [], 2)
-        self.assertAlmostEqual(at(path,.25,4),60.12/63.5575,delta=.0003)
+        self.assertAlmostEqual(at(path,.25,4),61.6197/(63.5575+1.4997),delta=.0003)
         self.assertGreater(at(path,.75,3),.995)
         self.assertGreater(.8*at(path,.75,4),1)
         self.assertGreater(.35*at(path,.75,5),1)
         self.assertLess(at(path,.75,6),.25)
-        self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.09,1,1,1))
+        self.assertEqual(tuple(at(path,1.04,i) for i in range(3,7)),(.097928,1,1,1))
 
     def test_final_zoom_continues_with_result_without_delaying_score(self):
         # The radius key starts at END POSITION and runs four seconds.
@@ -108,7 +108,7 @@ class CameraTests(unittest.TestCase):
             self.assertEqual(preview[key],original[key])
         for elapsed in (0,1.5,2.5,4,8):
             width = at(preview['camera'],chart.end+elapsed,4)
-            self.assertAlmostEqual(width,60.12/min(80,40+10*elapsed),delta=.0003)
+            self.assertAlmostEqual(width,61.6197/(min(80,40+10*elapsed)+1.4997),delta=.0003)
 
     def test_disabled_vox_rows_do_not_end_a_control_section(self):
         chart = Chart(VOX + """#SPCONTROLER
@@ -142,7 +142,7 @@ class CameraTests(unittest.TestCase):
                     self.assertGreater(at(camera,time,3),.995)
                     self.assertGreater(at(camera,time,5),2.8)
                     self.assertLess(at(camera,time,6),.25)
-                self.assertAlmostEqual(at(camera,first+1,3),.09)
+                self.assertAlmostEqual(at(camera,first+1,3),.097928)
                 self.assertAlmostEqual(at(camera,first+1,5),1)
                 self.assertAlmostEqual(at(data['visuals'],86,3),.2)
                 self.assertAlmostEqual(at(data['visuals'],117,3),0)
@@ -166,7 +166,7 @@ class CameraTests(unittest.TestCase):
                 else:
                     # The far end descends throughout the last two beats.
                     for t, height in ((119.016,.373),(119.216,.407),(119.416,.433)):
-                        horizon = .71 - .36*at(camera,t,5)
+                        horizon = .7031 - .3517*at(camera,t,5)
                         self.assertAlmostEqual(horizon,height,delta=.012)
                     self.assertLess(at(camera,stop,4),.6)
                     self.assertAlmostEqual(at(camera,stop,5),0.,places=4)
@@ -188,8 +188,19 @@ class CameraTests(unittest.TestCase):
         self.assertAlmostEqual(curves['CAM_RotX'][0][2],1.57079633)
         self.assertAlmostEqual(curves['CAM_RotX'][0][3],.72)
         neutral = Chart(VOX + "#SPCONTROLER\n001,01,00 CAM_Radi 2 0 0 0\n#END\n")
-        self.assertEqual(camera_path(neutral,[],1)[0][3:],(.09,1,1,1))
+        self.assertEqual(camera_path(neutral,[],1)[0][3:],(.097928,1,1,1))
         self.assertFalse(camera_path(Chart(VOX + "#SPCONTROLER\n001,01,00 Realize 3 0 20 60 210 0\n#END\n"),[],1))
+
+    def test_lane_bounds_match_portrait_camera(self):
+        import math
+        from iidxviewer.sdvx_camera import _projection
+        for pitch, radius, width_px, rise_px in (
+                (.72,60.12,845,675), (.775248,110.12,466,693)):
+            far, width, rise, travel = _projection(pitch,radius)
+            self.assertEqual(travel,1)
+            self.assertAlmostEqual(1080*.782268514*width, width_px, delta=1)
+            self.assertAlmostEqual(1920*.35167574*rise, rise_px, delta=1)
+            self.assertAlmostEqual(1080*.782268514*width*far, 61*853.43284/(radius+1.4997+755*math.cos(pitch)), delta=.01)
 
     def test_projected_notes_keep_depth_when_the_horizon_is_outside_the_view(self):
         import math
@@ -201,7 +212,7 @@ class CameraTests(unittest.TestCase):
                 self.assertTrue(abs(height) <= 3.00001 and width > 0)
                 for fraction in (.1, .5, .9):
                     z = fraction*travel*_PLANE_LENGTH
-                    depth = distance+z*math.cos(angle)
+                    depth = distance+1.4997+z*math.cos(angle)
                     y = height*fraction/(ratio+(1-ratio)*fraction)
                     self.assertAlmostEqual(y, z*math.sin(angle)/depth/_BASE_RISE)
 
@@ -331,7 +342,7 @@ class CameraTests(unittest.TestCase):
         points = result['camera']
         self.assertAlmostEqual(at(points, .75), -11.875, delta=.006)
         self.assertAlmostEqual(at(points, .5, 2), -11.875, delta=.006)
-        self.assertGreater(at(points, .5, 3), .09)
+        self.assertGreater(at(points, .5, 3), .097928)
         self.assertLess(at(points, .5, 4), 1.)
         self.assertAlmostEqual(at(points, 3.50)-at(points, 3.50, 2), 180, places=3)
         self.assertAlmostEqual(at(points, 4.0)-at(points, 4.0, 2), 360)
