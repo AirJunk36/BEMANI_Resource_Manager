@@ -19,6 +19,24 @@ enum ChartLaserColor: Int, CaseIterable {
     static let standard: [Self] = [.blue,.red]
 }
 
+// Keep saved values in portrait coordinates. Only the controls are relative
+// to the calibrated camera, so changing the units never moves an existing lane.
+struct SDVXTrackScale {
+    static let length = Self(base:35.17,limits:(35.17*0.8)...67)
+    static let position = Self(base:70.31,limits:(70.31*0.9)...83)
+    let base: Double
+    let limits: ClosedRange<Double>
+    var range: ClosedRange<Double> { percent(limits.lowerBound)...percent(limits.upperBound) }
+    func percent(_ value: Double) -> Double { (value/base*10000).rounded()/100 }
+    func stored(_ percent: Double) -> Double {
+        let p = (percent*100).rounded()/100
+        if p <= range.lowerBound { return limits.lowerBound }
+        if p >= range.upperBound { return limits.upperBound }
+        return base*(p/100)
+    }
+    static func snapped(_ percent: Double) -> Double { abs(percent-100) <= 1 ? 100 : percent }
+}
+
 // A green number is 600 units per second. Changing tempo moves the highway,
 // never the media clock. Only an explicit re-lock changes the reference BPM.
 struct ChartTuning: Equatable {
@@ -98,7 +116,7 @@ struct ChartTuning: Equatable {
     var anchor: Double?
     var manual = 3.0
     var laneSpeed = 6.0
-    var trackLength = 35.17, trackPosition = 70.31
+    var trackLength = SDVXTrackScale.length.base, trackPosition = SDVXTrackScale.position.base
     var actorSize = 100.0, actorOffset = 0.0, deckSize = 100.0
     private let allowsCovers: Bool
     private(set) var top = 0, bottom = 0, lift = 0
@@ -164,14 +182,14 @@ final class ChartPreferences {
                 var tuning = ChartTuning(layout:data.layout)
                 if data.sdvx {
                     let defaults = UserDefaults.standard
-                    if let value = defaults.object(forKey:"sdvxTrackLength") as? Double, (35...67).contains(value) { tuning.trackLength = value }
+                    if let value = defaults.object(forKey:"sdvxTrackLength") as? Double, SDVXTrackScale.length.limits.contains(value) { tuning.trackLength = value }
                     tuning.noticeMS = defaults.integer(forKey:"sdvxNoticeMS")
                     if let value = defaults.data(forKey:"sdvxDisplay"),
                        let state = try? JSONDecoder().decode(ChartTuning.Display.self,from:value) {
                         tuning.display = state
                         if state.score == "score" { tuning.display.score = "score_ex" }
                     }
-                    if let v = defaults.object(forKey:"sdvxTrackPosition") as? Double, (68...83).contains(v) { tuning.trackPosition = v }
+                    if let v = defaults.object(forKey:"sdvxTrackPosition") as? Double, SDVXTrackScale.position.limits.contains(v) { tuning.trackPosition = v }
                     if let v = defaults.object(forKey:"sdvxActorSize") as? Double, (70...140).contains(v) { tuning.actorSize = v }
                     if let v = defaults.object(forKey:"sdvxActorOffset") as? Double, (-20...20).contains(v) { tuning.actorOffset = v }
                     if let v = defaults.object(forKey:"sdvxDeckSize") as? Double, (80...125).contains(v) { tuning.deckSize = v }
@@ -326,12 +344,14 @@ struct TuningNumber: NSViewRepresentable {
     let step: Double
     let value: Binding<Double>
     var cover: ChartTuning.Cover?
+    var snapTrack = false
 
     final class Row: NSView {
         let title = NSTextField(labelWithString:"")
         let slider = NSSlider()
         let number = ChartNumberInput()
         let stepper = NSStepper()
+        var snapTrack = false
 
         override init(frame: NSRect) {
             super.init(frame:frame)
@@ -354,6 +374,9 @@ struct TuningNumber: NSViewRepresentable {
             stepper.frame = .init(x:w-21,y:y-12,width:19,height:24)
         }
         @objc private func set(_ sender: NSControl) {
+            if snapTrack, sender === slider, NSApp.currentEvent?.type != .keyDown {
+                slider.doubleValue = SDVXTrackScale.snapped(slider.doubleValue)
+            }
             number.value.wrappedValue = sender.doubleValue
         }
     }
@@ -368,6 +391,7 @@ struct TuningNumber: NSViewRepresentable {
         sync(row)
     }
     private func sync(_ row: Row) {
+        row.snapTrack = snapTrack
         let range = cover.map { 0...Double(live.tuning.limit($0)) } ?? range
         let slider=row.slider, stepper=row.stepper
         if row.title.stringValue != name {
@@ -462,6 +486,13 @@ struct ChartOptions: View {
             }
         }.monospacedDigit()
     }
+    @ViewBuilder private func trackControl(_ name: String, _ scale: SDVXTrackScale,
+                                           _ path: WritableKeyPath<ChartTuning,Double>) -> some View {
+        Text(name+" (%)").font(.caption.weight(.semibold))
+        TuningNumber(live:live,name:name,range:scale.range,step:0.01,value:Binding(
+            get:{ scale.percent(tuning[keyPath:path]) },
+            set:{ tuning[keyPath:path] = scale.stored($0) }),snapTrack:true)
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
@@ -472,12 +503,8 @@ struct ChartOptions: View {
             }
             speedControls
             if data.sdvx {
-                Text(tr("轨道长度")+" (%)").font(.caption.weight(.semibold))
-                TuningNumber(live:live,name:tr("轨道长度"),range:35...67,step:0.01,value:Binding(
-                    get:{ tuning.trackLength },set:{ tuning.trackLength=min(67,max(35,($0*100).rounded()/100)) }))
-                Text(tr("轨道位置")+" (%)").font(.caption.weight(.semibold))
-                TuningNumber(live:live,name:tr("轨道位置"),range:68...83,step:0.01,value:Binding(
-                    get:{ tuning.trackPosition },set:{ tuning.trackPosition=min(83,max(68,($0*100).rounded()/100)) }))
+                trackControl(tr("轨道长度"),.length,\.trackLength)
+                trackControl(tr("轨道位置"),.position,\.trackPosition)
             }
             Divider()
             if !data.sdvx {

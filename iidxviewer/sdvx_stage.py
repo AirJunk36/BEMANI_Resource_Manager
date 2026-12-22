@@ -39,7 +39,7 @@ _BACKGROUNDS = {
     121:'vn2026', 122:'vn2026_ehon',
 }
 _ACTORS = {
-    1580:('kureha_666',), 1766:('mion_10thkac','rasis_xhrono'),
+    1580:('kureha_9thkac',), 1766:('mion_10thkac','rasis_10thkac'),
     1767:('grace_mixxion_game',), 1902:('rasis_redbull5g',), 1938:('grace_sudden_game',),
     2085:('ortlinde_akasha_game',),
     2152:('rasis_hexathlon_game','left_right_hexathlon_game','left_right_hexathlon_game',
@@ -47,6 +47,24 @@ _ACTORS = {
     2330:('konoha_kiskil_game','konoha_kiskil_effect_game'),
     2406:('usagi_saihate_game','pilica_saihate_game','usagi_saihate_game')
 }
+_ALTERNATES = {'kureha_9thkac':'kureha_666', 'rasis_10thkac':'rasis_xhrono'}
+
+# Stage model scale and center offsets in a 1080 x 1920 viewport. Effect
+# layers use the same coordinates, even if their idle mesh is invisible.
+_PLACEMENT = {
+    'kureha_9thkac_0101': (.68, 0, -160),
+    'mion_10thkac_0101': (.65, 20, -400),
+    'rasis_10thkac_0101': (.98, -50, -225),
+    'grace_mixxion_game': (.75, 0, -305),
+    'rasis_redbull5g': (.75, 0, -295),
+    'grace_sudden_game': (.64, 0, -210),
+    'ortlinde_akasha_game': (.95, 0, -275),
+    **dict.fromkeys(('rasis_hexathlon_game','left_right_hexathlon_game','effect_hexathlon_game'), (.88, 0, -198)),
+    **dict.fromkeys(('konoha_kiskil_game','konoha_kiskil_effect_game'), (1.4, 0, -330)),
+    **dict.fromkeys(('usagi_saihate_game','pilica_saihate_game'), (.9, 0, -510)),
+}
+_EXIT_TRAVEL = {'LIVE2D_V2026_PILICA_OUT':2000, 'LIVE2D_V2026_USAGI_OUT_FRONT':1500,
+                'LIVE2D_V2026_USAGI_OUT_BACK':3000}
 
 
 def _stamp(path):
@@ -94,8 +112,13 @@ def _catalog(root, stamps):
 
 
 def _find_model(names, target):
-    exact = next((name for name in names if name.split('/')[1].removesuffix('.model3.json') == target), '')
-    return exact or next((name for name in names if name.split('/')[0] == target), '')
+    for key in (target, _ALTERNATES.get(target)):
+        if key:
+            exact = next((name for name in names if name.endswith('/'+key+'.model3.json')), '')
+            match = exact or next((name for name in names if name.startswith(key+'/')), '')
+            if match:
+                return match
+    return ''
 
 
 def stage_catalog(audio, chart):
@@ -794,8 +817,10 @@ def _motion_names(label, slot=0):
         return ('meet_out','out2','out')
     if key == 'mion_out':
         return ('out1','out')
-    name = {'i9':'in','i10':'r_good','i11':'r_verygood','i5':'out',
-            'i40':'in1','i41':'in2','i42':'last','ken':'r_good',
+    if suffix in ('i10','ken'):
+        return ('ken','r_good')
+    name = {'i9':'in','i11':'last','i5':'out',
+            'i40':'in1','i41':'in2','i42':'last',
             'invertion':'in2'}.get(suffix, suffix)
     return (name, name+'1', 'r_'+name, 'r_verygood' if name == 'last' else '')
 
@@ -803,9 +828,9 @@ def _motion_names(label, slot=0):
 def _following(name):
     if name in ('eg1_in','eg2_in','eg3_in'):
         return name[:-3]
-    if name in ('gun1','drink','eg1_out'):
+    if name in ('gun1','drink','eg1_out','ken'):
         return 'idle2'
-    if name in ('fly','eg2_out'):
+    if name in ('fly','eg2_out','last'):
         return 'idle3'
     if name == 'meet_in':
         return 'meet_idle'
@@ -832,6 +857,8 @@ class _Actor:
         self.idle = next((self.motions[k] for k in ('idle','idle1','loop','idle1a','idle1b')
                           if k in self.motions), self.package.animations[0])
         doc = self.package.archive
+        self.placement = _placement(doc.path)
+        self.exit = None
         self.non_looping = set()
         self.periods = {}
         for name,anim in self.motions.items():
@@ -849,7 +876,6 @@ class _Actor:
     def _schedule(self, events, slot):
         self.commands, self.switches = [], []
         self.mirror = any(label.startswith('LIVE2D_BPL3_LEFT_') for _,label in events)
-        self.rasis = any(label.startswith('LIVE2D_RASIS_I_') for _,label in events)
         for when, label in events:
             if label in ('LIVE2D_ON','i1','LIVE2D_OFF','i0'):
                 on = label in ('LIVE2D_ON','i1')
@@ -993,13 +1019,36 @@ def _actor_framing(aspect, spans):
     return fitted,min(.50,max(.26,center))
 
 
+def _placement(path):
+    return _PLACEMENT.get(path.name.casefold().removesuffix('.model3.json'))
+
+
 def _cast_framing(rect, actors):
-    # The BPL2 game model has its own 1024-unit viewport and anchor. Keep
-    # one uniform scale for its wings, body and all four entrance motions.
     aspect = (rect[1]-rect[0])/(rect[3]-rect[2])
-    if any(a.package.archive.path.name.casefold() == 'grace_sudden_game.model3.json' for a in actors):
-        return 1024*.64/aspect/1920, .5-210/1920
+    if placement := _placement(actors[0].package.archive.path):
+        size,_,dy = placement
+        return 1024*size/aspect/1920, .5+dy/1920
     return _actor_framing(aspect,[span for a in actors if (span := _rest_span(a))])
+
+
+def _pose(actor, t, events):
+    height,cy = actor.framing
+    cx = .5 + actor.placement[1]/1080 if actor.placement else .5
+    # The duet resets the model's base anchor to (604,902), preserving
+    # its local offset. Solo and duet take the same path on a direct seek.
+    if actor.scene.animation.group.casefold().startswith('meet_'):
+        cx += 64/1080
+        cy -= 58/1920
+        height *= .725
+    if events and actor.exit:
+        start,distance = actor.exit
+        elapsed = t-start
+        if elapsed >= 1.166:
+            return None
+        if elapsed >= 0:
+            # The three layers move independently while In3 keeps playing.
+            cy -= int(distance*(math.cos(elapsed*math.pi/2-math.pi/12)-.9659))/1920
+    return height,cx,cy
 
 
 class _Cast:
@@ -1023,11 +1072,15 @@ class _Cast:
                 if gpu:
                     self.warm.extend((owner,i) for i in range(len(paths)))
             actor.owner = owners[paths]
-        # Paired models and effects share their origin and scale.
+        # Uncatalogued models retain the shared rest-pose fit. Equal canvas
+        # dimensions alone do not imply equal anchor points.
         groups = {}
         for actor in actors:
-            groups.setdefault(actor.idle.movie.rect,[]).append(actor)
-        self.framing = {rect:_cast_framing(rect,group) for rect,group in groups.items()}
+            groups.setdefault((actor.idle.movie.rect,actor.placement),[]).append(actor)
+        for (rect,_),group in groups.items():
+            framing = _cast_framing(rect,group)
+            for actor in group:
+                actor.framing = framing
         if not gpu:
             from .render import SceneRenderer
             self.renderer = SceneRenderer(actors[0].package,self.animation,self)
@@ -1051,14 +1104,15 @@ class _Cast:
             draws = actor.draws(t,events)
             if not draws:
                 continue
+            pose = _pose(actor,t,events)
+            if pose is None:
+                continue
             x0,x1,y0,y1 = actor.idle.movie.rect
-            height,cy = self.framing[actor.idle.movie.rect]
+            height,cx,cy = pose
             k = h*height*scale/(y1-y0)
             # Scale about the upper torso, independently of lane tilt.
-            # Left and right share a right-facing model. The paired Meet
-            # motion needs room beside Rasis instead of behind her torso.
+            # Left and right share a right-facing model.
             sx = -k if actor.mirror else k
-            cx = .27 if actor.scene.animation.group.lower().startswith('meet_') else .58 if actor.rasis else .5
             matrix = sx,0,0,k,w*cx-sx*(x0+x1)/2,h*(.236+(cy-.236)*scale+offset)-k*(y0+y1)/2
             for key,mask in actor.scene.masks.items():
                 self.masks[idx,key] = mask
@@ -1130,13 +1184,13 @@ class Stage:
         self.cast_exit = None
         if model:
             from .sdvx_camera import exit_window, VN_EXIT
+            exits = {}
             names = catalog['actors'] if model=='auto' else [model]
             commands = sorted(_events(vox,'LIVE2D'),key=lambda row:row[0])
             if model=='auto':
                 self.cast_exit = exit_window(vox,((t,name) for t,name,_ in commands))
                 if self.cast_exit:
-                    # These models have the full exit inside In3. Continue
-                    # the current takes until the final notes have passed.
+                    exits = {_slot(raw):(t,_EXIT_TRAVEL[label]) for t,label,raw in commands if label in VN_EXIT}
                     commands = [row for row in commands if row[1] not in VN_EXIT]
             for idx, name in enumerate(names):
                 if name not in catalog['models']:
@@ -1146,7 +1200,9 @@ class Stage:
                     events = [(t,label) for t,label,raw in commands if model=='auto' and _slot(raw)==slot]
                     if model=='auto' and commands and not events and len(names)>1:
                         continue
-                    self.actors.append(_Actor(root/'live2d'/name,events,slot))
+                    actor = _Actor(root/'live2d'/name,events,slot)
+                    actor.exit = exits.get(slot)
+                    self.actors.append(actor)
                 except Exception as exc:
                     self.warnings.append(str(exc))
 

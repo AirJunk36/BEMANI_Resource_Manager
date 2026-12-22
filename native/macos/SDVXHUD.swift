@@ -714,53 +714,54 @@ final class SDVXHUD {
         let run = performance.run
         let row = run?.current(time)
         let count = run != nil ? Int(row?[2] ?? 0) : lowerBound(data.chain.count) { data.chain[$0] > time }
-        func coloredNumber(_ text:String, _ name:String, _ color:String, alpha:Double = 1, yOffset:Double = 0) {
-            guard let r = box(name)?.offsetBy(dx:0,dy:yOffset) else { return }
+        func coloredNumber(_ text:String, _ name:String, _ color:String) {
+            guard let r = box(name) else { return }
             var x = r.maxX
-            let advance = name.hasPrefix("timing_ms") ? r.width/4.5 : r.height
+            let advance = r.height
             for c in text.reversed() {
-                let w = advance*(c == "." ? 0.29 : c == "m" ? 0.86 : 0.67)
+                let w = advance*(c == "." ? 0.29 : 0.67)
                 x -= w
-                draw("cue_"+color+"_"+String(c),CGRect(x:x,y:r.minY,width:w,height:r.height),alpha:alpha)
+                draw("cue_"+color+"_"+String(c),CGRect(x:x,y:r.minY,width:w,height:r.height))
             }
         }
         if combo {
             let style = tuning.display
-            let cueOffset:Double = switch style.judgementPosition {
-            case 2: 228
-            case 3: -1
-            case 4: -264
-            case 5: -489
-            default: 0
-            }
-            let threshold = style.timing * style.milliseconds == 0 ? max(style.timing,style.milliseconds) : min(style.timing,style.milliseconds)
-            let pulse = hud.layout["early_pulse"]
-            let duration = pulse.map { Double(($0.count-1)/3)/$0[0] } ?? 1
-            if style.showJudgement, style.judgementPosition > 1,
-               let hit = run?.feedback(time,threshold:threshold,duration:duration) {
-                let grade = Int(hit[1])
-                let word = style.timing > 0 && grade >= style.timing
-                let offset = style.milliseconds > 0 && grade >= style.milliseconds
-                let early = style.judgement == "near" ? style.nearEarly : hit[2] < 0
-                let color = early != style.invertTiming ? "red" : "blue"
-                let age = time-hit[0], alpha = min(1,(duration-age)*10)
-                if word {
+            if style.showJudgement, style.judgementPosition > 1, let run {
+                let dy:Double = switch style.judgementPosition {
+                case 2: 228
+                case 4: -264
+                case 5: -489
+                default: 0
+                }
+                let suffix = style.timing > 0 && style.milliseconds > 0 ? "_pair" : ""
+                let alpha = (160.0/255) * (time.truncatingRemainder(dividingBy:0.125) < 0.062 ? 1 : 0.85)
+                func tone(_ hit:[Double]) -> (Bool,String) {
+                    let early = style.judgement == "near" ? style.nearEarly : hit[2] < 0
+                    let color = early != style.invertTiming ? "red" : "blue"
+                    return (early,hit[1] == 1 ? color+"_c" : color)
+                }
+                let word = run.feedback(time,threshold:style.timing,duration:0.75)
+                let offset = style.timing == style.milliseconds ? word :
+                    run.feedback(time,threshold:style.milliseconds,duration:0.75)
+                if let word {
+                    let (early,color) = tone(word)
                     let key = early ? "early" : "late"
-                    if let rect = box(offset ? key+"_pair" : key)?.offsetBy(dx:0,dy:cueOffset) {
-                        let label = key+"_"+color
-                        if let curve = hud.layout[key+"_pulse"], curve.count >= 4 {
-                            let f = min(curve.count-3,1+3*Int(age*curve[0]))
-                            let inset = (1-curve[f+2])/2
-                            ctx.setBlendMode(.plusLighter)
-                            draw(label,rect,alpha:curve[f])
-                            draw(label,rect.insetBy(dx:rect.width*inset,dy:rect.height*inset),alpha:curve[f+1])
-                            ctx.setBlendMode(.normal)
-                        } else { draw(label,rect,alpha:alpha) }
+                    if let rect = box(key+suffix) {
+                        draw(key+"_"+color,rect.offsetBy(dx:0,dy:dy),alpha:alpha)
                     }
                 }
-                if offset {
-                    let ms = Int(abs(hit[2]))
-                    coloredNumber((early ? "-" : "+")+"\(ms/10).\(ms%10)ms",word ? "timing_ms_pair" : "timing_ms",color,alpha:alpha,yOffset:cueOffset)
+                if let offset, let rect = box("timing_ms"+suffix) {
+                    let (early,color) = tone(offset)
+                    let ms = Int(abs(offset[2]))
+                    let text = (early ? "-" : "+")+"\(ms/10).\(ms%10)ms"
+                    func advance(_ c:Character) -> Double { hud.layout["ms_"+String(c)]?.first ?? 14 }
+                    var x = rect.midX - text.reduce(0.0) { $0+advance($1) }/2
+                    for c in text {
+                        let w = advance(c)
+                        draw("ms_"+color+"_"+String(c),
+                             CGRect(x:x-4,y:rect.minY+dy,width:w+8,height:rect.height),alpha:alpha)
+                        x += w
+                    }
                 }
             }
             guard tuning.display.combo, count > 0 || version >= 5, let slot = box("count") else { return }

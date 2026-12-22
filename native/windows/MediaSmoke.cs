@@ -182,6 +182,13 @@ public sealed partial class MainWindow
         foreach (var (t,state) in new[]{(1.049,1),(1.05,0),(1.10,1),(1.075,0)})
             if (ChartTimeline.HeldLaser(t,false)!=state || ChartTimeline.HeldLaser(t,true)!=2)
                 throw new Exception("SDVX held laser phase or miss state mismatch");
+        foreach (var scale in new[] {SdvxTrackScale.Length,SdvxTrackScale.Position}) {
+            if (scale.Stored(100)!=scale.Base || scale.Percent(scale.Base)!=100 || scale.Stored(0)!=scale.Min ||
+                SdvxTrackScale.Snapped(99)!=100 || SdvxTrackScale.Snapped(100.8)!=100 || SdvxTrackScale.Snapped(102)!=102)
+                throw new Exception("SDVX calibrated scale or snap mismatch");
+            foreach (double percent in new[] {93d,99.8,100.25,111.2})
+                if (scale.Percent(scale.Stored(percent))!=percent) throw new Exception("SDVX scale did not round-trip");
+        }
         if (Math.Abs(SdvxCameraView.VisibleBeats*.1-.7083333333)>1e-6)
             throw new Exception("SDVX visible note range mismatch");
         foreach (double far in new[] {.097928,.17,1,1.9,3})
@@ -242,8 +249,8 @@ public sealed partial class MainWindow
         var simulated=new SdvxRun([],"crash",0,[[],[],[],[],[],[],[1,2]],[[0,2,-499],[.1,1,227],[.2,0,0]]);
         if (roll.View(2.5,true,simulated).Angle!=2 || roll.View(14.21,true).Deck is < -27 or > -22 ||
             roll.View(14.21,true).Angle>=-57 ||
-            simulated.Feedback(.9,2,1)?[2]!=-499 || simulated.Feedback(.9,1,1)?[2]!=227 ||
-            simulated.Feedback(1,2,1)!=null) throw new Exception("SDVX swing, miss or timing feedback drift");
+            simulated.Feedback(.74,2,.75)?[2]!=-499 || simulated.Feedback(.76,1,.75)?[2]!=227 ||
+            simulated.Feedback(.75,2,.75)!=null) throw new Exception("SDVX swing, miss or timing feedback drift");
         var sdvx=new ChartTuning("sdvx");
         for (int i=0;i<3;i++) sdvx.SetCover(i,100);
         if (sdvx.Covers.Sum()!=0) throw new Exception("SDVX lane covers must be disabled");

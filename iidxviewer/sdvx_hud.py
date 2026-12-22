@@ -269,7 +269,8 @@ class _Atlas:
     def __init__(self, output, font_dir, edition=0):
         self.output = output
         self.font_dir = font_dir
-        self.sprites, self.layout, self.feedback_masks = {}, {}, {}
+        self.sprites, self.layout = {}, {}
+        self.timing_y = 1050.
         # Use the installed display face for Latin titles and the bundled
         # Japanese families for missing glyphs, before system fallbacks.
         self.edition = edition
@@ -411,45 +412,64 @@ class _Atlas:
                 with _paint(glyph) as p:
                     _place(p,minus,(4,5,16,12))
                 self.add('delta_-',glyph)
-            for key in ('early','late'):
-                prompt = _image(100,40)
-                with _paint(prompt) as painter:
-                    for name in ('font_'+key,'font_'+key+'_font'):
-                        _place(painter,_texture(hud,name),(0,0,100,40))
-                self.feedback_masks[key] = _texture(hud,'font_'+key)
-                self.add(key,prompt,art.get('font_'+key,art.get('font_early',(489,1036,100,40))))
+            marker = art.get('font_early')
         else:
             self.add('chain',_texture(hud,'chain_02'),art.get('chain_02',(492,1075,94,18)))
             self.layout['count'] = [540,1110,62,60]
             for i in range(10):
                 self.add(f'digit_{i}',_texture(hud,f'combo_num{i}'))
-            for name, tex in [('early','hud_1early'),('late','hud_1rate')]:
-                self.feedback_masks[name] = _texture(hud,tex)
-                self.add(name,self.feedback_masks[name],art.get(tex,(482,1040,123,21)))
+            marker = art.get('hud_1early')
+        if marker:
+            self.timing_y = round(marker[1]+marker[3]/2)
 
-    def timing_animation(self, package, movies):
-        # Read the two additive passes of push_early / push_late once. Reuse
-        # the tinted label masks at playback instead of caching bitmap frames.
-        for key in ('early','late'):
-            anim = movies.get('push_'+key)
-            if not anim or not 1 <= anim.movie.fps <= 240:
-                continue
-            count = len(anim.timeline.frames)
-            if not 0 < count <= anim.movie.fps*3:
-                continue
-            curve = [anim.movie.fps]
-            with closing(SceneRenderer(package,anim)) as renderer:
-                renderer.scene.playback.driven = True
-                for frame in range(count):
-                    draws = [d for d in renderer.scene.draws(frame) if d.texture and d.vertices]
-                    solid = draws[0].multiply[3] if draws else 0
-                    glow, scale = 0, 1
-                    if len(draws) > 1:
-                        glow = draws[1].multiply[3]
-                        scale = _bounds(draws[1])[2]/max(1,_bounds(draws[0])[2])
-                    curve.extend((round(min(1,max(0,solid)),4),round(min(1,max(0,glow)),4),
-                                  round(min(3,max(0,scale)),4)))
-            self.layout[key+'_pulse'] = curve
+    def _timing_text(self):
+        # GameJudgeComboView uses the push_usr anchor, not the CHAIN caption.
+        # Single cues are centered at 540. Enabling both reserves two columns
+        # even when only one of the two thresholds has been met.
+        if not isinstance(QGuiApplication.instance(), QGuiApplication):
+            return
+        scale = 3
+        font = label_font(_fonts(self.font_dir, ('0001',)) or self.number_faces)
+        font.setPixelSize(26*scale)
+        metrics = QFontMetricsF(font)
+        zero = QPainterPath()
+        zero.addText(0,0,font,'0')
+        baseline = -zero.boundingRect().center().y()
+        for suffix,x in (('',540),('_pair',630)):
+            self.layout['timing_ms'+suffix] = [x-60,self.timing_y-18,120,36]
+        # One row of reusable glyphs. Retain a shared baseline and a 4 px
+        # transparent margin on each side for the outline.
+        colors = (('red','#ff6666','#ff6699'),('blue','#6699ff','#6699ff'),
+                  ('red_c','#ffcccc','#ff6699'),('blue_c','#ccffff','#6699ff'))
+        for text in ('early','late',*'0123456789.+-ms'):
+            word = len(text)>1
+            glyph = QPainterPath()
+            if word:  # [tt:14] fixes the advance of the EARLY / LATE letters.
+                for i,letter in enumerate(text.upper()):
+                    glyph.addText(i*14*scale,0,font,letter)
+            else:
+                glyph.addText(0,0,font,text)
+            bounds = glyph.boundingRect()
+            width = 8+(14*len(text) if word else math.ceil(metrics.horizontalAdvance(text)/scale))
+            glyph.translate(width*scale/2-bounds.center().x() if word else 4*scale,
+                            18*scale+(-bounds.center().y() if word else baseline))
+            if word:
+                for suffix,x in (('',540),('_pair',450)):
+                    self.layout[text+suffix] = [x-width/2,self.timing_y-18,width,36]
+            else:
+                self.layout['ms_'+text] = [width-8]
+            for tone,fill,outline in colors:
+                image = _image(width*scale,36*scale)
+                with _paint(image) as p:
+                    # Fall off over the three outline pixels. NEAR can use the
+                    # same ink for both passes, so a solid rim fills its counters.
+                    edge = QColor(outline)
+                    for radius,alpha in ((3,16),(2,28),(1,48)):
+                        edge.setAlpha(alpha)
+                        p.strokePath(glyph,QPen(edge,2*radius*scale,Qt.PenStyle.SolidLine,
+                                                Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+                    p.fillPath(glyph,QColor(fill))
+                self.add(text+'_'+tone if word else 'ms_'+tone+'_'+text,image)
 
     def feedback(self):
         # Bake small reusable glyphs once. These overlays do not allocate
@@ -460,42 +480,19 @@ class _Atlas:
                 p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
                 p.fillRect(copy.rect(),color)
             return copy
-        # GameJudgeComboView anchors these cues independently of CHAIN.
-        # Word sprites are centered at x=540 (solo) and x=450 (paired);
-        # numeric glyphs are right-aligned at x=540 and x=630 respectively.
-        labels = ('early','late')
-        sizes = {label:self.layout.setdefault(label,[490,1030,100,40])[2:] for label in labels}
-        # Keep both cues on the same line and leave room for their brightest
-        # frame above the CHAIN caption, including at fractional output sizes.
-        half = max(h * max((1., *self.layout.get(label+'_pulse',())[3::3])) / 2
-                   for label, (_,h) in sizes.items())
-        line = min(1050,self.layout.get('chain',(490,1080,100,20))[1]-8-half)
-        self.layout['timing_ms'] = [540-86,line-12,86,24]
-        self.layout['timing_ms_pair'] = [630-86,line-12,86,24]
-        for label, (w,h) in sizes.items():
-            self.layout[label] = [540-w/2,line-h/2,w,h]
-            self.layout[label+'_pair'] = [450-w/2,line-h/2,w,h]
+        self._timing_text()
         for name in ('bpm','lane'):
             if name in self.layout:
                 x,y,w,h = self.layout[name]
                 self.layout['next_'+name] = [x+w+14,y,108,h]
         for key,color in (('red',QColor(255,91,134)),('blue',QColor(63,210,255))):
-            for label in ('early','late'):
-                mask = self.feedback_masks.get(label)
-                if mask is None:
-                    mask = _image(200,80)
-                    with _paint(mask) as p:
-                        _text(p,label.upper(),(6,20,188,40),self.text_faces,center=True,aspect=1.4)
-                self.add(label+'_'+key,colored(mask,color))
-            for c in '0123456789.+-ms':
+            for c in '0123456789.':
                 mask = _image(48,72)
                 with _paint(mask) as p:
                     if c=='.':
                         p.fillRect(16,48,16,12,Qt.GlobalColor.white)
                     else:
-                        box = (4,32,40,8) if c=='-' else (5,17,38,38) if c=='+' else (
-                              (3,24,42,34) if c in 'ms' else (3,10,42,48))
-                        _text(p,c,box,self.number_faces,center=True)
+                        _text(p,c,(3,10,42,48),self.number_faces,center=True)
                 self.add(f'cue_{key}_{c}',colored(mask,color))
 
     def _rank_lamps(self, gauge, bounds):
@@ -1062,11 +1059,10 @@ def build_hud(audio, chart, version, cache, track=0):
                 atlas.digits()
             return reply
         with _open(hud_path) as hud:
-            requested = {'push_early','push_late','chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud_score_max','hud'}
+            requested = {'chain','hud_speed','hud_track_base','hud_main','hud_score','hud_score_ex','hud_score_max','hud'}
             if version == 6:
                 requested.add('top_frame')
             movies = _movies(hud,requested)
-            atlas.timing_animation(hud,movies)
             if 'hud_track_base' in movies:
                 atlas.current(hud,movies,title,_jacket(jacket),level,track,_archive(hud_path.parent,'gauge'))
             elif top_path:

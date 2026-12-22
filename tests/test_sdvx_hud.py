@@ -404,12 +404,6 @@ class HudTests(unittest.TestCase):
             with self.subTest(version=version):
                 hud = build_hud(audio, chart, version, self.tmp)
                 layout, sprites = hud['layout'], hud['sprites']
-                for word in ('early','late'):
-                    pulse = layout[word+'_pulse']
-                    self.assertEqual(pulse[0],120 if version >= 6 else 60)
-                    self.assertEqual(len(pulse)-1,pulse[0]*3)
-                    self.assertGreater(max(pulse[3::3]),1)
-                    self.assertGreater(pulse[-3],0)
                 size = Path(hud['path']).stat().st_size
                 for offset, w, h in sprites.values():
                     self.assertLessEqual(offset+w*h*4, size)
@@ -419,22 +413,28 @@ class HudTests(unittest.TestCase):
                     self.assertIn(name, sprites)
                 x,y,w,h = layout['chain']
                 offset,top,width,height = layout['timing_ms']
-                self.assertAlmostEqual(offset+width,540)
-                self.assertAlmostEqual(top+height/2,1050,delta=2)
+                line = 1056 if version>=6 else 1050
+                self.assertAlmostEqual(offset+width/2,540)
+                self.assertAlmostEqual(top+height/2,line)
                 self.assertLess(top+height,y)
                 right = layout['timing_ms_pair']
-                self.assertAlmostEqual(right[0]+right[2],630)
-                self.assertAlmostEqual(right[1]+right[3]/2,top+height/2)
+                self.assertAlmostEqual(right[0]+right[2]/2,630)
+                self.assertAlmostEqual(right[1]+right[3]/2,line)
                 for word in ('early','late'):
                     solo = layout[word]
                     pair = layout[word+'_pair']
-                    self.assertAlmostEqual(solo[0]+solo[2]/2,540,delta=1)
-                    self.assertAlmostEqual(pair[0]+pair[2]/2,450,delta=1)
-                    peak = max(layout[word+'_pulse'][3::3])
-                    for _,ty,_,th in (solo,pair):
-                        self.assertLessEqual(ty+th*(1+peak)/2,y-7.99)
+                    self.assertAlmostEqual(solo[0]+solo[2]/2,540)
+                    self.assertAlmostEqual(pair[0]+pair[2]/2,450)
+                    for _,ty,tw,th in (solo,pair):
+                        self.assertAlmostEqual(ty+th/2,line)
+                        self.assertEqual(tw,14*len(word)+8)
+                        self.assertLess(ty+th,y)
                     self.assertLess(pair[0]+pair[2],right[0])
-                    self.assertAlmostEqual(pair[1]+pair[3]/2,right[1]+right[3]/2,delta=1)
+                for char in '0123456789.+-ms':
+                    advance, = layout['ms_'+char]
+                    self.assertGreater(advance,0)
+                    for tone in ('red','red_c','blue','blue_c'):
+                        self.assertEqual(sprites[f'ms_{tone}_{char}'][1],3*(advance+8))
                 for key in ('score_number','score_extra','score_chain'):
                     x,y,w,h = layout[key]
                     left,top,width,height = layout['score_ex']

@@ -4,8 +4,8 @@ import unittest
 
 from iidxviewer.playback import Playback
 from iidxviewer.sdvx_stage import (
-    _Actor, _Backdrop, _cast_framing, _child_time, _cue_frame, _cue_time, _motion_names, _movie_label,
-    _movie_jumps, _slot, _sync_children,
+    _ACTORS, _Actor, _Backdrop, _cast_framing, _child_time, _cue_frame, _cue_time, _find_model,
+    _motion_names, _movie_label, _movie_jumps, _placement, _pose, _slot, _sync_children,
 )
 
 
@@ -18,6 +18,40 @@ def actor(groups, events, slot=0):
 
 
 class ActorTests(unittest.TestCase):
+    def test_concert_models_take_priority_over_result_models(self):
+        for key,alternative in [(_ACTORS[1580][0],'kureha_666'),(_ACTORS[1766][1],'rasis_xhrono')]:
+            choices = [f'{s}/{s}_0101.model3.json' for s in (alternative,key)]
+            self.assertEqual(_find_model(choices,key),choices[1])
+            self.assertEqual(_find_model(choices[:1],key),choices[0])
+
+    def test_kureha_uses_both_post_attack_loops(self):
+        for ken,last in [('LIVE2D_KUREHA_KEN','LIVE2D_KUREHA_LAST'),('i10','i11')]:
+            a = actor(['idle','ken','idle2','last','idle3'], [(1,ken),(4,last)])
+            self.assertEqual([a.sample(t,True)[0].group for t in (1,2,4,5,2)],
+                             ['ken','idle2','last','idle3','idle2'])
+
+    def test_duet_anchor_keeps_the_local_model_offset_after_seeking(self):
+        path = SimpleNamespace(name='mion_10thkac_0101.model3.json')
+        a = SimpleNamespace(placement=_placement(path),exit=None,scene=SimpleNamespace(),
+                            package=SimpleNamespace(archive=SimpleNamespace(path=path)))
+        a.framing = _cast_framing((0,2880,0,3000),[a])
+        for group,x,y,s in [('Meet_idle',624,502,.725),('Idle',560,560,1),('Meet_in',624,502,.725)]:
+            a.scene.animation = SimpleNamespace(group=group)
+            height,cx,cy = _pose(a,0,True)
+            self.assertAlmostEqual(cx*1080,x)
+            self.assertAlmostEqual(cy*1920,y)
+            self.assertAlmostEqual(height*1920,1024*.65*s*3000/2880)
+
+    def test_three_layer_exit_is_seekable_and_disabled_with_effects(self):
+        a = SimpleNamespace(framing=(.56,450/1920),placement=(.9,0,-510),
+                            scene=SimpleNamespace(animation=SimpleNamespace(group='In3')))
+        for travel in (1500,2000,3000):
+            a.exit = (10,travel)
+            self.assertIsNone(_pose(a,11.2,True))
+            self.assertAlmostEqual(_pose(a,11.2,False)[2]*1920,450)
+            self.assertAlmostEqual(_pose(a,10,True)[2]*1920,450)
+            self.assertAlmostEqual(_pose(a,10+5/6,True)[2]*1920,450-int(travel*(.5-.9659)))
+
     def test_sudden_death_uses_the_game_viewport_even_during_entrance(self):
         doc = SimpleNamespace(path=SimpleNamespace(name='grace_sudden_game.model3.json'))
         grace = SimpleNamespace(package=SimpleNamespace(archive=doc))

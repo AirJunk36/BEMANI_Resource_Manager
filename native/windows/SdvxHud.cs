@@ -34,9 +34,8 @@ internal sealed partial class SdvxStage
     private double lastGauge=-1;
     private int lastRank;
     private readonly Image[] msDigits=Digits(),nextTempo=Digits(),nextSpeed=Digits();
-    private readonly Image earlyLate=Layer(),earlyGlow=Layer();
-    private double[]? earlyCurve;
-    private (double[]? Hit,int Mode,int Timing,int Offset,bool Swap,bool Late) lastTiming;
+    private readonly Image earlyLate=Layer();
+    private (double[]? Word,double[]? Offset,int Mode,int Position,bool Pair,bool Swap,bool Late) lastTiming;
     private (double[]? Change,double Speed) preview;
     private readonly Image[] bpmDigits=Digits(),laneDigits=Digits(),chainDigits=Digits();
     private static Image[] Digits() => Enumerable.Range(0,8).Select(_=>Layer()).ToArray();
@@ -120,7 +119,6 @@ internal sealed partial class SdvxStage
                 hud.Children.Add(songWindow);
             }
             hud.Children.Add(earlyLate);
-            hud.Children.Add(earlyGlow);
             foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
                 foreach (var digit in group) hud.Children.Add(digit);
             foreach (var digit in gaugeDigits) {
@@ -152,7 +150,7 @@ internal sealed partial class SdvxStage
         Rates=[];
         lastRate=lastFill=lastFrame=""; lastGauge=-1;
         lastScore=null; lastScoreMode=-1;
-        lastTiming=default; preview=default; earlyLate.Source=earlyGlow.Source=null; earlyCurve=null;
+        lastTiming=default; preview=default; earlyLate.Source=null;
         lastBpm=lastLane=-1;
         foreach (var group in new[]{msDigits,nextTempo,nextSpeed,bpmDigits,laneDigits,chainDigits,gaugeDigits,scoreDigits,tailDigits,bestDigits,extraDigits,deltaDigits})
             foreach (var digit in group) digit.Source=null;
@@ -273,15 +271,14 @@ internal sealed partial class SdvxStage
         ShowPart(lastFrame,true);
     }
 
-    private void CueDigits(Image[] digits,string field,string text,string color,double yOffset=0) {
+    private void CueDigits(Image[] digits,string field,string text,string color) {
         if (layout?.Layout?.GetValueOrDefault(field) is not [double x,double y,double w,double h]) return;
-        y+=yOffset;
-        double right=x+w,advance=digits==msDigits ? w/4.5 : h;
+        double right=x+w;
         for (int i=0;i<digits.Length;i++) {
             var view=digits[i];
             if (i>=text.Length) { view.Source=null; continue; }
             char c=text[^(i+1)];
-            double width=advance*(c=='.' ? .29 : c=='m' ? .86 : .67);
+            double width=h*(c=='.' ? .29 : .67);
             right-=width;
             view.Source=hudImages.GetValueOrDefault("cue_"+color+"_"+c);
             Place(view,right,y,width,h);
@@ -289,39 +286,51 @@ internal sealed partial class SdvxStage
     }
 
     private void ShowTiming(SdvxDisplay style,double time) {
-        int threshold=style.Timing*style.Milliseconds==0 ? Math.Max(style.Timing,style.Milliseconds) : Math.Min(style.Timing,style.Milliseconds);
-        var sample=layout?.Layout?.GetValueOrDefault("early_pulse");
-        double duration=sample is { Length:>=4 } ? ((sample.Length-1)/3)/sample[0] : 1;
-        var hit=style.ShowJudgment && style.JudgmentPosition>1 ? run?.Feedback(time,threshold,duration) : null;
-        var state=(hit,style.Judgment,style.Timing,style.Milliseconds,style.InvertTiming,style.Late);
-        double yOffset=style.JudgmentPosition switch { 2=>228,3=>-1,4=>-264,5=>-489,_=>0 };
+        bool visible=style.ShowJudgment && style.JudgmentPosition>1;
+        bool pair=style.Timing>0 && style.Milliseconds>0;
+        var word=visible ? run?.Feedback(time,style.Timing,.75) : null;
+        var offset=style.Timing==style.Milliseconds ? word : visible ? run?.Feedback(time,style.Milliseconds,.75) : null;
+        var state=(word,offset,style.Judgment,style.JudgmentPosition,pair,style.InvertTiming,style.Late);
         if (state!=lastTiming) {
             lastTiming=state;
-            earlyLate.Source=earlyGlow.Source=null; earlyCurve=null;
-            int grade=(int)(hit?[1] ?? -1);
-            bool early=style.Judgment==0 ? !style.Late : hit?[2]<0;
-            string label=early ? "early" : "late",color=early!=style.InvertTiming ? "red" : "blue";
-            bool word=style.Timing>0 && grade>=style.Timing;
-            bool offset=style.Milliseconds>0 && grade>=style.Milliseconds;
-            if (word && layout?.Layout?.GetValueOrDefault(offset ? label+"_pair" : label)
-                is [double x,double y,double w,double h]) {
-                earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
-                Place(earlyLate,x,y+yOffset,w,h);
-                earlyCurve=layout.Layout.GetValueOrDefault(label+"_pulse");
-                if (earlyCurve is { Length:>=4 }) earlyGlow.Source=earlyLate.Source;
+            earlyLate.Source=null;
+            double dy=style.JudgmentPosition switch { 2=>228,4=>-264,5=>-489,_=>0 };
+            string suffix=pair ? "_pair" : "";
+            (bool Early,string Color) Tone(double[] hit) {
+                bool early=style.Judgment==0 ? !style.Late : hit[2]<0;
+                string color=early!=style.InvertTiming ? "red" : "blue";
+                return (early,hit[1]==1 ? color+"_c" : color);
             }
-            string ms=offset ?
-                (early ? "-" : "+")+(Math.Abs(hit![2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms" : "";
-            CueDigits(msDigits,word ? "timing_ms_pair" : "timing_ms",ms,color,yOffset);
+            if (word!=null) {
+                var (early,color)=Tone(word);
+                string label=early ? "early" : "late";
+                if (layout?.Layout?.GetValueOrDefault(label+suffix) is [double x,double y,double w,double h]) {
+                    earlyLate.Source=hudImages.GetValueOrDefault(label+"_"+color);
+                    Place(earlyLate,x,y+dy,w,h);
+                }
+            }
+            int used=0;
+            if (offset!=null && layout?.Layout?.GetValueOrDefault("timing_ms"+suffix)
+                is [double left,double top,double width,double height]) {
+                var (early,color)=Tone(offset);
+                string ms=(early ? "-" : "+")+(Math.Abs(offset[2])/10).ToString("0.0",CultureInfo.InvariantCulture)+"ms";
+                double Advance(char c)=>layout.Layout.GetValueOrDefault("ms_"+c)?[0] ?? 14;
+                double start=left+width/2;
+                foreach(char c in ms) start-=Advance(c)/2;
+                foreach(char c in ms) {
+                    if (used>=msDigits.Length) break;
+                    var digit=msDigits[used++];
+                    double advance=Advance(c);
+                    digit.Source=hudImages.GetValueOrDefault("ms_"+color+"_"+c);
+                    Place(digit,start-4,top+dy,advance+8,height);
+                    start+=advance;
+                }
+            }
+            for (int i=used;i<msDigits.Length;i++) msDigits[i].Source=null;
         }
-        if (hit is null) return;
-        double age=time-hit[0],alpha=Math.Clamp((duration-age)*10,0,1);
-        if (earlyCurve is { Length:>=4 } curve) {
-            int f=Math.Min(curve.Length-3,1+3*(int)(age*curve[0]));
-            double scale=curve[f+2],w=earlyLate.Width,h=earlyLate.Height;
-            earlyLate.Opacity=curve[f]; earlyGlow.Opacity=curve[f+1];
-            Place(earlyGlow,Canvas.GetLeft(earlyLate)+w*(1-scale)/2,Canvas.GetTop(earlyLate)+h*(1-scale)/2,w*scale,h*scale);
-        } else if (earlyLate.Opacity!=alpha) earlyLate.Opacity=alpha;
+        if (word==null && offset==null) return;
+        double alpha=160d/255*(time%.125<.062 ? 1 : .85);
+        if (earlyLate.Opacity!=alpha) earlyLate.Opacity=alpha;
         if (msDigits[0].Opacity!=alpha) foreach (var digit in msDigits) digit.Opacity=alpha;
     }
 

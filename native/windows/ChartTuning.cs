@@ -18,6 +18,20 @@ internal readonly record struct ChartVisuals(double Lane,double Hud,double Split
     }
 }
 internal sealed record ChartCue(double Time,string Name,string Value);
+
+// Store portrait coordinates. Only the UI is relative to the calibrated camera.
+internal readonly record struct SdvxTrackScale(double Base,double Min,double Max) {
+    internal static readonly SdvxTrackScale Length=new(35.17,35.17*.8,67),Position=new(70.31,70.31*.9,83);
+    internal double Percent(double value) => Math.Round(value/Base*100,2,MidpointRounding.AwayFromZero);
+    internal double Stored(double percent) {
+        double p=Math.Round(percent,2,MidpointRounding.AwayFromZero);
+        if (p<=Percent(Min)) return Min;
+        if (p>=Percent(Max)) return Max;
+        return Base*(p/100);
+    }
+    internal static double Snapped(double percent) => Math.Abs(percent-100)<=1 ? 100 : percent;
+}
+
 internal readonly record struct SdvxCameraView(double Angle,double Tilt,double Deck,double Far,double Width,double Length,double Travel=1) {
     // Neutral projection of the 61 by 755 lane in sdvx_camera.py.
     internal const double WidthRatio=.782268514, VisibleBeats=(3640d-240)/480, Pivot=660d/1920;
@@ -275,7 +289,7 @@ internal sealed class ChartTuning(string layout)
         Display=Display with { Gauge=Display.Gauge=="maxxive" ? "excessive" : "effective" };
         return true;
     }
-    public double TrackPosition=70.31,TrackLength=35.17,DeckSize=100,ActorSize=100,ActorOffset;
+    public double TrackPosition=SdvxTrackScale.Position.Base,TrackLength=SdvxTrackScale.Length.Base,DeckSize=100,ActorSize=100,ActorOffset;
     public string? StageSong;
     public void MatchStage(SdvxCatalog? data) {
         if (StageSong!=data?.Audio) Stage=Stage with { Scene="",Actor="" };
@@ -392,10 +406,8 @@ internal sealed partial class ChartOptions : StackPanel
                 for (int i=2;i<controls.Children.Count;i++) ((Button)controls.Children[i]).IsEnabled=relock.IsEnabled;
             });
         } else {
-            Children.Add(Label(Tr("轨道长度")+" (%)"));
-            Children.Add(Number(Tr("轨道长度"),35,67,.01,()=>Value.TrackLength,v=>Value.TrackLength=v));
-            Children.Add(Label(Tr("轨道位置")+" (%)"));
-            Children.Add(Number(Tr("轨道位置"),68,83,.01,()=>Value.TrackPosition,v=>Value.TrackPosition=v));
+            TrackControl(Tr("轨道长度"),SdvxTrackScale.Length,()=>Value.TrackLength,v=>Value.TrackLength=v);
+            TrackControl(Tr("轨道位置"),SdvxTrackScale.Position,()=>Value.TrackPosition,v=>Value.TrackPosition=v);
             Effects(audioFX);
             Children.Add(Palette(0,Tr("左激光")));
             Children.Add(Palette(1,Tr("右激光")));
@@ -818,7 +830,13 @@ internal sealed partial class ChartOptions : StackPanel
 
     private void Nudge(double delta) { Value.SetSpeed(Value.Speed(data)+delta,bpm); Sync(); redraw(false); }
 
-    private StackPanel Number(string name,double min,double max,double step,Func<double> get,Action<double> set) {
+    private void TrackControl(string name,SdvxTrackScale scale,Func<double> get,Action<double> set) {
+        Children.Add(Label(name+" (%)"));
+        Children.Add(Number(name,scale.Percent(scale.Min),scale.Percent(scale.Max),.01,
+            ()=>scale.Percent(get()),v=>set(scale.Stored(v)),snapTrack:true));
+    }
+
+    private StackPanel Number(string name,double min,double max,double step,Func<double> get,Action<double> set,bool snapTrack=false) {
         var label=Label(name); label.Width=86; label.Tag="data";
         var slider=new Slider { Minimum=min,Maximum=max,StepFrequency=step,Width=data.Sdvx ? 106 : 144,IsThumbToolTipEnabled=false };
         var box=new NumberBox { Minimum=min,Maximum=max,SmallChange=step,Width=104,
@@ -830,7 +848,8 @@ internal sealed partial class ChartOptions : StackPanel
             set(Math.Round(value,step==1 ? 0 : 2,MidpointRounding.AwayFromZero)); Sync(); redraw(false);
         }
         box.ValueChanged += (_,args)=>Set(args.NewValue);
-        slider.ValueChanged += (_,args)=>Set(args.NewValue);
+        slider.ValueChanged += (_,args)=>Set(snapTrack && slider.FocusState!=FocusState.Keyboard
+            ? SdvxTrackScale.Snapped(args.NewValue) : args.NewValue);
         updates.Add(()=>{
             double target=Math.Round(get(),step==1 ? 0 : 2);
             if (slider.Value!=target) slider.Value=target;

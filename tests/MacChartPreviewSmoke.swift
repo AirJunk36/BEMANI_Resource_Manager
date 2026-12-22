@@ -206,6 +206,13 @@ struct MacChartPreviewSmoke {
         }
         // A full-width six-beat diagonal can cross both clipping planes.
         let sweep = [0.0,6,0,1,0]
+        for scale in [SDVXTrackScale.length, SDVXTrackScale.position] {
+            precondition(scale.percent(scale.base) == 100 && scale.stored(100) == scale.base)
+            for n in [93.0,99.8,100.25,111.2] { precondition(scale.percent(scale.stored(n)) == n) }
+            precondition(scale.percent(scale.stored(0)) == scale.range.lowerBound)
+        }
+        precondition(SDVXTrackScale.snapped(99) == 100 && SDVXTrackScale.snapped(100.8) == 100)
+        precondition(SDVXTrackScale.snapped(102) == 102)
         precondition(abs(SDVXCameraView.visibleBeats*0.1-0.7083333333) < 1e-6)
         for far in [0.097928,0.17,1.0,1.9,3.0] {
             for h in [400.0,800.0,1200.0] {
@@ -511,9 +518,9 @@ struct MacChartPreviewSmoke {
             if isVox {
                 let cues = SDVXRun(frames:[],result:"complete",max_ex:0,misses:nil,
                     timing:[[0,2,-499],[0.1,1,227],[0.15,0,0],[0.2,3,0]])
-                precondition(cues.feedback(0.9,threshold:2,duration:1)?[2] == -499)
-                precondition(cues.feedback(0.9,threshold:1,duration:1)?[2] == 227)
-                precondition(cues.feedback(1,threshold:2,duration:1) == nil)
+                precondition(cues.feedback(0.74,threshold:2,duration:0.75)?[2] == -499)
+                precondition(cues.feedback(0.76,threshold:1,duration:0.75)?[2] == 227)
+                precondition(cues.feedback(0.75,threshold:2,duration:0.75) == nil)
                 let frozen = chart.view(at:position,motion:false)
                 precondition(frozen.angle == 0 && frozen.far == 0.097928 && frozen.width == 1 && frozen.length == 1)
                 precondition(chart.effects(at:position,enabled:false).split == 0)
