@@ -84,6 +84,47 @@ class ChartMovieTests(unittest.TestCase):
         return subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',str(self.target),
                                         *args,'pipe:1'])
 
+    def test_iidx_video_uses_bezel_rectangle_and_preserves_full_chart(self):
+        from iidxviewer.chart_movie import _movie_rect
+        self.assertIsNone(_movie_rect([0,0,1921,1080],854,480))
+        self.assertIsNone(_movie_rect([0,None,1,2],854,480))
+        self.assertIsNone(_movie_rect([0,float('nan'),10,20],854,480))
+        # A 4:3 movie centred in the right half of a blue full-screen chart.
+        picture = QImage(80,60,QImage.Format.Format_ARGB32_Premultiplied)
+        picture.fill(0xffff0000)
+        self.request.update(iidx_video=[960,0,960,1080],options={'bga_path':'test'})
+        with patch('iidxviewer.song_preview.SongPreview') as viewer:
+            viewer.return_value.outcome_end = 0
+            viewer.return_value.render.return_value = picture
+            self.movie()
+            viewer.return_value.close.assert_called_once()
+        def pixel(x,y):
+            return self.decode('-frames:v','1','-vf',f'crop=2:2:{x}:{y}',
+                               '-pix_fmt','rgb24','-f','rawvideo')[:3]
+        self.assertGreater(pixel(640,240)[0],210)
+        self.assertGreater(pixel(640,16)[2],210)
+        self.assertGreater(pixel(100,240)[2],210)
+
+    def test_double_play_reuses_one_frame_in_four_cropped_windows(self):
+        from iidxviewer.chart_movie import _movie_rects
+        windows = [[x,y,345,465] for x in (18,1557) for y in (67.5,547.5)]
+        self.assertEqual(_movie_rects(windows*2,854,480), [])
+        self.assertEqual(_movie_rects(windows+[[0]],854,480), [])
+        self.assertEqual(len(_movie_rects(windows[:2],854,480)), 2)
+        picture = QImage(80,60,QImage.Format.Format_ARGB32_Premultiplied)
+        picture.fill(0xffff0000)
+        self.request.update(iidx_video=windows, options={'bga_path':'test'})
+        with patch('iidxviewer.song_preview.SongPreview') as viewer:
+            viewer.return_value.outcome_end = 0
+            viewer.return_value.render.return_value = picture
+            frames = self.movie()
+            self.assertEqual(viewer.return_value.render.call_count, len(frames))
+        raw = self.decode('-frames:v','1','-pix_fmt','rgb24','-f','rawvideo')
+        for x in (70,775):
+            for y in (40,250,435):
+                self.assertGreater(raw[(y*854+x)*3], 210)
+        self.assertGreater(raw[(40*854+180)*3+2], 210)
+
     def test_rate_audio_and_first_last_frames(self):
         with patch('iidxviewer.sdvx_hud.TransitionSequence',_Cue):
             self.request.update(stage=dict(audio=str(self.song),version=7,ready=True,result='perfect'),

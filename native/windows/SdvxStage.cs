@@ -48,7 +48,7 @@ internal sealed partial class SdvxStage(string? home, Action changed, Action red
     private int lastTick=-1;
     private bool visuals, busy, still, loadingSkin;
 
-    private void Report(string text,bool working=false) {
+    internal void Report(string text,bool working=false) {
         Status.Text=working ? "…" : "⚠";
         Status.Visibility=text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
         ToolTipService.SetToolTip(Status,text);

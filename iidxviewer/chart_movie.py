@@ -13,6 +13,28 @@ import imageio_ffmpeg
 from .media_export import FLAGS, codec, publish
 
 
+def _movie_rect(value, width, height):
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    if not all(isinstance(v, (int,float)) and 0 <= v <= 1920 for v in value):
+        return None
+    x,y,w,h = value
+    if w < 1 or h < 1 or x+w > 1920 or y+h > 1080:
+        return None
+    return (round(x*width/1920), round(y*height/1080),
+            max(1,round(w*width/1920)), max(1,round(h*height/1080)))
+
+
+def _movie_rects(value, width, height):
+    single = _movie_rect(value, width, height)
+    if single:
+        return [single]
+    if not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 4:
+        return []
+    rects = [_movie_rect(r, width, height) for r in value]
+    return rects if all(rects) else []
+
+
 def _audio_mix(tracks, length):
     """Inputs start at 1 (input 0 is raw video). Cues stay at their original speed."""
     inputs, graph, outputs = [], [], []
@@ -96,7 +118,9 @@ class ChartMovie:
             notes, measures = service.song_timing(request,options)
             self.visual = SongPreview(folder,options,notes,measures)
             self.resources.callback(self.visual.close)
-            self.chart_width = width//2
+            self.movie_rects = _movie_rects(request.get('iidx_video'),width,height)
+            if not self.movie_rects:
+                self.chart_width = width//2
             self.duration = max(self.duration,self.visual.outcome_end)
 
         self.lead = self.intro.duration if self.intro else 0.
@@ -182,11 +206,19 @@ class ChartMovie:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             if self.visual:
                 panel = width-self.chart_width
-                if self.background is not None:
-                    size = self.background.size().scaled(panel,height,Qt.AspectRatioMode.KeepAspectRatio)
-                    box = QRect((panel-size.width())//2,(height-size.height())//2,size.width(),size.height())
-                    painter.drawImage(box,self.background)
                 painter.drawImage(panel,0,chart)
+                if self.background is not None:
+                    for x,y,w,h in self.movie_rects or [(0,0,panel,height)]:
+                        crop = len(self.movie_rects) > 1 and h > w
+                        mode = (Qt.AspectRatioMode.KeepAspectRatioByExpanding if crop
+                                else Qt.AspectRatioMode.KeepAspectRatio)
+                        size = self.background.size().scaled(w,h,mode)
+                        box = QRect(x+(w-size.width())//2,y+(h-size.height())//2,size.width(),size.height())
+                        if crop:
+                            painter.setClipRect(QRect(x,y,w,h))
+                        painter.drawImage(box,self.background)
+                        if crop:
+                            painter.setClipping(False)
             if cue is not None:
                 painter.drawImage(frame.rect(),cue)
         finally:

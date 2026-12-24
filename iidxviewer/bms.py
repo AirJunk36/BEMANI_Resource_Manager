@@ -1,15 +1,16 @@
 """Read text BMS charts and encode their timing and keysound events as IIDX .1."""
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 import re
 import struct
 from unicodedata import normalize
+import wave
 
 from .song import CHART_NAMES, MAX_SECONDS
 
@@ -24,6 +25,22 @@ DATA = re.compile(r"^#(\d{3})([0-9A-Z]{2})\s*:\s*(\S+)\s*$", re.I)
 HEADER = re.compile(r"^#([0-9A-Z]+)\s+(.+?)\s*$", re.I)
 PAIR = re.compile(r"(?:[0-9A-Z]{2})+", re.I)
 JUDGE_WINDOWS = (240, 250, 255, 3, 8, 18)
+UNITS_PER_BEAT = 48  # Native BMS STOP unit. Keep off-grid positions as exact fractions.
+
+
+class _SilentKey:
+    """An unassigned playable object still occupies a lane, including in .1."""
+    name = "silent-key.wav"
+
+    def load(self):
+        audio = BytesIO()
+        with wave.open(audio, "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(512))
+        return audio.getvalue()
+
+
+SILENT_KEY = _SilentKey()
 
 
 @dataclass(frozen=True)
@@ -31,7 +48,7 @@ class Note:
     time: int
     side: int
     lane: int
-    sample: Path
+    sample: Path | _SilentKey
     hold: int = 0
 
 
@@ -54,6 +71,7 @@ class Chart:
     has_bga: bool
     video: Path | None
     stop_ticks: tuple[int, ...]
+    wav_table: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def stops(self):
@@ -198,9 +216,10 @@ def load(path, *, indexes=None):
     if headers.get("LNTYPE", "1") != "1" or headers.get("LNMODE", "1") not in {"0", "1"}:
         raise ValueError("暂不支持此 BMS 长按类型")
     initial_bpm = rational(headers.get("BPM", "130"), limit=32767)
-    bars = [Fraction(0)]
+    bars = [0]
     for i in range(max(row[0] for row in rows) + 1):
-        bars.append(bars[-1] + measures.get(i, 4))
+        length = measures.get(i, 4) * UNITS_PER_BEAT
+        bars.append(bars[-1] + (length.numerator if length.denominator == 1 else length))
     points = defaultdict(dict)
     for measure, channel, value in rows:
         if channel not in {"01", "03", "04", "06", "07", "08", "09", "0A"}:
@@ -213,11 +232,14 @@ def load(path, *, indexes=None):
                     raise ValueError(f"不支持 BMS 轨道 {channel}")
                 continue
         count = len(value) // 2
+        start = bars[measure]
+        width = bars[measure+1] - start
+        step = width // count if width % count == 0 else Fraction(width, count)
         for pos in range(count):
             item = value[2*pos:2*pos+2]
             if item == "00":
                 continue
-            beat = bars[measure] + (bars[measure+1] - bars[measure]) * Fraction(pos, count)
+            beat = start + step * pos
             if channel == "01":
                 points[beat].setdefault(channel, []).append(item)
             else:
@@ -225,36 +247,45 @@ def load(path, *, indexes=None):
 
     files = {}
 
-    def sample(code):
+    def sample(code, *, playable=False):
         if code not in files:
             filename = headers.get("WAV" + code)
             if not filename:
+                # Some alternate charts add silent notes (e.g. WAVZY). A
+                # declared but missing file, or a missing BGM, is still an error.
+                if playable:
+                    return SILENT_KEY
                 raise ValueError(f"BMS 未定义键音 WAV{code}")
-            files[code] = referenced_file(path.parent, filename, audio=True, indexes=indexes)
+            key = (path.parent, filename)
+            if key not in indexes:
+                indexes[key] = referenced_file(path.parent, filename, audio=True, indexes=indexes)
+            files[code] = indexes[key]
         return files[code]
 
     hold_start, last_note = {}, {}
     notes, background, bpms, bga = [], [], [], []
-    last_beat, elapsed, bpm = Fraction(0), 0.0, initial_bpm
+    last_beat, elapsed, bpm = 0, 0.0, initial_bpm
+    ms_per_unit = Fraction(60000, UNITS_PER_BEAT) / bpm
     bar_times = []
     stop_ticks = []
-    for beat in sorted(set(points).union(bars)):
-        elapsed += float((beat - last_beat) * 60000 / bpm)
+    bar_points = set(bars)
+    for beat in sorted(bar_points.union(points)):
+        elapsed += float((beat - last_beat) * ms_per_unit)
         if elapsed > MAX_SECONDS * 1000:
             raise ValueError("BMS 谱面超过 30 分钟")
         tick = round(elapsed)
-        j = bisect_left(bars, beat)
-        if j < len(bars) and bars[j] == beat:
+        if beat in bar_points:
             bar_times.append(tick)
         objects = points.get(beat, {})
         if "08" in objects:
             bpm = rational(headers.get("BPM" + objects["08"], ""), limit=32767)
-            bpms.append((tick, bpm))
         elif "03" in objects:
             try:
                 bpm = Fraction(int(objects["03"], 16))
             except ValueError:
                 raise ValueError("BMS 直接 BPM 无效") from None
+        if "08" in objects or "03" in objects:
+            ms_per_unit = Fraction(60000, UNITS_PER_BEAT) / bpm
             bpms.append((tick, bpm))
         background.extend((tick, sample(item)) for item in objects.get("01", ()))
         for channel, item in objects.items():
@@ -281,10 +312,10 @@ def load(path, *, indexes=None):
                 continue
             else:
                 last_note[key] = len(notes)
-            notes.append(Note(tick, side, lane, sample(item)))
+            notes.append(Note(tick, side, lane, sample(item, playable=True)))
         if "09" in objects:
             length = rational(headers.get("STOP" + objects["09"], ""))
-            elapsed += float(length * 60000 / (48 * bpm))
+            elapsed += float(length * ms_per_unit)
             if round(elapsed) > tick:
                 stop_ticks.append(tick)
                 bpms.append((round(elapsed), bpm))
@@ -293,6 +324,8 @@ def load(path, *, indexes=None):
         raise ValueError("BMS 长按缺少终点")
     if not notes:
         raise ValueError("BMS 没有可演奏的音符")
+    if not files:
+        raise ValueError("谱面没有可播放的音频事件")
     notes.sort(key=lambda note: (note.time, note.side, note.lane))
     ends = {}
     for note in notes:
@@ -320,7 +353,8 @@ def load(path, *, indexes=None):
                   or named_difficulty(chart_tag(title)) or named_difficulty(path.stem))
     return Chart(path, title, headers.get("ARTIST", ""), headers.get("GENRE", ""), subtitle,
                  max(1, min(12, integer("PLAYLEVEL", 7))), difficulty, headers.get("PLAYER", ""),
-                 initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, tuple(stop_ticks))
+                 initial_bpm, bpms, bar_times, notes, background, round(elapsed), bool(bga), video, tuple(stop_ticks),
+                 frozenset((k, v) for k, v in headers.items() if k.startswith("WAV")))
 
 
 def bpm_fields(bpm):

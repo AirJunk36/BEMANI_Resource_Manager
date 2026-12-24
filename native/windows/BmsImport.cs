@@ -28,6 +28,11 @@ public sealed partial class MainWindow
         return await picker.PickSingleFileAsync();
     }
 
+    private static Task<BmsSource> ReadBmsFolder(Backend worker, string path, string database, string tableUrl = "") =>
+        worker.Request<BmsSource>("bms_import_info", new() {
+            ["folder"] = path, ["database"] = database, ["table_url"] = tableUrl
+        });
+
     private async void BmsImport_Click(object sender, RoutedEventArgs e)
     {
         if (working || mediaDialogOpen) return;
@@ -43,23 +48,16 @@ public sealed partial class MainWindow
             bool hasDefault = File.Exists(Path.Combine(home, "bms-reference", "data", "info", "0", "music_data.bin"));
             string database = "";
             if (!hasDefault) {
+                Status.Text = Tr("内置曲库不可用，请选择参考曲库");
                 var reference = await PickBmsDatabase();
                 if (reference is null) return;
                 database = reference.Path;
             }
 
-            var destination = new FolderPicker();
-            destination.FileTypeFilter.Add("*");
-            InitializePicker(destination);
-            var output = await destination.PickSingleFolderAsync();
-            if (output is null) return;
-
             using var worker = new Backend(home, background: true);
             Busy(true, "正在读取 BMS…");
             Task<BmsSource> ReadSource(string reference, string tableUrl = "") =>
-                worker.Request<BmsSource>("bms_import_info", new() {
-                    ["folder"] = folder.Path, ["database"] = reference, ["table_url"] = tableUrl, ["output"] = output.Path
-                });
+                ReadBmsFolder(worker, folder.Path, reference, tableUrl);
             BmsSource source;
             try {
                 source = await ReadSource(database);
@@ -69,7 +67,6 @@ public sealed partial class MainWindow
             if (choices is null) return;
             Busy(true, "正在转换 BMS…");
             try {
-                choices["output"] = output.Path;
                 var reply = await worker.Request<BmsExportReply>("bms_export", choices);
                 Status.Text = Tr("已导出：" + reply.Folder);
                 Warn(reply.Warnings);
@@ -236,12 +233,34 @@ public sealed partial class MainWindow
             dialog.PrimaryButtonText=Tr("导出 Omnimix 包"); dialog.CloseButtonText=Tr("取消");
             Validate();
         };
+        // Keep edits if the user cancels the destination picker or the ID already exists there.
+        string? output = null;
+        dialog.PrimaryButtonClick += async (_, args) => {
+            var pending = args.GetDeferral();
+            args.Cancel = true;
+            try {
+                var destination = new FolderPicker { CommitButtonText = Tr("输出文件夹") };
+                destination.FileTypeFilter.Add("*");
+                InitializePicker(destination);
+                var selected = await destination.PickSingleFolderAsync();
+                if (selected is null || !int.TryParse(box.Text, out var id)) return;
+                if (Path.Exists(Path.Combine(selected.Path, $"BMS_{id:D5}"))) {
+                    SetTableStatus("输出文件夹已存在，请选择不同的歌曲编号或输出目录");
+                    box.Focus(FocusState.Programmatic);
+                    box.SelectAll();
+                    return;
+                }
+                output = selected.Path;
+                args.Cancel = false;
+            } catch (Exception ex) { SetTableStatus(ex.Message); }
+            finally { pending.Complete(); }
+        };
         Apply(source);
         Validate();
         try { if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null; }
         finally { preview?.Dispose(); }
         return new() {
-            ["song_id"] = int.Parse(box.Text), ["include_bga"] = bga.IsChecked == true, ["database"] = database,
+            ["output"] = output!, ["song_id"] = int.Parse(box.Text), ["include_bga"] = bga.IsChecked == true, ["database"] = database,
             ["charts"] = fields.Where(field => field.Include.IsChecked == true).Select(field => new Dictionary<string, object> {
                 ["path"] = field.Chart.Path, ["slot"] = field.Chart.Slots[field.Slot.SelectedIndex].Id,
                 ["level"] = field.Level.SelectedIndex + 1

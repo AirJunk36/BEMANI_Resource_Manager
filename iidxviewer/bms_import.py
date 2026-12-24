@@ -94,14 +94,24 @@ def song_exists(target, mid):
 
 
 def folder_charts(folder):
-    try:
-        files = [path for path in Path(folder).iterdir() if not path.name.startswith(".")
-                 and path.suffix.casefold() in bms.EXTENSIONS and path.is_file()]
-    except OSError:
-        files = []
-    if not files:
-        raise ValueError("文件夹内没有 BMS、BME 或 BML 谱面")
-    return sorted(files, key=lambda path: (path.name.casefold(), path.name))
+    # Some extractors add a wrapper directory. Never combine sibling song packs.
+    directory = Path(folder)
+    for depth in range(2):
+        try:
+            entries = [p for p in directory.iterdir() if not p.name.startswith(".")
+                       and p.name != "__MACOSX" and not p.is_symlink()]
+            files = [p for p in entries if p.suffix.casefold() in bms.EXTENSIONS and p.is_file()]
+            if files:
+                return sorted(files, key=lambda path: (path.name.casefold(), path.name))
+            if depth:
+                break
+            children = [p for p in entries if p.is_dir()]
+            if len(children) != 1:
+                break
+            directory = children[0]
+        except OSError:
+            break
+    raise ValueError("文件夹内没有 BMS、BME 或 BML 谱面")
 
 
 def chart_choices(charts, ratings):
@@ -141,8 +151,8 @@ def chart_choices(charts, ratings):
 def list_import(charts, database, *, folder=None, table_url=None, output=None):
     target = inspect_target(database)
     warnings = []
-    parsed = load_charts(folder_charts(folder) if folder else charts, for_export=False,
-                         warnings=warnings if folder else None)
+    parsed, metadata = _load_song(folder_charts(folder) if folder else charts, for_export=False,
+                                  warnings=warnings if folder else None)
     matched = {}
     if table_url:
         from .bms_table import ratings
@@ -155,11 +165,31 @@ def list_import(charts, database, *, folder=None, table_url=None, output=None):
     default_id = next((mid for mid in range(99999, 0, -1)
                        if mid not in occupied and not song_exists(target, mid)), None)
     return dict(version=target.version, default_id=default_id, occupied=sorted(occupied),
-                title=bms.song_title(parsed[0].title), artist=parsed[0].artist, warnings=warnings,
+                title=metadata.title, artist=metadata.artist, warnings=warnings,
                 table_matches=len(matched) if table_url else None, charts=chart_choices(parsed, matched))
 
 
-def load_charts(charts, *, for_export=True, warnings=None):
+def _metadata(charts):
+    """Keep alternate chart credits out of the song title and artist."""
+    first = charts[0]
+    artists = [re.split(r"(?:\s*[/／]\s*|\s+)(?:re)?obj\s*[:;：；]", c.artist, maxsplit=1, flags=re.I)[0].strip()
+               or c.artist.strip() for c in charts]
+    if len({a.casefold() for a in artists}) > 1:
+        raise ValueError("请选择同一首歌曲的 BMS 谱面")
+    names = [bms.song_title(c.title) for c in charts]
+    if len({n.casefold() for n in names}) > 1:
+        # Custom titles such as "[DP quell]" and "[Afother] [EX HARD]"
+        # are only comparable within a single pack sharing the same sound bank.
+        if not first.wav_table or any(c.path.parent != first.path.parent or c.wav_table != first.wav_table
+                                      or c.initial_bpm != first.initial_bpm for c in charts[1:]):
+            raise ValueError("请选择同一首歌曲的 BMS 谱面")
+        names = [re.sub(r"(?:\s*[\[［][^\[\]［］]+[\]］])+$", "", n).strip() or n for n in names]
+        if len({n.casefold() for n in names}) > 1:
+            raise ValueError("请选择同一首歌曲的 BMS 谱面")
+    return replace(first, title=names[0], artist=artists[0])
+
+
+def _load_song(charts, *, for_export=True, warnings=None):
     paths = list(dict.fromkeys(Path(path).resolve() for path in charts))
     if not paths or (for_export and len(paths) > 10):
         raise ValueError("请选择同一首歌曲的一至十张 BMS 谱面")
@@ -174,9 +204,11 @@ def load_charts(charts, *, for_export=True, warnings=None):
             warnings.append(f"已跳过谱面 {path.name}：{reason}")
     if not parsed:
         raise ValueError(warnings[0])
-    if len({(bms.song_title(chart.title).casefold(), chart.artist.strip().casefold()) for chart in parsed}) != 1:
-        raise ValueError("请选择同一首歌曲的 BMS 谱面")
-    return parsed
+    return parsed, _metadata(parsed)
+
+
+def load_charts(charts, *, for_export=True, warnings=None):
+    return _load_song(charts, for_export=for_export, warnings=warnings)[0]
 
 
 def write_text(record, offset, width, value, encoding):
@@ -226,6 +258,9 @@ def new_database(target, mid, slots, levels, metadata):
 
 
 def encode_key(converter, index, path):
+    if path is bms.SILENT_KEY:
+        path = converter.folder / bms.SILENT_KEY.name
+        path.write_bytes(bms.SILENT_KEY.load())
     output = converter.folder / f"key-{index:05d}.wav"
     converter.run(["-v", "error", "-i", str(path), "-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1",
                    "-ar", str(AUDIO_RATE), "-ac", "2", "-c:a", "adpcm_ms", "-block_size", "256", "-n", str(output)])
@@ -273,7 +308,7 @@ def export_pack(rows, database, song_id, output, cache, *, include_bga=True):
     target = inspect_target(database)
     if not 1 <= song_id <= 99999 or song_id in occupied_ids(target) or song_exists(target, song_id):
         raise ValueError("歌曲编号已存在或超出 1–99999")
-    parsed = load_charts(item["path"] for item in rows)
+    parsed, metadata = _load_song(item["path"] for item in rows)
     by_path = {chart.path: chart for chart in parsed}
     slots, levels = {}, {}
     for item in rows:
@@ -316,7 +351,6 @@ def export_pack(rows, database, song_id, output, cache, *, include_bga=True):
         branch = target.path.parent.name if target.path.parent.name in {"0", "1"} else "0"
         table = staged / "info" / branch / "music_omni.bin"
         table.parent.mkdir(parents=True)
-        metadata = replace(parsed[0], title=bms.song_title(parsed[0].title))
         table.write_bytes(new_database(target, song_id, slots, levels, metadata))
         videos = {chart.video for chart in parsed if chart.has_bga}
         if include_bga and len(videos) == 1 and None not in videos:

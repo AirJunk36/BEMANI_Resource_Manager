@@ -404,6 +404,7 @@ public sealed partial class MainWindow
                     throw new Exception("Search restarted audio or lost the selected rate");
                 songPane.Player.Pause();
                 checks["song_ifs_preview"]=true;
+                await CheckIidxFolder(testRoot, songIfs, songPane);
                 await CheckSongDetails(testRoot, "IIDX");
                 checks["song_ifs_details"]=true;
             }

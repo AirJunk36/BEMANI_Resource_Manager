@@ -149,6 +149,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         portrait.Children.Add(stage.Picture); portrait.Children.Add(stage.Overlay); portrait.Children.Add(highway);
         portrait.Children.Add(stage.Impacts); portrait.Children.Add(stage.Front);
         portrait.Children.Add(stage.Foreground); portrait.Children.Add(stage.Hints); portrait.Children.Add(stage.Transition);
+        portrait.Children.Add(iidxView);
         SetRow(portrait,1); SetRowSpan(portrait,2); Children.Add(portrait);
         highway.SizeChanged+=(_,_)=>UpdateWidth();
         SetRowSpan(message,3); Children.Add(message);
@@ -173,7 +174,15 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         SetColumn(seek,1); transport.Children.Add(seek);
         SetColumn(timecode,2); transport.Children.Add(timecode);
         SetColumn(mute,3); transport.Children.Add(mute);
-        if (playButton) { SetRow(transport,3); Children.Add(transport); }
+        SetRow(transport,3); Children.Add(transport);
+        if (!playButton) {
+            transport.Visibility=Visibility.Collapsed;
+            IidxChanged+=()=>{
+                bool show=IidxReady && !offline;
+                transport.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+                RowDefinitions[3].Height=new(show ? 38 : 0);
+            };
+        }
         play.Click += (_,_) => {
             if (Transitioning) PauseTransition(!TransitionPaused);
             else if (player.PlaybackSession.PlaybackState==MediaPlaybackState.Playing) player.Pause();
@@ -275,6 +284,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
     private ChartOptions CreateOptions() {
         if (Timeline is not { } data) throw new InvalidOperationException();
         Options=new(data,Tuning,tempo>0 ? tempo : data.Clock[0][2],ChangeSettings,audioFX,closePreview);
+        Options.SetIidxPosition(iidx?.CanPosition==true);
         Options.SetRates(stage.Rates);
         Options.SetProfile(stage.ProfileAtlas);
         return Options;
@@ -289,6 +299,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             JudgmentChanged?.Invoke();
         }
         if (lanes) BuildLanes(data);
+        if (!data.Sdvx) ConfigureIidx(data);
         Draw(true);
     }
     internal void SetData(ChartTimeline? data, string? error = null,Backend? skinCore=null) {
@@ -298,6 +309,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         skinWorker=skinCore;
         flyout.Hide(); Options=null;
         stage.Clear(); sidebar.Content=null; sidebar.Visibility=Visibility.Collapsed;
+        ClearIidx();
         resultClip=null; audioEnded=false;
         StopClock(); Timeline=data; ScenePosition=Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
         image.Source=null; surface.Dispose();
@@ -312,12 +324,14 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         Tuning=preferences.GetValueOrDefault(data.Layout) ?? new(data.Layout);
         if (!offline) Tuning.Anchor=null;
         if (data.Sdvx) Tuning.MatchStage(data.Stage);
+        else if (Tuning.IidxSource!=data.Iidx?.Audio) Tuning.IidxSlot=null;
         SyncLoopMode();
         RefreshLanguage();
         notes=new(data.Notes); lasers=new(data.Lasers);
         BuildLanes(data);
         SidebarLayout();
         if (data.Sdvx) ConfigureStage(data);
+        else ConfigureIidx(data);
         if (IsLoaded) Draw(true);
     }
     private void BuildLanes(ChartTimeline data) {
@@ -474,6 +488,10 @@ internal sealed partial class ChartPanel : Grid, IDisposable
             number.Text=scroll==0 ? "STOP" : sdvx ? $"LS {value:0.00}" : $"{value:0}";
             Options?.SetTempo(current);
         }
+        if (iidx is not null) {
+            iidx.Draw(data,Tuning,notes,slots,time,duration,current);
+            return;
+        }
         double mediaTime=time;
         if (sdvx) time=intro>0 ? -intro : sceneTime;
         var visual=data.Effects(time,Tuning.ChartVisuals);
@@ -533,6 +551,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         if (disposed) return;
         disposed=true; exportJob?.Cancel(); StopClock(); flyout.Hide(); Options=null;
         stage.Dispose(); sidebar.Content=null;
+        ClearIidx();
         image.Source=null; surface.Dispose();
     }
 }

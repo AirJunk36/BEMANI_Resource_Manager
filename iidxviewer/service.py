@@ -46,6 +46,7 @@ class ResourceService:
         self.song_previews = OrderedDict()
         self.song_details = None
         self.skin_atlases = OrderedDict()
+        self.iidx_atlases = OrderedDict()
         self.hud_atlases = OrderedDict()
         self.profile_atlases = OrderedDict()
         self.ready = self.ready_key = None
@@ -677,6 +678,34 @@ class ResourceService:
         method = request.get("method")
         if method in ('chart_movie_open','chart_movie_frame','chart_movie_finish','chart_movie_cancel'):
             return self.chart_movie_request(request)
+        if method == "iidx_skin":
+            from .iidx_editions import detect
+            from .iidx_skin import build_skin, _sources
+            rows = detect(Path(request['audio']))
+            slot = request.get('slot')
+            theme = next((row for row in rows if not slot or row['slot'] == slot), None)
+            if theme is None:
+                raise ValueError('未找到配套素材')
+            settings = {name:int(request.get(name,0)) for name in ('judge','turn','lane')}
+            settings['graph'] = request.get('graph') is True
+            folder, version, frame = theme['directory'], theme['version'], theme['frame']
+            files = _sources(folder,version,frame,**settings)
+            key = folder, version, tuple(settings.values()), tuple((p,p.stat().st_mtime_ns) for p in files.values())
+            cache = self.iidx_atlases
+            if key not in cache or not Path(cache[key]['path']).is_file():
+                result = build_skin(folder,self.cache,version,frame,**settings)
+                if not result:
+                    raise ValueError('未找到配套素材')
+                cache[key] = result
+                if len(cache) > 3:
+                    old = cache.popitem(last=False)[1]
+                    if not any(row['path']==old['path'] for row in cache.values()):
+                        try:
+                            Path(old['path']).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            cache.move_to_end(key)
+            return cache[key]
         if method == "sdvx_skin":
             from .sdvx_skin import read_skin
             return read_skin(request["audio"], self.cache, request.get("version", 0), self.skin_atlases,

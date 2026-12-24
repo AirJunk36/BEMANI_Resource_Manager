@@ -102,6 +102,11 @@ internal sealed partial class ChartPanel
             args["size"]=size; args["fps"]=fps; args["rate"]=rate;
             args["play_end"]=data.Play_end; args["target"]=target;
             if (data.Sdvx) args["stage"]=await output.stage.MovieOptions(data,output.Tuning,token);
+            else {
+                await output.IidxLoad.WaitAsync(token);
+                if (args.ContainsKey("options") && output.iidx?.Video is { Length:>0 } video)
+                    args["iidx_video"]=video.Length==1 ? video[0] : video;
+            }
             token.ThrowIfCancellationRequested();
             var first=await core.Request<MovieFrame>("chart_movie_open",args);
             id=first.Token ?? throw new IOException("预览未生成");

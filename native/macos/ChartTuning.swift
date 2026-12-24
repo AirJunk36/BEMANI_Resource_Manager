@@ -40,6 +40,10 @@ struct SDVXTrackScale {
 // A green number is 600 units per second. Changing tempo moves the highway,
 // never the media clock. Only an explicit re-lock changes the reference BPM.
 struct ChartTuning: Equatable {
+    var iidxStyle = IIDXStyle()
+    var iidxGraphInside = false
+    var iidxFirst = IIDXTarget(grade:"custom")
+    var iidxSecond = IIDXTarget(grade:"AAA")
     struct Display: Codable, Equatable {
         var judgement = "critical"
         var nearEarly = true
@@ -175,11 +179,23 @@ struct ChartTuning: Equatable {
 
 final class ChartPreferences {
     private var stageSong: String?
+    private var iidxSelection: (audio:String,style:IIDXStyle,first:IIDXTarget,second:IIDXTarget,inside:Bool)?
+    private func applyIIDX(_ data:ChartTimeline, _ tuning:inout ChartTuning) {
+        guard let last = iidxSelection, last.audio == data.iidx?.audio else {
+            tuning.iidxStyle = IIDXStyle()
+            return
+        }
+        tuning.iidxStyle = last.style
+        tuning.iidxFirst = last.first
+        tuning.iidxSecond = last.second
+        tuning.iidxGraphInside = last.inside
+    }
     private var saved: [String:(ObjectIdentifier,ChartTuning)] = [:]
     subscript(data: ChartTimeline) -> ChartTuning {
         get {
             guard let (id,value) = saved[data.layout] else {
                 var tuning = ChartTuning(layout:data.layout)
+                applyIIDX(data,&tuning)
                 if data.sdvx {
                     let defaults = UserDefaults.standard
                     if let value = defaults.object(forKey:"sdvxTrackLength") as? Double, SDVXTrackScale.length.limits.contains(value) { tuning.trackLength = value }
@@ -208,6 +224,7 @@ final class ChartPreferences {
                 return tuning
             }
             var tuning = value
+            applyIIDX(data,&tuning)
             if id != ObjectIdentifier(data) {
                 tuning.anchor = nil
                 if data.sdvx {
@@ -219,6 +236,7 @@ final class ChartPreferences {
         }
         set {
             let old = self[data]
+            if let info = data.iidx { iidxSelection = (info.audio,newValue.iidxStyle,newValue.iidxFirst,newValue.iidxSecond,newValue.iidxGraphInside) }
             if data.sdvx {
                 stageSong = data.stage?.audio
                 let defaults = UserDefaults.standard
@@ -258,7 +276,9 @@ final class ChartLive: ObservableObject {
     var tuning: ChartTuning {
         didSet {
             guard tuning != oldValue else { return }
-            if tuning.mode != oldValue.mode || tuning.side != oldValue.side ||
+            if tuning.iidxStyle != oldValue.iidxStyle || tuning.iidxFirst != oldValue.iidxFirst ||
+                tuning.iidxSecond != oldValue.iidxSecond || tuning.iidxGraphInside != oldValue.iidxGraphInside ||
+                tuning.mode != oldValue.mode || tuning.side != oldValue.side ||
                 tuning.left != oldValue.left || tuning.right != oldValue.right ||
                 tuning.trackMotion != oldValue.trackMotion || tuning.chartVisuals != oldValue.chartVisuals ||
                 tuning.display != oldValue.display || tuning.noticeMS != oldValue.noticeMS || tuning.stage != oldValue.stage || tuning.laserColors != oldValue.laserColors {
@@ -500,6 +520,10 @@ struct ChartOptions: View {
                 Spacer()
                 if !compact { Text(verbatim:"\(ChartTimeline.number(live.bpm)) BPM").monospacedDigit() }
                 Button(tr("重置")) { tuning = ChartTuning(layout:data.layout) }
+            }
+            if let catalog = data.iidx {
+                IIDXOptions(catalog:catalog,maximum:data.maximumEX,tuning:live.binding)
+                Divider()
             }
             speedControls
             if data.sdvx {

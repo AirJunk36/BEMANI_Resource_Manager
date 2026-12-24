@@ -51,11 +51,120 @@ public sealed partial class MainWindow
             await Edit(axis,"148.","57");
             if (!style.Focus(FocusState.Programmatic)) throw new Exception("Cannot leave radar field");
             options.SetProfile(null);
-            await AwaitState(() => axis.FocusState==FocusState.Unfocused, "player card changes commit on blur", 4);
-            await Task.Delay(120);
-            if (tuning.Profile.VF!=17.021 || tuning.Profile.RadarAt(2)!=148.57)
-                throw new Exception($"Commit failed: VF {vf.Text}/{tuning.Profile.VF}, radar {axis.Text}/{tuning.Profile.RadarAt(2)}");
+            await AwaitState(() => axis.FocusState==FocusState.Unfocused && tuning.Profile.VF==17.021
+                && tuning.Profile.RadarAt(2)==148.57, "player card changes commit on blur", 5);
         } finally { SongPreviewHost.Children.Remove(panel); }
+    }
+
+    private async Task CheckIidxFolder(string testRoot, string songIfs, SongStudioPane pane)
+    {
+        var data=Directory.GetParent(songIfs)?.Parent;
+        if (data is null) return;
+        string bms=Path.Combine(data.Parent?.Parent?.FullName ?? data.FullName,"BMS","5.1.1(ReMix)");
+        if (Directory.Exists(bms)) {
+            using var worker=new Backend(home,background:true);
+            var source=await ReadBmsFolder(worker,bms,"");
+            if (source.Title!="5.1.1(ReMix)" || source.Charts.Count!=21 || source.Charts.Count(c=>c.Included)!=9)
+                throw new Exception($"BMS folder contents: {source.Title}, {source.Charts.Count}");
+            SmokeTrace("BMS folder: 21 variants and 9 slots");
+        }
+        bool hasSkin=new[]{"graphic","ifs"}.Any(name=>File.Exists(Path.Combine(data.FullName,name,"gmframe0.ifs")));
+        if (!hasSkin) return;
+        var media=pane.Player.Source;
+        pane.ChartPreview.IsChecked=true;
+        try {
+            await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline?.Iidx!=null,"IIDX chart metadata");
+            var chart=pane.ChartView!;
+            await chart.IidxLoad;
+            if (!chart.IidxReady || chart.Timeline!.Iidx!.Themes[0].Version!=22)
+                throw new Exception("IIDX 22 frame unavailable");
+            chart.ShowSettings();
+            await AwaitState(()=>chart.Options?.IidxSwitch is not null,"IIDX game UI selector");
+            var options=chart.Options!;
+            options.IidxSwitch!.IsChecked=false;
+            if (chart.IidxReady) throw new Exception("IIDX frame remained visible when disabled");
+            options.IidxSwitch.IsChecked=true;
+            await chart.IidxLoad;
+            options.SideChoice.SelectedItem="2P";
+            if (!chart.IidxReady || chart.Tuning.Side!="2P" || !ReferenceEquals(media,pane.Player.Source))
+                throw new Exception("Switching IIDX side or frame changed the song");
+            if (chart.Timeline!.Iidx!.Themes[0].Graph) {
+                options.GraphSwitch!.IsChecked=true;
+                await chart.IidxLoad;
+                if (chart.Timeline!.Iidx!.HasGraphTag) {
+                    var best=(NumberBox)FindTestControl(options,"chart.graph.best")!;
+                    var target=(ComboBox)FindTestControl(options,"chart.graph.target")!;
+                    var custom=(NumberBox)FindTestControl(options,"chart.graph.custom")!;
+                    best.Value=900;
+                    void Choose(string name) => target.SelectedIndex=Array.IndexOf(IidxTarget.Extended,name);
+                    Choose("%");
+                    if (custom.Value!=85 || chart.Tuning.Goal2.Caption(2000)!="DJ 85%")
+                        throw new Exception("IIDX percentage default");
+                    custom.Value=85.5;
+                    Choose("rival_average"); custom.Value=712;
+                    Choose("ghost"); custom.Value=890;
+                    Choose("rival_average");
+                    if (custom.Value!=712 || chart.Tuning.Goal1!=new IidxTarget("EX",900))
+                        throw new Exception("IIDX independent reference EX scores");
+                    Choose("jiko");
+                    if (chart.Tuning.Goal2.ShowThird || chart.Tuning.Goal2.Score(2000,chart.Tuning.Goal1.Score(2000))!=900)
+                        throw new Exception("IIDX personal best comparison");
+                    Choose("%");
+                    if (chart.Tuning.Goal2.Custom!=855 || custom.Value!=85.5)
+                        throw new Exception("IIDX percentage precision");
+                    Choose("AAA"); best.Value=0;
+                }
+                var position=options.GraphPosition!;
+                if (position.Parent is not FrameworkElement { Visibility:Visibility.Visible } ||
+                    chart.IidxMovie?.Parent is not Canvas { RenderTransform:TranslateTransform center })
+                    throw new Exception("IIDX SP graph motion missing");
+                position.SelectedIndex=1;
+                await AwaitState(()=>center.X<0,"IIDX 22 inner graph");
+                position.SelectedIndex=0;
+                await AwaitState(()=>Math.Abs(center.X)<.01,"IIDX 22 outer graph");
+                if (!ReferenceEquals(media,pane.Player.Source))
+                    throw new Exception("IIDX graph position changed the song");
+                options.GraphSwitch.IsChecked=false;
+                await chart.IidxLoad;
+            }
+            chart.CloseSettings();
+            pane.Player.PlaybackSession.Position=TimeSpan.FromSeconds(52.82);
+            await AwaitState(()=>Math.Abs(chart.Position-52.82)<.1,"IIDX frame seek");
+            string shot=Path.Combine(testRoot,"chart-iidx-frame.png");
+            File.WriteAllBytes(shot,[]);
+            await Task.Delay(220);
+            await CapturePreview(shot,chart);
+
+            var dp=pane.ChartChoice.Items.OfType<SongChart>().First(c=>c.Id>=5);
+            pane.ChartChoice.SelectedItem=dp;
+            await AwaitState(()=>!pane.IsBusy && pane.ChartView?.Timeline?.Layout=="dp","IIDX 22 DP selection",45);
+            chart=pane.ChartView!;
+            await chart.IidxLoad;
+            if (chart.IidxMovieCount!=4) throw new Exception("IIDX DP needs four BGA windows");
+            if (chart.Timeline!.Iidx!.Themes[0].Graph) {
+                chart.ShowSettings();
+                await AwaitState(()=>chart.Options?.GraphSwitch is not null,"IIDX DP graph settings");
+                var toggle=chart.Options!.GraphSwitch!;
+                var dpMedia=pane.Player.Source;
+                toggle.IsChecked=true;
+                await chart.IidxLoad;
+                if (chart.IidxMovieCount!=2 || !ReferenceEquals(dpMedia,pane.Player.Source))
+                    throw new Exception("IIDX DP graph interrupted the two remaining windows");
+                var position=chart.Options!.GraphPosition!;
+                position.SelectedIndex=1;
+                if (chart.IidxMovieCount!=2 || chart.IidxMovie is null || Canvas.GetLeft(chart.IidxMovie)<960 ||
+                    !chart.Tuning.Snapshot().IidxGraphInside || !ReferenceEquals(dpMedia,pane.Player.Source))
+                    throw new Exception("IIDX DP left graph did not move BGA to the right");
+                position.SelectedIndex=0;
+                if (chart.IidxMovie is null || Canvas.GetLeft(chart.IidxMovie)>960)
+                    throw new Exception("IIDX DP right graph did not move BGA to the left");
+                toggle.IsChecked=false;
+                await chart.IidxLoad;
+                if (chart.IidxMovieCount!=4 || !ReferenceEquals(dpMedia,pane.Player.Source))
+                    throw new Exception("IIDX DP graph did not restore both right windows");
+                chart.CloseSettings();
+            }
+        } finally { pane.ChartPreview.IsChecked=false; }
     }
 
     private async Task CheckSongDetails(string testRoot, string game)
@@ -339,9 +448,62 @@ public sealed partial class MainWindow
         if (tuning.Covers.Sum()!=999) throw new Exception("Cover exceeded lane");
     }
 
+    private static void CheckIidxMovies() {
+        var slots=new Dictionary<string,double[]> {
+            ["movie_1p"]=[560,0,1120,630],
+            ["movie_dp"]=[0,0,400,225], ["movie_1_dp"]=[0,225,400,225],
+            ["movie_2_dp"]=[1520,0,400,225], ["movie_3_dp"]=[1520,225,400,225]
+        };
+        var dp=IidxPlayfield.MovieAreas(slots,"dp");
+        if (dp.Length!=4 || dp[1][1]!=225 || dp[2][0]!=1520 ||
+            IidxPlayfield.MovieAreas(slots,"1p").Length!=1)
+            throw new Exception("IIDX SP/DP movie windows");
+        slots["movie_right_dp"]=slots["movie_2_dp"]; slots["movie_right_1_dp"]=slots["movie_3_dp"];
+        slots.Remove("movie_2_dp"); slots.Remove("movie_3_dp");
+        if (!IidxPlayfield.MovieAreas(slots,"dp").SequenceEqual(dp.Take(2)))
+            throw new Exception("IIDX graph should retain both left movies");
+        if (!IidxPlayfield.MovieAreas(slots,"dp",true).SequenceEqual(dp.Skip(2)) ||
+            IidxPlayfield.MovieAreas(slots,"1p",dx:200)[0][0]!=760 || slots["movie_1p"][0]!=560)
+            throw new Exception("IIDX graph export coordinates");
+        double middle=IidxPlayfield.GraphPosition(0,true,.25);
+        if (Math.Abs(middle-Math.Sqrt(.5))>1e-9 || IidxPlayfield.GraphPosition(middle,false,0)!=middle ||
+            IidxPlayfield.GraphPosition(middle,false,.5)!=0 || IidxPlayfield.GraphPosition(0,true,.5)!=1)
+            throw new Exception("IIDX graph transition and reversal");
+    }
+
     private async Task CheckChartPreviews(string testRoot)
     {
         CheckSpeedModel();
+        CheckIidxMovies();
+        if (IidxPlayfield.ComboLayout(293,256,3,true,false)!=(78d,312d,55d) ||
+            IidxPlayfield.ComboLayout(292.5,176,3,false,false)!=(73.5,312d,55.5) ||
+            IidxPlayfield.ComboLayout(292.5,86,3,false,true)!=(88.5,346.5,51d))
+            throw new Exception("IIDX judge padding affected combo placement");
+        var defaults=new ChartTuning("sp");
+        if (defaults.Goal1!=new IidxTarget("EX",0) || defaults.Goal2!=new IidxTarget("AAA") ||
+            defaults.Goal2.Score(1000)!=889 || new IidxTarget("EX",3100).Score(3000)!=3000 ||
+            IidxPlayfield.GraphScore(8)!="   8" || IidxPlayfield.GraphDelta(-91)!="  -91" ||
+            IidxPlayfield.GraphDelta(1234)!="+1234" || IidxPlayfield.GraphDelta(-91,true)!="-0091" ||
+            IidxPlayfield.GraphDelta(0,true)!="+0000")
+            throw new Exception("IIDX graph target or score spacing");
+        if (new IidxTarget("AAA+").Score(1000)!=945 || new IidxTarget("AA+").Score(1000)!=834 ||
+            new IidxTarget("A+").Score(1000)!=723 || new IidxTarget("AAA+").Caption(1000)!="LV AAA+" ||
+            defaults.Goal2.Caption(1000)!="LV AAA" || new IidxTarget("MAX").Caption(1000)!="DJ 100%" ||
+            new IidxTarget("EX",935).Caption(1000)!="DJ 93.5%")
+            throw new Exception("IIDX target caption or midpoint");
+        var percent=new IidxTarget("%");
+        if (percent.Custom!=850 || percent.Caption(3000)!="DJ 85%" || percent.Score(3001)!=2551 ||
+            new IidxTarget("%",855).Caption(3000)!="DJ 85.5%" || new IidxTarget("%",1001).Score(2000)!=2000 ||
+            new IidxTarget("jiko").Score(3000,2170)!=2170 || new IidxTarget("jiko").ShowThird ||
+            !IidxTarget.Basic.SequenceEqual(new[]{"MAX","AAA+","AAA","AA+","AA","A+","A","EX"}) ||
+            percent.Available(false)!=defaults.Goal2)
+            throw new Exception("IIDX target choices, percentage or best score");
+        foreach (string name in new[]{"rival_average","alave","loave","danav","ghost"}) {
+            var reference=new IidxTarget(name,1750);
+            if (!reference.Reference || !reference.Manual || !reference.ShowThird || reference.Score(2000)!=1750 ||
+                reference.Available(false)!=defaults.Goal2 || reference.Available(true)!=reference)
+                throw new Exception("IIDX reference target "+name);
+        }
         var folder = Directory.CreateDirectory(Path.Combine(testRoot,"charts-"+Guid.NewGuid())).FullName;
         var wav = Path.Combine(folder,"notes.wav");
         using (var file = new BinaryWriter(File.Create(wav))) {
@@ -385,8 +547,8 @@ public sealed partial class MainWindow
                     editor.Text="277";
                     await Task.Delay(50);
                     if (!opts.ModeChoice.Focus(FocusState.Programmatic)) throw new Exception("Focus did not leave green editor");
-                    await Task.Delay(120);
-                    if (opts.Value.Green!=277) throw new Exception($"Green blur: state={editor.FocusState} text={editor.Text} green={opts.Value.Green} mode={opts.Value.Mode} open={bms.Chart.Options==opts}");
+                    await AwaitState(()=>editor.FocusState==FocusState.Unfocused && opts.Value.Green==277,
+                        "initial green number commit on blur",5);
 
                     opts.SideChoice.SelectedItem="DP";
                     if (bms.Chart.Tuning.Mode!=SpeedMode.FHS || bms.Chart.Tuning.Green!=277 || Math.Abs(bms.Chart.Position-.6)>.05)

@@ -8,6 +8,7 @@ Select **Full song preview** in a song package, choose a chart and enable **Char
 | Lane order | Select two keys to swap them, or mirror, shuffle or reset a deck. Scratch, FX and laser tracks stay fixed. |
 | NHS / FHS / CLASSIC | Pick one of 20 levels, set a green number or choose a fixed multiplier. Entering a green number switches to FHS at the current BPM. |
 | SUDDEN+ / HIDDEN+ / LIFT | Cover the top or bottom, or raise the judgment line. Values are in thousandths of the lane height and must total less than 1,000. |
+| IIDX Game UI | Use the selected song’s local play screen, switch to another installed version in that folder, or turn it off for plain lanes. |
 | SDVX | Set LANE SPEED from 1.00 to 10.00 or HI-SPEED from 0.50× to 8.00×. |
 
 FHS holds its multiplier through BPM changes. **Re-lock** restores the target green number at the current BPM. SDVX uses the representative BPM in the VOX file when present, otherwise the longest sustained BPM. Stops, constant scroll and manual speed events affect the lanes independently of audio.
@@ -19,7 +20,15 @@ Audio defaults to **1.0×**. The player offers 0.5×, 0.75×, 1.0×, 1.25× and 
 Open **Export chart preview** from the preview controls. Choose 480p, 720p or 1080p at 60 or 120 fps and save to a separate folder. The MP4 starts at the beginning, with the selected difficulty, playback speed, visuals and audio. Playback controls stay out of the video.
 
 - SDVX uses portrait video and includes enabled HUD elements, background, effects, intro and ending.
-- IIDX places the selected BGA or Layer beside the chart. BMS includes the keysounds.
+- IIDX fits BGA and Layer inside the selected frame. With Game UI off or unavailable, they appear beside the chart. BMS includes the keysounds.
+
+### IIDX version selection
+
+The preview reads the installation containing the song. In a split installation, slot `0` holds an even release and slot `1` holds an odd release. The local music database identifies the release in each slot. For example, the other slot in an IIDX 33 folder may contain 32 or 34. An unidentified slot keeps its folder label. UI assets stay on your computer.
+
+Score, combo and gauge simulate perfect hits, including the ends of charge notes.
+
+Customize GREAT, lane cover and turntable. Animated covers use a still frame. The graph shows your simulated EX score, personal best (enter an EX score) and target. Choose a grade or enter a score. Newer themes also support DJ %, personal best and manual comparison scores. Choosing personal best hides the third bar. In SP, move the graph between the lanes and the video or to the outside edge. DP shows four video windows, or two with the graph on either side.
 
 ### Song details
 
@@ -53,6 +62,7 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 | 轨道顺序 | 点两个键交换位置，也可镜像、随机或重置。盘轨、FX 和激光保持原位。 |
 | NHS / FHS / CLASSIC | 分别选择 20 档流速、设定绿字或指定固定倍率。输入绿字会按当前 BPM 切到 FHS。 |
 | SUDDEN+ / HIDDEN+ / LIFT | 分别调整上挡板、下挡板和判定线抬高量。以轨道高度的千分之一为单位，合计小于 1,000。 |
+| IIDX 游戏界面 | 跟随乐曲目录，也可以切换同目录下的其他版本或关闭。 |
 | SDVX | LANE SPEED 可设 1.00 到 10.00，HI-SPEED 可设 0.50× 到 8.00×。 |
 
 变速时 FHS 保持倍率，点**重新锁定**可按当前 BPM 恢复目标绿字。SDVX 优先使用 VOX 指定的基准 BPM，未指定时采用持续时间最长的 BPM。谱面停顿、恒速滚动和手动流速指令只影响轨道。
@@ -64,7 +74,15 @@ Open a full song and turn on **Chart preview**. The right panel controls the por
 在预览区选择**导出谱面预览**，选取 480p、720p 或 1080p 和 60 或 120 fps，保存到游戏目录外。MP4 从头开始，保留当前难度、播放速度、画面和声音，隐藏播放控件。
 
 - SDVX 竖屏导出，包含已开启的游戏界面、背景、特效和开场、结算动画。
-- IIDX 将勾选的 BGA、Layer 与谱面并排显示。BMS 包含键音。
+- IIDX 将 BGA 和 Layer 放在所选画框的视频区。关闭游戏界面或缺少画框时，与谱面并排显示。BMS 包含键音。
+
+### IIDX 版本选择
+
+界面素材从乐曲所在的游戏目录读取。双目录中，`0` 对应双数代，`1` 对应单数代。程序读取各自的曲库来区分具体版本。例如，33 代目录里的 `0` 可能是 32 代或 34 代。无法确认时显示目录编号。程序不附带游戏画面素材。
+
+分数、连击和血条按全 PG 模拟，长条尾也计入判定。
+
+可自选 GREAT、挡板和盘面，动态挡板显示静帧。柱状图显示模拟 EX 分、个人最佳和目标分数。个人最佳手填 EX 分，目标可选等级线或自填。新版还支持 DJ 百分比、个人最佳及手填参考分。以个人最佳为目标时隐藏第三柱。单打可切换图表内外侧。双打默认显示四个视频窗口，开启图表后保留对侧的两个窗口。
 
 ### 乐曲资料
 

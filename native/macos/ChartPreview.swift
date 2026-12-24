@@ -62,6 +62,8 @@ struct SDVXCameraView {
 final class ChartTimeline: Decodable {
     let layout: String
     let stage: SDVXStageCatalog?
+    let iidx: IIDXCatalog?
+    let maximumEX: Int
     var home: URL?
     weak var skinCore: Backend?
     let notes, lasers: ChartTrack
@@ -88,12 +90,14 @@ final class ChartTimeline: Decodable {
     var modes: [ChartTuning.Mode] { sdvx ? [.lane,.direct] : [.normal,.floating,.classic] }
     var sides: [ChartTuning.Side] { layout == "dp" ? [.left,.both,.right] : [.left,.right] }
 
-    private enum Key: String, CodingKey { case layout, stage, vox, notes, lasers, chain, fxSounds = "fx_sounds", laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", tailBars = "tail_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
+    private enum Key: String, CodingKey { case layout, stage, iidx, vox, notes, lasers, chain, fxSounds = "fx_sounds", laserStarts = "laser_starts", laserEnds = "laser_ends", leadBars = "lead_bars", tailBars = "tail_bars", playEnd = "play_end", bars, clock, reference, normal, camera, visuals, spins, blackouts, cues, effectBars = "effect_bars" }
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: Key.self)
         layout = try data.decode(String.self, forKey: .layout)
         stage = try data.decodeIfPresent(SDVXStageCatalog.self,forKey:.stage)
+        iidx = try data.decodeIfPresent(IIDXCatalog.self,forKey:.iidx)
         notes = ChartTrack(try data.decode([[Double]].self, forKey: .notes))
+        maximumEX = iidx == nil ? 0 : notes.events.reduce(0) { $0 + ($1[1] > $1[0] ? 4 : 2) }
         lasers = ChartTrack(try data.decode([[Double]].self, forKey: .lasers))
         vox = try data.decodeIfPresent(String.self,forKey:.vox)
         chain = try data.decodeIfPresent([Double].self,forKey:.chain) ?? []
@@ -226,12 +230,13 @@ struct ChartPreview: View {
     let error: String
     var preferences = ChartPreferences()
     var movieSource: ChartMovieSource?
+    var picture: SongPreviewImage?
 
     var body: some View {
         ZStack {
             Color(nsColor:ChartCanvas.background)
             if let timeline {
-                ChartHighway(player:player,data:timeline,preferences:preferences,movieSource:movieSource).id(ObjectIdentifier(timeline))
+                ChartHighway(player:player,data:timeline,preferences:preferences,movieSource:movieSource,picture:picture).id(ObjectIdentifier(timeline))
             } else if !error.isEmpty {
                 Text(tr(error)).foregroundStyle(.white).padding()
             } else {
@@ -249,7 +254,16 @@ private struct ChartHighway: View {
     @StateObject private var live: ChartLive
     @State private var configuring = false
     let movieSource: ChartMovieSource?
-    init(player: AVPlayer, data: ChartTimeline, preferences: ChartPreferences, movieSource: ChartMovieSource?) {
+    let picture: SongPreviewImage?
+    @State private var skin: SDVXSkin?
+    private var activeSkin: SDVXSkin? {
+        guard let skin, IIDXPlayfield.available(skin,tuning) else { return nil }
+        return skin
+    }
+    @State private var loading = false
+    @State private var unavailable = false
+    init(player: AVPlayer, data: ChartTimeline, preferences: ChartPreferences, movieSource: ChartMovieSource?, picture: SongPreviewImage?) {
+        self.picture = picture
         self.movieSource = movieSource
         self.player = player; self.data = data; self.preferences = preferences
         _live = StateObject(wrappedValue:ChartLive(data.clock[0][2],tuning:preferences[data]))
@@ -268,6 +282,15 @@ private struct ChartHighway: View {
                 Text(verbatim:"\(ChartTimeline.number(live.bpm)) BPM")
                     .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
                 Spacer(minLength:0)
+                if let catalog = data.iidx {
+                    if loading { ProgressView().controlSize(.small) }
+                    Menu {
+                        IIDXThemePicker(catalog:catalog,slot:live.binding.iidxStyle.slot)
+                    } label: {
+                        Image(systemName:unavailable || (skin != nil && activeSkin == nil) ? "exclamationmark.triangle" : "gamecontroller")
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().help(tr("游戏界面"))
+                }
                 if let movieSource {
                     ChartMovieButton(source:movieSource,player:player,data:data,tuning:tuning)
                 }
@@ -279,7 +302,24 @@ private struct ChartHighway: View {
             }
             .padding(.horizontal,9).frame(height:34).font(.system(size:11,weight:.semibold))
             .controlSize(.small).monospacedDigit().environment(\.colorScheme,.dark)
-            ChartSurface(player:player,timeline:data,tuning:tuning,live:live)
+            HStack(spacing:8) {
+                if activeSkin == nil, let picture { SongPicture(image:picture) }
+                ChartSurface(player:player,timeline:data,tuning:tuning,live:live,iidxSkin:activeSkin,picture:picture)
+            }
+        }
+        .task(id:tuning.iidxStyle) {
+            unavailable = false
+            loading = false
+            guard let catalog = data.iidx, let core = data.skinCore, tuning.iidxStyle.slot != "off" else {
+                skin = nil
+                return
+            }
+            loading = true
+            let loaded = try? await catalog.load(tuning.iidxStyle, backend:core)
+            guard !Task.isCancelled else { return }
+            skin = loaded
+            unavailable = loaded == nil
+            loading = false
         }
         .onReceive(live.changes) { preferences[data] = $0 }
     }
@@ -445,10 +485,13 @@ private struct ChartSurface: NSViewRepresentable {
     let tuning: ChartTuning
     let live: ChartLive
     var stage: SDVXStagePlayer?
+    var iidxSkin: SDVXSkin?
+    var picture: SongPreviewImage?
 
     func makeNSView(context: Context) -> ChartCanvas { ChartCanvas() }
     func updateNSView(_ view: ChartCanvas, context: Context) {
         view.configure(player:player,timeline:timeline,tuning:tuning,live:live,stage:stage)
+        view.setIIDX(iidxSkin,picture:picture)
     }
     static func dismantleNSView(_ view: ChartCanvas, coordinator: ()) { view.stop() }
 }
@@ -518,6 +561,22 @@ final class ChartCanvas: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
+    private var iidxField: IIDXPlayfield?
+    private weak var iidxMovie: SongPreviewImage?
+    private var pictureObserver: AnyCancellable?
+    func setIIDX(_ skin: SDVXSkin?, picture: SongPreviewImage? = nil) {
+        if iidxField?.skin !== skin || (skin != nil && iidxField?.data !== timeline) {
+            iidxField = skin.flatMap { atlas in timeline.map { IIDXPlayfield(atlas,$0) } }
+            iidxField?.moveGraph(tuning.iidxGraphInside,animated:false)
+            needsDisplay = true
+        }
+        let movie = skin == nil ? nil : picture
+        if iidxMovie !== movie {
+            iidxMovie = movie
+            pictureObserver = movie?.$frame.sink { [weak self] _ in self?.needsDisplay = true }
+            needsDisplay = true
+        }
+    }
     private var exportLead: Double?
     func selectMovieFrame(time:Double, sceneTime:Double, lead:Double, length:Double) {
         position = time
@@ -617,7 +676,7 @@ final class ChartCanvas: NSView {
     }
 
     func syncPlaybackClock() {
-        clock?.isPaused = source?.timeControlStatus != .playing && stage?.hud.transport.scrolling != true
+        clock?.isPaused = source?.timeControlStatus != .playing && stage?.hud.transport.scrolling != true && iidxField?.sliding != true
         needsDisplay = true
     }
 
@@ -626,12 +685,19 @@ final class ChartCanvas: NSView {
         lastTick = CACurrentMediaTime()
         let time = source.currentTime().seconds
         let value = time.isFinite ? max(0,time) : 0
-        if value != position || dirtySettings || stage?.hud.transport.scrolling == true {
+        let wasSliding = iidxField?.sliding == true
+        if let iidxField {
+            iidxField.moveGraph(tuning.iidxGraphInside,animated:tuning.side != .both)
+            if wasSliding != iidxField.sliding || (clock?.isPaused == false && !iidxField.sliding && source.rate == 0) {
+                syncPlaybackClock()
+            }
+        }
+        if value != position || dirtySettings || stage?.hud.transport.scrolling == true || iidxField?.sliding == true {
             position = value
             dirtySettings = false
             needsDisplay = true
         }
-        if stage != nil, duration == 0, let length = source.currentItem?.duration.seconds, length.isFinite {
+        if stage != nil || timeline?.iidx != nil, duration == 0, let length = source.currentItem?.duration.seconds, length.isFinite {
             duration = length
         }
         stage?.hud.update(source,at:value,enabled:tuning.display.ready,display:tuning.display,duration:duration,playEnd:timeline?.playEnd ?? 0)
@@ -672,6 +738,11 @@ final class ChartCanvas: NSView {
         let drawStart = CACurrentMediaTime()
         defer { recordDraw?(position,CACurrentMediaTime()-drawStart) }
         #endif
+        if let iidxField {
+            iidxField.draw(ctx, bounds, time:position, duration:duration, tuning:tuning,
+                           columns:columns, slots:slots, picture:iidxMovie?.frame)
+            return
+        }
         let sdvx = data.sdvx, dual = columns.count == 16
         let skin = stage?.skin
         let run = stage?.hud.performance.run

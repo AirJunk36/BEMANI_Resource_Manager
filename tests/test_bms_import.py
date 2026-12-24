@@ -9,6 +9,7 @@ from unittest.mock import patch
 import wave
 
 from iidxviewer import bms, bms_import, bms_table, musicdb
+from iidxviewer.chart_preview import bms_audio
 from iidxviewer.resources import audio_assets, open_package
 from iidxviewer.song import chart_events, note_keysound, sound_events
 
@@ -137,6 +138,65 @@ class BmsImportTests(unittest.TestCase):
             chart.write_text("#TITLE broken\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "chart.bme.*没有谱面事件"):
             bms_import.list_import([], self.database, folder=self.source)
+
+    def test_wrapped_pack_with_custom_chart_names_and_object_credits(self):
+        outer = self.root / "extracted"
+        outer.mkdir()
+        (outer / "__MACOSX").mkdir()
+        pack = self.source.rename(outer / "Song (ReMix)")
+        generic = CHART.replace("テスト", "Song (ReMix)")
+        (pack / self.chart.name).write_text(generic + "\n#PLAYER 1\n", encoding="utf-8")
+        for i in range(12):
+            tag = "[DP quell]" if i == 0 else f"[Afother {i}] [EX HARD]"
+            credit = " / obj: someone/reobj: other" if i % 2 else " obj; editor"
+            body = generic.replace("Song (ReMix)", "Song (ReMix)" + tag).replace("BMS QA", "BMS QA" + credit)
+            (pack / f"{i}.bms").write_text(body + f"\n#PLAYER {3 if not i else 1}\n", encoding="utf-8")
+        info = bms_import.list_import([], self.database, folder=outer)
+        self.assertEqual((info["title"], info["artist"], info["warnings"]), ("Song (ReMix)", "BMS QA", []))
+        self.assertEqual(len(info["charts"]), 13)
+        selected = [c for c in info["charts"] if c["included"]]
+        self.assertEqual({c["slot"] for c in selected}, {0, 6})
+        report = bms_import.export_pack(selected, self.database, 90001, self.output, self.cache)
+        self.assertEqual((report["title"], report["artist"]), ("Song (ReMix)", "BMS QA"))
+        (outer / "other song").mkdir()
+        with self.assertRaisesRegex(ValueError, "文件夹内没有"):
+            bms_import.folder_charts(outer)
+
+    def test_custom_title_suffix_needs_matching_song_and_bank(self):
+        variant = self.source / "variant.bms"
+        source = CHART.replace("テスト", "テスト [Custom]").replace("BMS QA", "BMS QA / obj: editor")
+        (self.source / "other.wav").write_bytes((self.source / "key.wav").read_bytes())
+        for old, new in [("BMS QA", "Artist B"), ("key.wav", "other.wav"), ("BPM 120", "BPM 121")]:
+            with self.subTest(field=old):
+                variant.write_text(source.replace(old, new), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "同一首歌曲"):
+                    bms_import.list_import([], self.database, folder=self.source)
+
+    def test_undefined_playable_keys_preserve_notes_in_preview_and_export(self):
+        self.chart.write_text(CHART + "#00211:ZY01\n#00212:0G00\n", encoding="utf-8")
+        chart = bms.load(self.chart)
+        self.assertEqual([n.sample is bms.SILENT_KEY for n in chart.notes], [False]*3 + [True, True, False])
+        target = self.output / "preview.wav"
+        self.assertEqual(bms_audio(chart, target, self.cache)["samples"], 2)
+        row = dict(path=self.chart, slot=0, level=8)
+        report = bms_import.export_pack([row], self.database, 90002, self.output, self.cache)
+        audio = next(Path(report["folder"]).rglob("*.2dx"))
+        self.assertEqual(len(audio_assets(audio.read_bytes(), audio.name)), 2)
+        path = audio.with_suffix(".1")
+        self.assertEqual([note_keysound(path.read_bytes(), 0, path, n)["sample"] for n in (4, 5, 6)], [2, 2, 1])
+        self.assertFalse((self.source / bms.SILENT_KEY.name).exists())
+        for extra, reason in [("#00201:ZY", "未定义键音"), ("#WAVZY missing.wav\n#00211:ZY", "缺少 BMS 素材")]:
+            self.chart.write_text(CHART + extra, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, reason):
+                bms.load(self.chart)
+
+    def test_unusual_measure_lengths_and_subdivisions_stay_exact(self):
+        self.chart.write_text("#BPM 120\n#WAV01 key.wav\n#00002:0.3\n#00011:0101010101\n"
+                              "#00111:01010101010101\n#00103:3C\n", encoding="utf-8")
+        chart = bms.load(self.chart)
+        self.assertEqual(chart.bars, [0, 600, 4600])
+        self.assertEqual([n.time for n in chart.notes], [0, 120, 240, 360, 480] +
+                         [600 + round(4000 * i / 7) for i in range(7)])
 
     def test_output_ids_reserved_and_fullwidth_difficulty_tags(self):
         (self.output / "BMS_99999").mkdir()

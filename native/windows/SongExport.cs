@@ -42,6 +42,8 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     private readonly MediaPlayer player = new() { AutoPlay = false };
     private readonly MediaPlayerElement video = new() { AreTransportControlsEnabled = true, Stretch = Stretch.Uniform };
     private readonly Grid stage = new();
+    // XAML Parent can be null while a detached grid still owns the player.
+    private Grid videoHost;
     private readonly CheckBox chartPreview = new() { Content=Tr("谱面预览"), VerticalAlignment=VerticalAlignment.Bottom };
     private readonly Dictionary<string,ChartTuning> chartPreferences = new();
     private ChartPanel? chartPanel;
@@ -85,8 +87,9 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     internal Slider LayerGauge => layerGauge;
     internal CheckBox BGAPlayback => bga;
     internal CheckBox LayerPlayback => layer;
-    internal bool HasPreviewUI => stage.Children.Contains(video);
+    internal bool HasPreviewUI => videoHost.Children.Contains(video) && (videoHost==stage || videoHost==chartPanel?.IidxMovie);
     internal CheckBox ChartPreview => chartPreview;
+    internal ComboBox ChartChoice => charts;
     internal ComboBox? AudioRate { get; }
     internal ChartPanel? ChartView => chartPanel;
     public bool VideoMode { get => mode.SelectedIndex == 1; set => mode.SelectedIndex = value ? 1 : 0; }
@@ -127,6 +130,7 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
         RowDefinitions.Add(new() { Height = new GridLength(2,GridUnitType.Star), MaxHeight = previewOnly ? 230 : 315 });
         RowDefinitions.Add(new() { Height = GridLength.Auto });
         RowDefinitions.Add(new() { Height = GridLength.Auto });
+        videoHost=stage;
         video.SetMediaPlayer(player);
         if (previewOnly) {
             stage.ColumnDefinitions.Add(new());
@@ -296,15 +300,32 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     }
     private void Stop() { core?.Dispose(); core = null; workerChanged(null); }
     public void Cancel() { revision++; player.Pause(); cancellation?.Cancel(); Stop(); chartPreview.IsChecked=false; SetBusy(false); status.Text = Tr("已取消"); }
+    private void ArrangeChart() {
+        if (disposed || !previewOnly) return;
+        var movie=VideoMode ? chartPanel?.IidxMovie : null;
+        bool split=VideoMode && movie is null && chartPanel is not null;
+        stage.ColumnDefinitions[1].Width=split ? new(1,GridUnitType.Star) : new(0);
+        if (chartPanel is not null) SetColumn(chartPanel,split ? 1 : 0);
+        var parent=movie ?? stage;
+        if (videoHost!=parent) {
+            videoHost.Children.Remove(video);
+            parent.Children.Insert(0,video);
+            videoHost=parent;
+        }
+        video.AreTransportControlsEnabled=movie is null;
+        video.Stretch=movie is not null && movie.Height>movie.Width ? Stretch.UniformToFill : Stretch.Uniform;
+        video.Visibility=VideoMode || chartPanel is null ? Visibility.Visible : Visibility.Collapsed;
+    }
     private void HideChart() {
         if (chartPanel is null) return;
         playbackGeneration++;
         chartPanel.LoopModeChanged-=ApplyLoopMode;
         chartPanel.JudgmentChanged-=UpdateChartAudio;
+        chartPanel.IidxChanged-=ArrangeChart;
         mixRevision++;
         chartPanel.Dispose(); stage.Children.Remove(chartPanel); chartPanel=null; loadedChart=null;
         ApplyLoopMode();
-        stage.ColumnDefinitions[1].Width=new(0); video.Visibility=Visibility.Visible;
+        ArrangeChart();
     }
     private async Task LoadChart(BackgroundCore worker, CancellationToken token) {
         if (!previewOnly || chartPreview.IsChecked != true || charts.SelectedItem is not SongChart choice) return;
@@ -313,13 +334,11 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
             chartPanel.EnableExport(initializePicker,ChartMovieName,ExportChart);
             chartPanel.LoopModeChanged+=ApplyLoopMode;
             chartPanel.JudgmentChanged+=UpdateChartAudio;
+            chartPanel.IidxChanged+=ArrangeChart;
             stage.Children.Add(chartPanel);
         }
         var panel = chartPanel;
-        // The chart can use the entire area when there is no movie.
-        stage.ColumnDefinitions[1].Width = VideoMode ? new(1,GridUnitType.Star) : new(0);
-        video.Visibility=VideoMode ? Visibility.Visible : Visibility.Collapsed;
-        SetColumn(panel,VideoMode ? 1 : 0);
+        ArrangeChart();
         var key=(songPath,chartPath,(banks.SelectedItem as SongBank)?.Id,choice.Id);
         if (loadedChart == key) return;
         loadedChart=null; panel.SetData(null);

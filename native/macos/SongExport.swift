@@ -56,10 +56,11 @@ struct SongExportView: View {
                 VStack(spacing:0) {
                     if studio.showsVisuals || studio.showChart {
                         HStack(spacing:8) {
-                            if studio.showsVisuals { SongPicture(image:studio.previewImage) }
+                            if studio.showsVisuals && (!studio.showChart || studio.chartData?.iidx == nil) { SongPicture(image:studio.previewImage) }
                             if studio.showChart {
                                 ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError,
-                                             preferences:studio.chartPreferences,movieSource:.song(studio))
+                                             preferences:studio.chartPreferences,movieSource:.song(studio),
+                                             picture:studio.showsVisuals && studio.chartData?.iidx != nil ? studio.previewImage : nil)
                             }
                         }
                     }
@@ -279,7 +280,7 @@ struct SongKeysoundListButton: View {
     }
 }
 
-private struct SongPicture: View {
+struct SongPicture: View {
     @ObservedObject var image: SongPreviewImage
     var body: some View {
         Color.black.overlay {

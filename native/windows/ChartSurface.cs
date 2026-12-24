@@ -6,7 +6,7 @@ namespace IIDXResourceViewer;
 
 // One reusable backing store keeps the number of XAML elements independent of
 // the visible notes or the sample density of a curved laser.
-internal sealed class ChartSurface : IDisposable
+internal sealed partial class ChartSurface : IDisposable
 {
     private const uint white=0xffffffff, silver=0xffabb6c9, dark=0xff0c1019;
     private static readonly uint[] colors=[0xffe6edff,0xff447bff,0xffff3556,0xffff9525];
@@ -539,9 +539,13 @@ internal sealed class ChartSurface : IDisposable
             if (alpha==0) target.Clear();
             else for (int i=0;i<target.Length;i++) target[i]=Mix(target[i],0,alpha,0);
         }
+        Present();
+        return pressed;
+    }
+
+    private void Present() {
         output!.Position=0;
         output.Write(pixels,0,pixels.Length);
         Bitmap!.Invalidate();
-        return pressed;
     }
 }

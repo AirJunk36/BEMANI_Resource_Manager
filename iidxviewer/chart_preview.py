@@ -5,6 +5,8 @@ The two native views draw only the visible time range from this one response.
 """
 from bisect import bisect_right
 import math
+from pathlib import Path
+import struct
 
 from .song import MAX_SECONDS, chart_events, mix_events, source
 
@@ -86,7 +88,42 @@ def song_timeline(package, original, request):
     _, _, data = source(package, original, request.get('bank'), request.get('chart_path'), chart=chart)
     if data is None:
         raise ValueError('缺少配套 .1 谱面')
-    return iidx_timeline(data, chart, original)
+    result = iidx_timeline(data, chart, original)
+    if catalog := iidx_catalog(original, chart):
+        result['iidx'] = catalog
+    return result
+
+
+def iidx_catalog(original, chart):
+    from . import musicdb
+    from .iidx_editions import detect
+    from .iidx_skin import choices, _source
+
+    audio = Path(original)
+    editions = detect(audio)
+    if not editions:
+        return None
+    preferred = editions[0]
+    root = musicdb.data_root(audio)
+    slot = preferred['slot']
+    folder = root/'info'/slot if slot in ('0', '1') else root/'info'
+    mid = musicdb.song_id(audio)
+    record = {}
+    if mid is not None:
+        for path in (folder/'music_omni.bin', folder/'music_data.bin', folder/'eout.bin'):
+            try:
+                if path.is_file() and (item := musicdb.entry(path, mid, details=True)):
+                    record = item
+                    break
+            except (OSError, ValueError, struct.error):
+                continue
+    names = {'N':'normal', 'H':'hyper', 'A':'another', 'L':'leggendaria', 'B':'beginner'}
+    key = musicdb.VARIATIONS.get(chart, 'SPN')
+    return dict(audio=str(audio.resolve()), title=record.get('title') or audio.stem,
+                artist=record.get('artist') or '', chart=chart, level=record.get('levels', {}).get(key, 0),
+                difficulty=names[key[-1]], **choices(preferred['directory']),
+                themes=[dict(slot=e['slot'],version=e['version'],label=e['label'],
+                             graph=_source(e['directory'], 'graph') is not None) for e in editions])
 
 
 def iidx_timeline(data, chart, original):

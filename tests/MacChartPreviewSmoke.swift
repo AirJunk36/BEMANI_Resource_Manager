@@ -430,6 +430,35 @@ struct MacChartPreviewSmoke {
             try await wait("initial timeline") { studio.chartData != nil && surface(host) != nil }
             precondition(studio.player.currentItem === initialItem)
             precondition(studio.chartData?.layout == (isVox ? "sdvx" : "sp"))
+            if !isVox, let data = studio.chartData, let catalog = data.iidx, let worker = data.skinCore {
+                precondition(catalog.themes.first?.version == 20)
+                let skin = try await catalog.load(IIDXStyle(),backend:worker)
+                precondition(IIDXPlayfield.available(skin,ChartTuning(layout:"sp")))
+                precondition(IIDXTarget(grade:"AAA+").score(1000) == 945)
+                precondition(IIDXTarget(grade:"%", custom:850).caption(103) == "DJ 85%")
+                precondition(IIDXTarget(grade:"%", custom:855).caption(103) == "DJ 85.5%")
+                precondition(IIDXTarget(grade:"%", custom:855).score(103) == 89)
+                precondition(!IIDXTarget(grade:"jiko").manual && IIDXTarget(grade:"alave").manual)
+                precondition(IIDXTarget(grade:"custom",custom:935).caption(1000) == "DJ 93.5%")
+                let dp = ChartTuning(layout:"dp")
+                precondition(IIDXPlayfield.movieRects(skin,dp).count == 4)
+                if catalog.themes.first?.graph == true {
+                    var style = ChartTuning(layout:"dp")
+                    style.iidxStyle.graph = true
+                    let graph = try await catalog.load(style.iidxStyle,backend:worker)
+                    let left = IIDXPlayfield.movieRects(graph,style)
+                    style.iidxGraphInside = true
+                    let right = IIDXPlayfield.movieRects(graph,style)
+                    precondition(left.count == 2 && left.allSatisfy { $0[0] < 960 })
+                    precondition(right.count == 2 && right.allSatisfy { $0[0] > 960 })
+                }
+                guard let live = surface(host)?.live else { fatalError("missing IIDX controls") }
+                live.tuning.iidxStyle.slot = "off"
+                try await capture("iidx-plain")
+                live.tuning.iidxStyle.slot = ""
+                try await capture("iidx-cabinet")
+                precondition(studio.player.currentItem === initialItem && studio.player.rate == 0)
+            }
             let target = isVox ? 5 : studio.info!.charts.first { $0.id >= 5 }!.id
             let previous = studio.chartData
             studio.chart = target

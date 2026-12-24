@@ -48,6 +48,11 @@ enum ChartMovie {
         args["fps"] = fps
         args["rate"] = rate
         args["play_end"] = data.playEnd
+        if let catalog = data.iidx, tuning.iidxStyle.slot != "off",
+           let skin = try? await catalog.load(tuning.iidxStyle,backend:backend), IIDXPlayfield.available(skin,tuning) {
+            canvas.setIIDX(skin)
+            args["iidx_video"] = IIDXPlayfield.movieRects(skin,tuning)
+        }
         if let stage {
             var assets = try await stage.movieOptions(tuning)
             if assets.isEmpty { assets["version"] = 0 }

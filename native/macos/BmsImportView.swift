@@ -172,7 +172,11 @@ struct BmsImportView: View {
     private func readSource(table: Bool = false, reset: Bool = false) async {
         if reset { source = nil; charts = []; occupied = []; songID = "" }
         result = nil; message = ""
-        guard !folder.isEmpty, !database.isEmpty || !defaultDatabase.isEmpty else { return }
+        guard !folder.isEmpty else { return }
+        guard !database.isEmpty || !defaultDatabase.isEmpty else {
+            message = "内置曲库不可用，请选择参考曲库"
+            return
+        }
         busy = true; message = table ? "正在获取难度表…" : "正在读取 BMS…"
         defer { busy = false }
         do {
