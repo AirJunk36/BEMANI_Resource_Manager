@@ -61,6 +61,19 @@ class SkinTests(unittest.TestCase):
         self.assertEqual(layout['progress_dp_l'], [426, 49, 22, 646])
         self.assertEqual(layout['progress_dp_r'], [1472, 49, 22, 647])
 
+    def test_720p_fields_are_driven_by_the_frame(self):
+        for side in ('1p', '2p', 'dp'):
+            layout = _layout(side, {'progress': [[3, 13.5, 99, 108]]}, False)
+            self.assertNotIn('title_' + side, layout)
+            self.assertNotIn('artist_' + side, layout)
+            self.assertEqual(layout['progress_' + side], [3, 13.5, 99, 706.5])
+        fields = {'title': [[31.5, 877.5, 810, 39]], 'artist': [[31.5, 918, 648, 28.8]]}
+        layout = _layout('dp', fields, False)
+        self.assertEqual(layout['title_dp'], [31.5, 877.5, 350, 39])
+        self.assertEqual(layout['artist_dp'][0], 31.5)
+        self.assertEqual(layout['movie_1_dp'][1] + layout['movie_1_dp'][3], layout['title_dp'][1])
+        self.assertEqual(_layout('dp', {'title': [[1570.5, 877.5, 810, 39]]}, False)['title_dp'][2], 349.5)
+
     def test_double_play_keeps_four_movie_slots_in_column_order(self):
         boxes = [[x, y, 346, 259] for y in (253, 547) for x in (23, 1551)]
         layout = _layout('dp', {'movie': boxes[::-1]}, True)
@@ -103,6 +116,10 @@ class LocalSkinTests(unittest.TestCase):
         for name in ('judge_white', 'combo_9g', 'turn', 'graph_panel', 'marker'):
             self.assertIn(name, sprites)
         self.assertEqual(sprites['cover'][1:], [432, 724])
+        self.assertIn('title_1p', layout)
+        self.assertIn('artist_dp', layout)
+        self.assertEqual(layout['difficulty_1p'], [703, 111, 186, 26])
+        self.assertEqual(layout['difficulty_2p'], [1031, 111, 186, 26])
         self.assertEqual(layout['percent_1_1p'], [411, 865, 42, 28])
         self.assertEqual(layout['percent_2_2p'], [1470, 865, 42, 28])
         self.assertEqual(layout['percent_0_dp'], [897.75, 833, 42, 28])
@@ -132,6 +149,24 @@ class LocalSkinTests(unittest.TestCase):
             mx, _, mw, _ = layout['movie_' + side]
             self.assertTrue(x + width <= mx or mx + mw <= x)
 
+    def test_song_fields_start_with_bistrover(self):
+        graphic = Path(os.environ['IIDX_GAME_ROOT']) / '33_Sparkle_Shower/data/graphic'
+        for version in (27, 28, 29, 33):
+            frame = graphic / f'gmframe{version}.ifs'
+            if not frame.is_file():
+                self.skipTest(f'{frame} unavailable')
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                result = build_skin(graphic / str(version % 2), Path(tmp), version, frame)
+                layout = result['layout']
+                for side in ('1p', '2p', 'dp'):
+                    self.assertEqual('title_' + side in layout, version >= 28)
+                    self.assertEqual('artist_' + side in layout, version >= 28)
+                    self.assertIn('difficulty_' + side, layout)
+                if version == 33:
+                    self.assertEqual(layout['difficulty_1p'], [650, 38, 186, 26])
+                if version == 29:
+                    self.assertAlmostEqual(layout['movie_3_dp'][3], 259.2, delta=.1)
+
     def test_rootage_keeps_default_tags_when_a_regional_pack_is_installed(self):
         from iidxviewer.sdvx_hud import _open, _texture
         from PySide6.QtGui import QImage
@@ -150,6 +185,12 @@ class LocalSkinTests(unittest.TestCase):
         result = self.load('20_tricoro', lane=-1, graph=True)
         layout = result['layout']
         self.assertLess(layout['graph_bar_0_2p'][0], layout['graph_bar_2_2p'][0])
+        self.assertNotIn('title_1p', layout)
+        self.assertEqual(layout['difficulty_1p'], [46.5, 990, 241.5, 37.5])
+        self.assertEqual(layout['difficulty_2p'], [1630.5, 990, 241.5, 37.5])
+        self.assertEqual(layout['difficulty_dp'], [453, 1011, 241.5, 37.5])
+        self.assertEqual(layout['difficulty_hyper_dp'], [453, 1011, 165, 37.5])
+        self.assertEqual(layout['difficulty_normal_2p'], [1659, 990, 213, 37.5])
         self.assertEqual(layout['percent_0_1p'], [345, 846, 69, 66])
         self.assertEqual(layout['percent_0_dp'], [898.5, 750, 48, 57])
         self.assertEqual(result['sprites']['percent_dp_0'][1:], [32, 38])
@@ -165,7 +206,15 @@ class LocalSkinTests(unittest.TestCase):
         self.assertIn('score_0', result['sprites'])
         self.assertGreater(layout['score_2p'][0], layout['maxcombo_2p'][0])
         self.assertGreater(layout['progress_2p'][3], 600)
+        self.assertEqual(layout['difficulty_1p'], [39, 970.5, 240, 48])
+        self.assertEqual(layout['level_prefix_1p'], [184.5, 985.5, 42, 18])
+        self.assertEqual(layout['level_1p'], [226.5, 985.5, 30, 18])
+        self.assertEqual(layout['difficulty_dp'], [408, 879, 288, 60])
+        self.assertIn('normal_dp', result['sprites'])
+        self.assertIn('level_prefix', result['sprites'])
 
     def test_pre_hd_embedded_cover(self):
         result = self.load('16_EMPRESS', lane=1)
         self.assertEqual(result['sprites']['cover'][1:], [144, 321])
+        self.assertNotIn('title_1p', result['layout'])
+        self.assertNotIn('artist_dp', result['layout'])

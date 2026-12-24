@@ -54,6 +54,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
     private readonly SdvxStage stage;
     private readonly CheckBox? audioFX;
     private readonly Action? closePreview;
+    private readonly Action<ChartOptions?,bool>? dockBelow;
+    private readonly Button back = new() { Content=new FontIcon { Glyph="\uE72B",FontSize=12 }, Padding=new Thickness(6,1,6,2),MinHeight=25 };
     private bool folded;
     internal bool SidebarVisible => sidebar.Visibility==Visibility.Visible;
     internal bool StageReady => stage.Picture.Source is not null;
@@ -94,10 +96,11 @@ internal sealed partial class ChartPanel : Grid, IDisposable
     internal double ScenePosition { get; private set; } = -1;
     internal ChartTimeline? Timeline { get; private set; }
 
-    internal ChartPanel(MediaPlayer player, bool playButton=false, Dictionary<string,ChartTuning>? preferences=null,string? home=null,CheckBox? audioFX=null,Action? closePreview=null) {
+    internal ChartPanel(MediaPlayer player, bool playButton=false, Dictionary<string,ChartTuning>? preferences=null,string? home=null,CheckBox? audioFX=null,Action? closePreview=null,Action<ChartOptions?,bool>? dockBelow=null) {
         this.player = player; this.preferences=preferences ?? new();
         this.audioFX=audioFX;
         this.closePreview=closePreview;
+        this.dockBelow=dockBelow;
         stage=new(home,StageChanged,()=>Draw(false));
         ColumnDefinitions.Add(new());
         ColumnDefinitions.Add(new() { Width=GridLength.Auto });
@@ -118,7 +121,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         settings.Content=indicators;
         indicators.Children.Insert(0,stage.Status);
         settings.Click+=(_,_)=>{
-            if (CanDock && SidebarVisible) CloseSettings();
+            if (DockBelow ? !folded : SidebarVisible) CloseSettings();
             else ShowSettings();
         };
         flyout.Opening += (_,_)=>{
@@ -128,13 +131,17 @@ internal sealed partial class ChartPanel : Grid, IDisposable
                     VerticalScrollBarVisibility=ScrollBarVisibility.Auto,RequestedTheme=ElementTheme.Dark };
             }
         };
-        flyout.Closed += (_,_)=>{ flyout.Content=null; if (!SidebarVisible) Options=null; };
+        flyout.Closed += (_,_)=>{ flyout.Content=null; if (!SidebarVisible && !DockBelow) Options=null; };
         side.Click += (_,_)=>{
             if (Timeline is null) return;
-            Tuning.Side=Tuning.Side switch { "1P"=>Timeline.Layout=="dp" ? "DP" : "2P","DP"=>"2P",_=>"1P" };
-            ChangeSettings(true);
+            string next=Tuning.Side switch { "1P"=>Timeline.Layout=="dp" ? "DP" : "2P","DP"=>"2P",_=>"1P" };
+            if (Options is {} options) options.SideChoice.SelectedItem=next;
+            else { Tuning.Side=next; ChangeSettings(true); }
         };
-        header.Children.Add(side); SetColumn(bpm,1); header.Children.Add(bpm);
+        var navigation = new StackPanel { Orientation=Orientation.Horizontal,Spacing=4 };
+        back.Click+=(_,_)=>closePreview?.Invoke();
+        navigation.Children.Add(back); navigation.Children.Add(side);
+        header.Children.Add(navigation); SetColumn(bpm,1); header.Children.Add(bpm);
         SetColumn(settings,2); header.Children.Add(settings);
         header.ColumnDefinitions.Add(new() { Width=GridLength.Auto });
         SetColumn(movieButton,3); header.Children.Add(movieButton); Children.Add(header);
@@ -209,8 +216,9 @@ internal sealed partial class ChartPanel : Grid, IDisposable
 
     internal void RefreshLanguage() {
         if (Timeline is not null) AutomationProperties.SetName(this,$"{Tr("谱面预览")} · {Timeline.Layout.ToUpperInvariant()} · {Tr("音符")} {Timeline.Notes.Length}");
-        AutomationProperties.SetName(settings,Tr("谱面设置")); ToolTipService.SetToolTip(settings,Tr("谱面设置"));
+        RefreshSettingsLabel();
         AutomationProperties.SetName(side,Tr("侧别")); ToolTipService.SetToolTip(side,Tr("侧别"));
+        AutomationProperties.SetName(back,Tr("关闭谱面预览")); ToolTipService.SetToolTip(back,Tr("关闭谱面预览"));
         AutomationProperties.SetName(seek,Tr("播放进度"));
         AutomationProperties.SetName(movieButton,Tr("导出谱面预览…")); ToolTipService.SetToolTip(movieButton,Tr("导出谱面预览…"));
         if (AudioRate is not null) AudioRates.Localize(AudioRate);
@@ -221,14 +229,35 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         button.Content=new SymbolIcon(icon);
         ToolTipService.SetToolTip(button,text); AutomationProperties.SetName(button,text);
     }
+    private void RefreshSettingsLabel() {
+        string label=Tr(DockBelow ? (folded ? "展开设置" : "收起设置") : "谱面设置");
+        AutomationProperties.SetName(settings,label);
+        ToolTipService.SetToolTip(settings,label);
+    }
+    private bool DockBelow => !offline && Timeline is { Sdvx:false } && dockBelow is not null;
     private bool CanDock => !offline && Timeline?.Sdvx==true && ActualWidth>=466;
     internal void ShowSettings() {
-        if (CanDock) { folded=false; SidebarLayout(); }
+        if (DockBelow) {
+            folded=false;
+            if (Options is null) dockBelow!(CreateOptions(),false);
+            RefreshSettingsLabel();
+        } else if (CanDock) { folded=false; SidebarLayout(); }
         else flyout.ShowAt(settings);
     }
     internal void CloseSettings() {
         flyout.Hide();
-        if (SidebarVisible) { folded=true; SidebarLayout(); }
+        if (DockBelow) {
+            folded=true;
+            dockBelow!(null,true); Options=null;
+            RefreshSettingsLabel();
+        } else if (SidebarVisible) { folded=true; SidebarLayout(); }
+    }
+    private void ClearOptions() {
+        flyout.Hide();
+        if (DockBelow) dockBelow!(null,false);
+        sidebar.Content=null;
+        sidebar.Visibility=Visibility.Collapsed;
+        Options=null;
     }
     private void SidebarLayout() {
         bool visible=CanDock && !folded;
@@ -307,8 +336,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         exportJob?.Cancel();
         movieButton.Visibility=data is not null && !offline ? Visibility.Visible : Visibility.Collapsed;
         skinWorker=skinCore;
-        flyout.Hide(); Options=null;
-        stage.Clear(); sidebar.Content=null; sidebar.Visibility=Visibility.Collapsed;
+        ClearOptions();
+        stage.Clear();
         ClearIidx();
         resultClip=null; audioEnded=false;
         StopClock(); Timeline=data; ScenePosition=Position=-1; tempo=0; bpm.Text=readout.Text=number.Text="";
@@ -319,6 +348,7 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         settings.Visibility=field.Visibility=data is null ? Visibility.Collapsed : Visibility.Visible;
         message.Visibility=data is null ? Visibility.Visible : Visibility.Collapsed;
         side.Visibility=data is null || data.Sdvx ? Visibility.Collapsed : Visibility.Visible;
+        back.Visibility=DockBelow ? Visibility.Visible : Visibility.Collapsed;
         SizePortrait();
         if (data is null) { SyncLoopMode(); return; }
         Tuning=preferences.GetValueOrDefault(data.Layout) ?? new(data.Layout);
@@ -329,6 +359,10 @@ internal sealed partial class ChartPanel : Grid, IDisposable
         RefreshLanguage();
         notes=new(data.Notes); lasers=new(data.Lasers);
         BuildLanes(data);
+        if (DockBelow) {
+            if (folded) CloseSettings();
+            else ShowSettings();
+        }
         SidebarLayout();
         if (data.Sdvx) ConfigureStage(data);
         else ConfigureIidx(data);
@@ -549,8 +583,8 @@ internal sealed partial class ChartPanel : Grid, IDisposable
 
     public void Dispose() {
         if (disposed) return;
-        disposed=true; exportJob?.Cancel(); StopClock(); flyout.Hide(); Options=null;
-        stage.Dispose(); sidebar.Content=null;
+        disposed=true; exportJob?.Cancel(); StopClock(); ClearOptions();
+        stage.Dispose();
         ClearIidx();
         image.Source=null; surface.Dispose();
     }

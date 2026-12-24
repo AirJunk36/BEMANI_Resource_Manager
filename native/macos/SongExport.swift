@@ -36,8 +36,14 @@ struct SongExportView: View {
         self.studio = studio
     }
     @ViewBuilder private var content: some View {
-        if previewOnly, studio.showChart, let chart = studio.chartData, chart.sdvx {
-            SDVXWorkspace(studio:studio,data:chart).id(ObjectIdentifier(chart))
+        if previewOnly, studio.showChart, let chart = studio.chartData {
+            if chart.sdvx {
+                SDVXWorkspace(studio:studio,data:chart).id(ObjectIdentifier(chart))
+            } else {
+                ChartHighway(player:studio.player,data:chart,preferences:studio.chartPreferences,
+                             movieSource:.song(studio),picture:studio.showsVisuals ? studio.previewImage : nil)
+                    .id(ObjectIdentifier(chart))
+            }
         } else {
             regularContent
         }
@@ -56,11 +62,9 @@ struct SongExportView: View {
                 VStack(spacing:0) {
                     if studio.showsVisuals || studio.showChart {
                         HStack(spacing:8) {
-                            if studio.showsVisuals && (!studio.showChart || studio.chartData?.iidx == nil) { SongPicture(image:studio.previewImage) }
+                            if studio.showsVisuals { SongPicture(image:studio.previewImage) }
                             if studio.showChart {
-                                ChartPreview(player:studio.player,timeline:studio.chartData,error:studio.chartError,
-                                             preferences:studio.chartPreferences,movieSource:.song(studio),
-                                             picture:studio.showsVisuals && studio.chartData?.iidx != nil ? studio.previewImage : nil)
+                                ChartPreview(player:studio.player,timeline:nil,error:studio.chartError)
                             }
                         }
                     }
@@ -72,73 +76,9 @@ struct SongExportView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     if previewOnly {
-                        if let info = studio.info {
-                            HStack {
-                                Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
-                                Button { studio.choose("chart") } label: {
-                                    if studio.isSDVX { Image(systemName:"folder") } else { Text(tr("选择谱面…")) }
-                                }.help(tr("选择谱面…"))
-                                Toggle(tr("谱面预览"),isOn:$studio.showChart).toggleStyle(.checkbox)
-                                    .disabled(studio.chart < 0).fixedSize().accessibilityIdentifier("song.chart")
-                                if studio.isSDVX { Toggle(tr("循环"),isOn:$model.loop).toggleStyle(.checkbox).fixedSize() }
-                            }
-                            if studio.isSDVX && !studio.showChart {
-                                Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects).toggleStyle(.checkbox)
-                                    .help(tr("FX 键和激光音效")).accessibilityIdentifier("chart.audioFX")
-                            }
-                            if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        if !studio.isSDVX { HStack {
-                            Button(tr("全部")) {
-                                let all = (studio.bgaPath.isEmpty || studio.useBGA) && (studio.layerPath.isEmpty || studio.useLayer)
-                                studio.useBGA = !all && !studio.bgaPath.isEmpty
-                                studio.useLayer = !all && !studio.layerPath.isEmpty
-                            }.disabled(studio.bgaPath.isEmpty && studio.layerPath.isEmpty)
-                            Toggle(tr("BGA"),isOn:$studio.useBGA).disabled(studio.bgaPath.isEmpty)
-                            Toggle(tr("Layer"),isOn:$studio.useLayer).disabled(studio.layerPath.isEmpty)
-                            Toggle(tr("循环"),isOn:$model.loop)
-                            Spacer()
-                            Menu(tr("选择素材")) {
-                                Button(tr("BGA…")) { studio.choose("bga") }
-                                Button(tr("Layer…")) { studio.choose("layer") }
-                                if studio.useLayer {
-                                    Divider()
-                                    Toggle(tr("黑色透明"),isOn:$studio.blackKey)
-                                }
-                            }
-                        }.toggleStyle(.checkbox) }
-                        if studio.useLayer && !studio.layerChoices.isEmpty {
-                            HStack {
-                                Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text($0.id == -2 ? tr($0.name) : $0.name).tag($0.id) } }
-                                if studio.poorDuration > 0 { Button("POOR",action:studio.previewPOOR) }
-                            }
-                            layerStateSettings
-                        }
+                        SongPreviewControls(studio:studio,model:model)
                     } else {
-                    if studio.originalAsset != nil && model.canExportSong {
-                        Picker(tr("来源"),selection:$studio.originalAudio) { Text(tr("完整乐曲")).tag(false); Text(tr("原音轨")).tag(true) }.pickerStyle(.segmented)
-                    }
-                    if studio.originalAudio {
-                        Text(studio.originalAsset?.name ?? "").lineLimit(1)
-                        Text(tr("原格式：\(URL(fileURLWithPath:studio.originalName).pathExtension.uppercased())")).font(.caption).foregroundStyle(.secondary)
-                    } else {
-                    HStack {
-                        if !studio.songs.isEmpty {
-                            Picker(tr("对应乐曲"),selection:$studio.songPath) { ForEach(studio.songs) { Text($0.name).tag($0.path) } }
-                        }
-                        Spacer(); Button(tr("选择乐曲…"),action:studio.chooseSong)
-                    }
-                    if let info = studio.info {
-                        HStack {
-                            Picker(tr("音频包"),selection:$studio.bank) { ForEach(info.banks) { Text($0.name).tag($0.id) } }
-                            Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
-                            Button(tr("选择谱面…")) { studio.choose("chart") }
-                            if studio.isSDVX { Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects) }
-                        }
-                        if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if studio.videoMode { videoSettings }
-                    }
+                        exportControls
                     }
                 }
             }.frame(height:previewOnly ? (studio.isSDVX ? (studio.showChart ? 32 : 62) : studio.layerStates.isEmpty ? 120 : 175) : nil)
@@ -186,22 +126,30 @@ struct SongExportView: View {
                 studio.player.seek(to:.zero); studio.player.play()
             }
     }
-    private var layerStateSettings: some View {
-        HStack {
-            if !studio.layerStates.isEmpty {
-                Picker(tr("状态"),selection:$studio.layerState) { ForEach(studio.layerStates) { Text(tr($0.name)).tag($0.id) } }
-                if studio.hasLayerGauge {
-                    let gauge = previewOnly ? Binding(get:{ studio.liveGauge ?? studio.layerGauge },
-                                                      set:{ studio.setLiveGauge($0) }) : $studio.layerGauge
-                    Text(tr("血量"));Slider(value:gauge,in:0...100,step:1).frame(maxWidth:150)
-                    if previewOnly && studio.liveGauge == nil {
-                        Text(tr("自动")).foregroundStyle(.secondary)
-                    } else {
-                        Text("\(Int(gauge.wrappedValue))%").monospacedDigit().frame(width:40)
-                        if previewOnly { Button(tr("自动")) { studio.setLiveGauge(nil) } }
-                    }
+    @ViewBuilder private var exportControls: some View {
+        if studio.originalAsset != nil && model.canExportSong {
+            Picker(tr("来源"),selection:$studio.originalAudio) { Text(tr("完整乐曲")).tag(false); Text(tr("原音轨")).tag(true) }.pickerStyle(.segmented)
+        }
+        if studio.originalAudio {
+            Text(studio.originalAsset?.name ?? "").lineLimit(1)
+            Text(tr("原格式：\(URL(fileURLWithPath:studio.originalName).pathExtension.uppercased())")).font(.caption).foregroundStyle(.secondary)
+        } else {
+            HStack {
+                if !studio.songs.isEmpty {
+                    Picker(tr("对应乐曲"),selection:$studio.songPath) { ForEach(studio.songs) { Text($0.name).tag($0.path) } }
                 }
+                Spacer(); Button(tr("选择乐曲…"),action:studio.chooseSong)
             }
+            if let info = studio.info {
+                HStack {
+                    Picker(tr("音频包"),selection:$studio.bank) { ForEach(info.banks) { Text($0.name).tag($0.id) } }
+                    Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
+                    Button(tr("选择谱面…")) { studio.choose("chart") }
+                    if studio.isSDVX { Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects) }
+                }
+                if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
+            }
+            if studio.videoMode { videoSettings }
         }
     }
     private var videoSettings: some View {
@@ -238,7 +186,101 @@ struct SongExportView: View {
                 }
                 Picker(tr("帧率"),selection:$studio.fps) { Text(tr("60 FPS")).tag(60); Text(tr("120 FPS")).tag(120) }
             }
-            layerStateSettings
+            SongLayerSettings(studio:studio,previewOnly:false)
+        }
+    }
+}
+
+struct SongPreviewControls: View {
+    @ObservedObject var studio: SongStudio
+    @ObservedObject var model: ViewerModel
+    var embedded = false
+
+    @ViewBuilder var body: some View {
+        if embedded {
+            VStack(alignment:.leading,spacing:9) {
+                HStack {
+                    Text(tr("完整乐曲预览")).font(.headline)
+                    Spacer()
+                    SongKeysoundListButton(studio:studio)
+                }
+                choices.disabled(studio.busy)
+                HStack {
+                    AudioRatePicker(player:studio.player)
+                    if studio.busy { ProgressView().controlSize(.mini) }
+                    Text(tr(studio.status)).font(.caption).lineLimit(2).textSelection(.enabled)
+                    Spacer(minLength:0)
+                    if studio.busy { Button(tr("取消处理"),action:studio.cancel) }
+                }
+            }
+        } else { choices }
+    }
+
+    @ViewBuilder private var choices: some View {
+        if let info = studio.info {
+            HStack {
+                Picker(tr("谱面"),selection:$studio.chart) { ForEach(info.charts) { Text(tr($0.name)).tag($0.id) } }
+                Button { studio.choose("chart") } label: {
+                    if studio.isSDVX || embedded { Image(systemName:"folder") } else { Text(tr("选择谱面…")) }
+                }.help(tr("选择谱面…"))
+                Toggle(tr("谱面预览"),isOn:$studio.showChart).toggleStyle(.checkbox)
+                    .disabled(studio.chart < 0).fixedSize().accessibilityIdentifier("song.chart")
+                if studio.isSDVX { Toggle(tr("循环"),isOn:$model.loop).toggleStyle(.checkbox).fixedSize() }
+            }
+            if studio.isSDVX && !studio.showChart {
+                Toggle(tr("谱面音效"),isOn:$studio.sdvxEffects).toggleStyle(.checkbox)
+                    .help(tr("FX 键和激光音效")).accessibilityIdentifier("chart.audioFX")
+            }
+            if info.needs_chart { Text(tr("需要配套 .1 谱面")).font(.caption).foregroundStyle(.secondary) }
+        }
+        if !studio.isSDVX { HStack {
+            Button(tr("全部")) {
+                let all = (studio.bgaPath.isEmpty || studio.useBGA) && (studio.layerPath.isEmpty || studio.useLayer)
+                studio.useBGA = !all && !studio.bgaPath.isEmpty
+                studio.useLayer = !all && !studio.layerPath.isEmpty
+            }.disabled(studio.bgaPath.isEmpty && studio.layerPath.isEmpty)
+            Toggle(tr("BGA"),isOn:$studio.useBGA).disabled(studio.bgaPath.isEmpty)
+            Toggle(tr("Layer"),isOn:$studio.useLayer).disabled(studio.layerPath.isEmpty)
+            Toggle(tr("循环"),isOn:$model.loop)
+            Spacer()
+            Menu(tr("选择素材")) {
+                Button(tr("BGA…")) { studio.choose("bga") }
+                Button(tr("Layer…")) { studio.choose("layer") }
+                if studio.useLayer {
+                    Divider()
+                    Toggle(tr("黑色透明"),isOn:$studio.blackKey)
+                }
+            }
+        }.toggleStyle(.checkbox) }
+        if studio.useLayer && !studio.layerChoices.isEmpty {
+            HStack {
+                Picker(tr("Layer"),selection:$studio.layerAnimation) { ForEach(studio.layerChoices) { Text($0.id == -2 ? tr($0.name) : $0.name).tag($0.id) } }
+                if studio.poorDuration > 0 { Button("POOR",action:studio.previewPOOR) }
+            }
+            SongLayerSettings(studio:studio,previewOnly:true)
+        }
+    }
+}
+
+private struct SongLayerSettings: View {
+    @ObservedObject var studio: SongStudio
+    let previewOnly: Bool
+    var body: some View {
+        HStack {
+            if !studio.layerStates.isEmpty {
+                Picker(tr("状态"),selection:$studio.layerState) { ForEach(studio.layerStates) { Text(tr($0.name)).tag($0.id) } }
+                if studio.hasLayerGauge {
+                    let gauge = previewOnly ? Binding(get:{ studio.liveGauge ?? studio.layerGauge },
+                                                      set:{ studio.setLiveGauge($0) }) : $studio.layerGauge
+                    Text(tr("血量"));Slider(value:gauge,in:0...100,step:1).frame(maxWidth:150)
+                    if previewOnly && studio.liveGauge == nil {
+                        Text(tr("自动")).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(Int(gauge.wrappedValue))%").monospacedDigit().frame(width:40)
+                        if previewOnly { Button(tr("自动")) { studio.setLiveGauge(nil) } }
+                    }
+                }
+            }
         }
     }
 }
@@ -322,12 +364,22 @@ struct AudioRatePicker: View {
 struct NativeMediaPlayer: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView(); view.player = player; view.controlsStyle = .inline; view.videoGravity = .resizeAspect
-        view.speeds = AudioRatePicker.rates.map { AVPlaybackSpeed(rate:$0,localizedName:"\($0)×") }
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
         view.updatesNowPlayingInfoCenter = false
+        // Replacing AVKit's speed menu can reset an attached player to 1×.
+        // Configure it before attaching the shared song player in updateNSView.
+        view.speeds = AudioRatePicker.rates.map { AVPlaybackSpeed(rate:$0,localizedName:"\($0)×") }
         return view
     }
     func updateNSView(_ view: AVPlayerView, context: Context) {
-        if view.player !== player { view.player = player }
+        guard view.player !== player else { return }
+        let speed = player.defaultRate
+        view.player = player
+        if player.defaultRate != speed { AudioRatePicker.apply(speed,to:player) }
+    }
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player = nil
     }
 }

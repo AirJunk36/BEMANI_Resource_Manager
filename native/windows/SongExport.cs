@@ -51,6 +51,11 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     private int playbackGeneration;
     private (string Path, string? External, string? Bank, int Id)? loadedChart;
     private readonly StackPanel settings = new() { Spacing = 10 };
+    private readonly ScrollViewer settingsScroll = new() { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
+    private readonly Border chartDock = new() {
+        RequestedTheme=ElementTheme.Dark, CornerRadius=new(6), Padding=new(10),
+        Visibility=Visibility.Collapsed, VerticalAlignment=VerticalAlignment.Top
+    };
     private readonly StackPanel videoSettings = new() { Spacing = 10, Visibility = Visibility.Collapsed };
     private readonly ComboBox mode = new() { ItemsSource = new[] { "音频", "视频" }, SelectedIndex = 0, Width = 150, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly WrapPanel commands = new() { Spacing = 6 };
@@ -78,6 +83,7 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     internal ComboBox OutputResolution => resolution;
     internal ComboBox OutputFPS => fps;
     internal FrameworkElement SettingsPanel => settings;
+    internal ScrollViewer SettingsScroll => settingsScroll;
     internal FrameworkElement CommandsPanel => commands;
     internal FrameworkElement PlayerPanel => video;
     internal TextBox BGAPathInput => bgaName;
@@ -172,8 +178,8 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
             videoSettings.Children.Add(Row(resolution,fps)); settings.Children.Add(videoSettings);
         }
         settings.Children.Add(Row(layerState,layerGauge));
-        var scroller = new ScrollViewer { Content = Tr(settings), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        Grid.SetRow(scroller,1);Children.Add(scroller);
+        settingsScroll.Content = previewOnly ? PreviewSettings() : Tr(settings);
+        Grid.SetRow(settingsScroll,1);Children.Add(settingsScroll);
         Grid.SetRow(status,2);Children.Add(status);
         var pause = new Button { Content = Tr("暂停" )};
         if (previewOnly) { commands.Children.Add(previewButton); commands.Children.Add(pause); commands.Children.Add(AudioRate!); } else { commands.Children.Add(gifButton);commands.Children.Add(exportButton); }
@@ -300,6 +306,42 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     }
     private void Stop() { core?.Dispose(); core = null; workerChanged(null); }
     public void Cancel() { revision++; player.Pause(); cancellation?.Cancel(); Stop(); chartPreview.IsChecked=false; SetBusy(false); status.Text = Tr("已取消"); }
+    // Keep chart controls in the existing scrollable row. The preview and
+    // playback buttons keep their height even when all graph fields expand.
+    private Grid PreviewSettings() {
+        var lower=new Grid();
+        lower.ColumnDefinitions.Add(new());
+        lower.ColumnDefinitions.Add(new() { Width=GridLength.Auto });
+        lower.RowDefinitions.Add(new() { Height=GridLength.Auto });
+        lower.RowDefinitions.Add(new() { Height=GridLength.Auto });
+        lower.Children.Add(Tr(settings));
+        lower.Children.Add(chartDock);
+        SizeChanged+=(_,_)=>LayoutSettings();
+        return lower;
+    }
+    private void LayoutSettings() {
+        double width=ActualWidth;
+        bool docked=chartDock.Child is not null;
+        bool wide=docked && width>=730;
+        SetRow(settings,docked && !wide ? 1 : 0);
+        SetColumn(chartDock,wide ? 1 : 0);
+        chartDock.Margin=wide ? new(12,0,0,0) : new(0,0,0,10);
+        // Keep fixed-size key and score rows reachable on narrow monitors.
+        bool scrollAcross=docked && width<390;
+        settingsScroll.HorizontalScrollMode=scrollAcross ? ScrollMode.Enabled : ScrollMode.Disabled;
+        settingsScroll.HorizontalScrollBarVisibility=scrollAcross ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        if (settingsScroll.Content is Grid lower) lower.MinWidth=docked ? 374 : 0;
+        settings.MaxWidth=scrollAcross ? 374 : double.PositiveInfinity;
+    }
+    private void DockChartOptions(ChartOptions? options,bool folded) {
+        settingsScroll.Visibility=folded ? Visibility.Collapsed : Visibility.Visible;
+        RowDefinitions[1].Height=folded ? new(0) : new(2,GridUnitType.Star);
+        chartDock.Child=options;
+        chartDock.Background=options?.Background;
+        chartDock.Visibility=options is null ? Visibility.Collapsed : Visibility.Visible;
+        LayoutSettings();
+        if (!folded && settingsScroll.IsLoaded) settingsScroll.ChangeView(0,0,null,true);
+    }
     private void ArrangeChart() {
         if (disposed || !previewOnly) return;
         var movie=VideoMode ? chartPanel?.IidxMovie : null;
@@ -330,7 +372,7 @@ internal sealed partial class SongStudioPane : Grid, IDisposable
     private async Task LoadChart(BackgroundCore worker, CancellationToken token) {
         if (!previewOnly || chartPreview.IsChecked != true || charts.SelectedItem is not SongChart choice) return;
         if (chartPanel is null) {
-            chartPanel=new(player,preferences:chartPreferences,home:home,audioFX:chartEffects,closePreview:()=>chartPreview.IsChecked=false);
+            chartPanel=new(player,preferences:chartPreferences,home:home,audioFX:chartEffects,closePreview:()=>chartPreview.IsChecked=false,dockBelow:DockChartOptions);
             chartPanel.EnableExport(initializePicker,ChartMovieName,ExportChart);
             chartPanel.LoopModeChanged+=ApplyLoopMode;
             chartPanel.JudgmentChanged+=UpdateChartAudio;

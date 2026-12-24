@@ -23,7 +23,7 @@ from .sdvx_hud import (_Atlas, _bounds, _image, _movies, _open, _paint, _stamp,
 _DIFFICULTIES = ('beginner', 'normal', 'hyper', 'another', 'leggendaria')
 _DIGITS = dict(score='playm_sco', bpm='playm_bpm', speed='playm_hs_', percent='playm_gg_')
 _FRAME = {
-    'marker': 'playm_music_point', 'speed_dot': 'playm_hs_dot',
+    'marker': 'playm_music_point', 'speed_dot': 'playm_hs_dot', 'level_prefix': 'txt_lv_dot',
     **{f'{name}_{n}': f'{stem}{n:02}' for name, stem in _DIGITS.items() for n in range(10)},
     **{f'level_{n}': f'lvlnum_{n:02}' for n in range(1, 13)},
     **{name + suffix: 'playm_' + name + suffix
@@ -49,6 +49,7 @@ _PACKS = {
 }
 _OLD_PARTS = {
     'line': 'line', 'red_line': 'red_line',
+    'beginner': 'm_begin', 'normal': 'm_normal', 'hyper': 'm_hyper', 'another': 'm_ano',
     'gauge_1p': 'gauge_normal_1p', 'gauge_2p': 'gauge_normal_2p',
     **{'note_' + key: 'obj_' + stem for key, stem in _KEYS.items()},
     **{'beam_' + key: 'bar_' + stem for key, stem in _KEYS.items()},
@@ -63,7 +64,8 @@ _FIELDS = {
     'playm_music_point': 'progress', 'playm_hs_dot': 'speed',
     'playm_gg_01': 'percent',
     **{stem + '00': key for key, stem in _DIGITS.items()},
-    **{'playm_' + d: 'difficulty' for d in _DIFFICULTIES},
+    'txt_lv_dot': 'level_prefix',
+    **{'playm_' + d + suffix: 'difficulty' for d in _DIFFICULTIES for suffix in ('', '_dp')},
 }
 _LANES = {'lane_1p', 'lane_2p', 'sp_lane_1p', 'sp_lane_2p'}
 _MOVIES = {'1p_frame', '2p_frame', 'center_frame_sp', 'center_frame_wide_1p',
@@ -116,16 +118,23 @@ def _layer(package, anim, mode, fields):
                 continue
             elif name.startswith('usr_') or name in ('qpro_usr', 'playm_gg_hyphen'):
                 continue
-            elif offset and name in ('txt_lv_dot','score','maxcombo','playm_score','playm_maxcombo',
+            elif offset and name in ('score','maxcombo','playm_score','playm_maxcombo',
                                      'sco_waku_1p','sco_waku_2p') and (x < width / 2) != (mode == '1p'):
                 continue
             draws.append(draw)
-        if width == 1280 and not anim.name.startswith('center_') and not fields.get('percent'):
+        if width == 1280 and not anim.name.startswith('center_'):
             # In tricoro and PENDUAL the artwork is external, but the
             # deck's named clips still carry the exact three anchors.
+            need_percent = not fields.get('percent')
             for clip in renderer.scene.playback.frame(frame).children.values():
                 name = clip.name or ''
-                if not (re.fullmatch(r'percent_[12]p_[012]', name) or name in ('gg_bar_1p', 'gg_bar_2p')):
+                if name in ('diff_1p', 'diff_2p') and not fields.get('difficulty'):
+                    # tricoro supplies this sprite at runtime. The opposite
+                    # deck measures from its right edge (a 161 px cell).
+                    cx, cy = clip.spec['position']
+                    ox, oy = clip.spec.get('origin', (0, 0))
+                    fields['difficulty'].append([(cx-ox)*scale, (cy-oy)*scale, 161*scale, 25*scale])
+                if not need_percent or not (re.fullmatch(r'percent_[12]p_[012]', name) or name in ('gg_bar_1p', 'gg_bar_2p')):
                     continue
                 cx, cy = clip.spec.get('position', (0, 0))
                 ox, oy = clip.spec.get('origin', (0, 0))
@@ -144,11 +153,15 @@ def _layout(mode, fields, hd, graph=False, tricoro=False):
     result = {}
     markers = fields.pop('marker_end',[])
     for key, rects in fields.items():
-        if key == 'progress' and markers:
-            # The AFP provides the starting point and a separate end label.
-            def track(x,y,w,h):
-                stop = min(markers,key=lambda r:abs(r[0]-x))
-                return [x,y,w,max(h,stop[1]+stop[3]/2-y)]
+        if key == 'progress':
+            # PENDUAL and HEROIC VERSE mark only the first position.
+            # The sprite's own height is not the length of the track.
+            def track(x, y, w, h):
+                end = 720
+                if markers:
+                    stop = min(markers, key=lambda r: abs(r[0] - x))
+                    end = stop[1] + stop[3] / 2
+                return [x, y, w, max(h, end - y)]
             rects = [track(*r) for r in rects]
         rects = sorted(rects)
         if key == 'percent' and len(rects) == 3:
@@ -162,8 +175,8 @@ def _layout(mode, fields, hd, graph=False, tricoro=False):
             if key == 'lane':
                 continue
         if key in ('title', 'artist') and dp:
-            rect = [*rects[0][:2], min(rects[0][2], 350), rects[0][3]]
-        elif key in ('level', 'difficulty', 'movie', 'progress', 'turn'):
+            rect = [*rects[0][:2], min(rects[0][2], 350, 1920-rects[0][0]), rects[0][3]]
+        elif key in ('level', 'level_prefix', 'difficulty', 'movie', 'progress', 'turn'):
             rect = rects[-1 if mode == '2p' else 0]
         elif not hd and key in ('score', 'bpm'):
             # Some legacy AFP files mark only cell zero of the counter.
@@ -182,14 +195,18 @@ def _layout(mode, fields, hd, graph=False, tricoro=False):
     if dp:
         result.setdefault('lane_dp_l', [455, 0, 440, 728])
         result.setdefault('lane_dp_r', [1025, 0, 440, 728])
-        if hd and len(fields.get('movie', ())) == 4:
+        if len(fields.get('movie', ())) == 4:
             windows = sorted(fields['movie'])
         elif hd:
             windows = [[x, y, 345.59, 259.19] for x in (23, 1551) for y in (253, 547)]
         else:
             # The original 720p stage repeats the movie every 1026 × 320
             # logical pixels and crops the same frame to each opening.
-            windows = [[x, y, 345, 465] for x in (18, 1557) for y in (67.5, 547.5)]
+            # BISTROVER has a title strip below the lower pair of videos.
+            stop = result.get('title_dp', [0, 0])[1]
+            height = stop - 547.5 if 547.5 < stop < 1012.5 else 465
+            windows = [[x, y, 345, height if y > 500 else 465]
+                       for x in (18, 1557) for y in (67.5, 547.5)]
         _dp_movies(result, windows)
     else:
         result.setdefault('lane_' + mode, [71 if mode == '1p' else 1409, 0, 440, 728])
@@ -225,8 +242,7 @@ def _sd_fields(result, mode, graph, tricoro):
                         bpm=(center - 66, 964, 132, 33),
                         turn=(83 if left else 1800, 768, 37.5, 37.5),
                         score=(center + (-504 if left else 327), 977, 180, 33),
-                        maxcombo=(center + (327 if left else -504), 977, 180, 33),
-                        title=(center - 465, 5, 930, 32), artist=(center - 465, 39, 930, 21))
+                        maxcombo=(center + (327 if left else -504), 977, 180, 33))
         if graph:
             defaults.update(score=(719 if left else 1041, 111, 174, 28),
                             maxcombo=(747 if left else 1008, 156, 174, 28))
@@ -338,8 +354,52 @@ def _legacy_gauge(atlas, package):
     atlas.add('gauge_2p', strip.mirrored(True, False))
 
 
+def _legacy_judges(layout, version):
+    # The original 640×480 stage stretches independently in X and Y.
+    # On IDX-era screens the two origins move by different amounts as the
+    # count grows. The BIN-era renderer centres the combined run instead.
+    for side, left, centre in (('1p', 46, 97), ('2p', 492, 542),
+                               ('dp_l', 174, 225), ('dp_r', 364, 414)):
+        for count in range(1, 6):
+            if version >= 18:
+                great = centre - (77 + 4 + 16 * count) // 2
+                first = great + 81
+            else:
+                great = left - 7 * (count - 1)
+                first = left + 85 - 9 * (count - 1)
+                if version == 14 and side == '2p' and count == 5:
+                    great = 466
+            layout[f'judge_{side}_{count}'] = [great * 3, 235 * 2.25, first * 3, 16 * 3]
+
+
+def _legacy_info(layout, version):
+    # On pre-HD decks STAGE stays on the left and the difficulty stays
+    # on the right, including SP on the 1P side. IDX anchors are centres.
+    for side in ('1p', '2p', 'dp'):
+        dp = side == 'dp'
+        if version >= 18:
+            x, y, w, h = 412, 442 if version == 19 else 441, 72, 16
+            hx = (208 if version == 19 else 207) if side == '1p' else 459
+            speed = (hx, y - 19, 26, 10)
+        elif version <= 12:
+            x, y, w, h = 408, 426, 70, 14
+            speed = None
+        elif version <= 15:
+            x, y, w, h = 410, 440, 70, 14
+            speed = (158 if side == '1p' else 412, 415, 70, 9)
+        else:
+            x, y, w, h = (412, 445, 70, 14) if dp else (408, 443, 70, 14)
+            speed = (466, 419, 16, 7) if dp else (212 if side == '1p' else 465, 417, 16, 7)
+        layout['difficulty_' + side] = [3*x, 2.25*y, 3*w, 2.25*h]
+        if speed:
+            sx, sy, sw, sh = speed
+            layout['speed_' + side] = [3*sx, 2.25*sy, 3*sw, 2.25*sh]
+
+
 def _legacy_frames(package, atlas, version):
     _legacy_percent(atlas, version)
+    _legacy_judges(atlas.layout, version)
+    _legacy_info(atlas.layout, version)
     # Pre-HD frames draw both decks together on a 640 × 480 logical stage.
     for anim in package.animations:
         name = anim.name.lower()
@@ -359,11 +419,9 @@ def _legacy_frames(package, atlas, version):
             _dp_movies(atlas.layout, [[x, y, 348, 400.5] for x in (54, 1518) for y in (65.25, 497.25)])
             atlas.layout.update(lane_dp_l=[456, 0, 438, 729], lane_dp_r=[1026, 0, 438, 729],
                                 turn_dp_l=[454,755,48,45], turn_dp_r=[1418,755,48,45],
-                                title_dp=[552, 944, 816, 29],
-                                artist_dp=[552, 974, 816, 21], gauge_dp=[672, 855, 576, 30],
+                                gauge_dp=[672, 855, 576, 30],
                                 score_dp=[162, 951, 184, 26], maxcombo_dp=[1528,951,184,26],
-                                bpm_dp=[909, 992, 102, 25],
-                                speed_dp=[469, 954, 110, 21])
+                                bpm_dp=[909, 992, 102, 25])
         else:
             atlas.add('frame_1p', image)
             atlas.sprites['frame_2p'] = atlas.sprites['frame_1p']
@@ -371,11 +429,9 @@ def _legacy_frames(package, atlas, version):
                 left = side == '1p'
                 layout = dict(lane=[72 if left else 1410, 0, 438, 729],
                               turn=[70 if left else 1802,755,48,45],
-                              movie=[516, 112, 888, 666], title=[525, 26, 870, 36],
-                              artist=[525, 66, 870, 23], gauge=[73 if left else 1252, 858, 594, 30],
+                              movie=[516, 112, 888, 666], gauge=[73 if left else 1252, 858, 594, 30],
                               score=[180 if left else 1556, 938, 184, 26],
                               maxcombo=[230 if left else 1506, 972, 184, 26],
-                              speed=[561 if left else 1249, 935, 110, 24],
                               bpm=[909, 994, 102, 25])
                 atlas.layout.update({k + '_' + side: v for k, v in layout.items()})
 
@@ -526,9 +582,13 @@ def _sources(directory, version, frame, *, judge=0, turn=0, lane=0, graph=False)
         path = _source(root, name)
         if path and (not frame or Path(frame) == path):
             result['frame'] = path
-    # Pendual's base frame omits the HUD glyphs supplied by its local variant.
-    if not split and version == 22 and (alt := _source(root, 'gmframe0_00')):
-        result['glyphs'] = alt
+    # Pendual's variants contain both the label artwork and the coordinates
+    # for that artwork. Mixing them with the blank frame displaces the level.
+    if not split and version == 22 and 'frame' in result:
+        alt = _source(root, 'gmframe0_00') or _source(root, 'gmframe0_01')
+        if alt:
+            result['frame'] = alt
+            result['fallback_frame'] = path
     for name in _PACKS:
         if name == 'judge':
             continue
@@ -604,8 +664,6 @@ def _append(atlas, name, path, *, version=0, graph=False, lane=0):
                 return
             _frames(package, atlas,graph)
             names = _FRAME
-        elif name == 'glyphs':
-            names = _FRAME
         elif name == 'lane':
             if path.stem.endswith('_anim'):
                 atlas.add('cover',_animated_cover(package,path.stem))
@@ -643,6 +701,31 @@ def _append(atlas, name, path, *, version=0, graph=False, lane=0):
                 atlas.add(key, _texture(package, tex))
 
 
+def _difficulty_cells(atlas, version):
+    # Some packs use different widths for each badge. Keep the original
+    # alignment point when replacing the AFP's sample with the chosen chart.
+    legacy = 'judge_1p_1' in atlas.layout
+    for side in ('1p', '2p', 'dp', 'dp_right'):
+        cell = atlas.layout.get('difficulty_' + side)
+        if not cell:
+            continue
+        x, y, width, height = cell
+        if version == 20:
+            anchor = 1 if side == '2p' else 0
+        elif legacy or (version == 27 and side in ('1p', '2p')):
+            anchor = .5
+        else:
+            anchor = 0
+        for name in _DIFFICULTIES:
+            sprite = atlas.sprites.get(name + '_dp') if side.startswith('dp') else None
+            sprite = sprite or atlas.sprites.get(name)
+            if not sprite:
+                continue
+            actual = sprite[1] * (3 if legacy else height / sprite[2])
+            if abs(actual - width) > .01:
+                atlas.layout[f'difficulty_{name}_{side}'] = [x + (width - actual) * anchor, y, actual, height]
+
+
 def build_skin(directory: Path, cache: Path, version=0, frame=None, *, judge=0, turn=0, lane=0, graph=False) -> dict:
     """Build from one selected game and slot, using only its own shared packs."""
     files = _sources(Path(directory),version,frame,judge=judge,turn=turn,lane=lane,graph=graph)
@@ -653,13 +736,17 @@ def build_skin(directory: Path, cache: Path, version=0, frame=None, *, judge=0, 
     stamps = [_stamp(p) for p in files.values()]
     if 'gameparts' in files and files['gameparts'].suffix == '.idx':
         stamps.append(('cover', lane))
-    key = blake2s(str(stamps).encode('utf-8'), digest_size=16).hexdigest()
+    key = blake2s(str((version, stamps)).encode('utf-8'), digest_size=16).hexdigest()
     path = cache / f'iidx-{key}.bgra'
     with NamedTemporaryFile(dir=cache, suffix='.part', delete=False) as out:
         temp = Path(out.name)
         try:
             atlas = _Atlas(out, cache)
             for name, source in files.items():
+                if name == 'fallback_frame':
+                    if 'frame_1p' in atlas.sprites:
+                        continue
+                    name = 'frame'
                 try:
                     _append(atlas, name, source, version=version, graph='graph' in files, lane=lane)
                 except (ValueError, OSError, RuntimeError, KeyError, IndexError):
@@ -668,6 +755,7 @@ def build_skin(directory: Path, cache: Path, version=0, frame=None, *, judge=0, 
             out.close()
             if not atlas.sprites:
                 return {}
+            _difficulty_cells(atlas, version)
             temp.replace(path)
             return dict(key=key, path=str(path), sprites=atlas.sprites, layout=atlas.layout)
         finally:

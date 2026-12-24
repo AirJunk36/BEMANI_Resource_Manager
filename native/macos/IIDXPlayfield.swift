@@ -383,13 +383,15 @@ final class IIDXPlayfield {
         let gauge = min(100,22+2*(78*combo/max(1,hits.count)))
         let bpm = Int(data.segment(at:time)[2].rounded())
         let speed = tuning.speed(data)
+        let classic = skin.layout["judge_1p_1"] != nil
         if let r = field("title") { text(info.title,r) }
         if let r = field("artist") { text(info.artist,r) }
-        if let r = field("difficulty") {
+        if let r = field("difficulty_"+info.difficulty) ?? field("difficulty") {
             if let label = skin[info.difficulty+(mode == "dp" ? "_dp" : "")] ?? skin[info.difficulty] {
                 image(ctx,label,r)
             } else { text(info.difficulty.uppercased(),r) }
         }
+        if let rect = field("level_prefix"), let prefix = skin["level_prefix"] { image(ctx,prefix,rect) }
         if let r = field("level"), info.level > 0 {
             if let label = skin["level_\(info.level)"] { image(ctx,label,r) }
             else { text(String(info.level),r) }
@@ -399,7 +401,7 @@ final class IIDXPlayfield {
         if let r = field("speed") { digits(ctx,"speed",String(format:"%.2f",speed),r) }
         if let r = field("bpm") {
             digits(ctx,"bpm",String(bpm),r)
-            if minBPM != maxBPM && field("difficulty") != nil {
+            if minBPM != maxBPM && !classic {
                 let small = CGRect(x:r.minX-64,y:r.midY-8,width:55,height:16)
                 digits(ctx,"bpm",String(minBPM),small)
                 digits(ctx,"bpm",String(maxBPM),small.offsetBy(dx:r.width+73,dy:0))
@@ -445,7 +447,7 @@ final class IIDXPlayfield {
         let dual = columns.count == 16
         let beat = data.beat(at:time), span = (174000.0/36000)/speed
         let end = data.seconds(atBeat:beat+span)
-        let notes = data.notes.visible(from:time-0.24,to:max(time,end))
+        let notes = data.notes.visible(from:time-(classic ? 0.5 : 0.24),to:max(time,end))
         if keySide != tuning.side { keys.removeAll(keepingCapacity:true); keySide = tuning.side }
         for group in 0..<(dual ? 2 : 1) {
             let side = dual ? (group == 0 ? "dp_l" : "dp_r") : mode
@@ -480,7 +482,7 @@ final class IIDXPlayfield {
                 image(ctx,disc,CGRect(x:-turn.width/2,y:-turn.height/2,width:turn.width,height:turn.height))
                 ctx.restoreGState()
             }
-            drawLane(ctx,r,origin:origin,time:time,beat:beat,span:span,end:end,tuning:tuning,slots:slots,notes:notes,combo:combo)
+            drawLane(ctx,r,side:side,origin:origin,time:time,beat:beat,span:span,end:end,tuning:tuning,slots:slots,notes:notes,combo:combo)
         }
     }
 
@@ -597,19 +599,22 @@ final class IIDXPlayfield {
 
     // The combo glyph includes transparent space. Its advance is smaller than
     // the texture width, and the complete group is centred before scaling.
-    private func drawGreat(_ ctx:CGContext, combo:Int, age:Double, lane:CGRect, lift:Double) {
-        let phase = Int(age*60)%3
-        let value = String(combo)
+    private func drawGreat(_ ctx:CGContext, side:String, combo:Int, age:Double, lane:CGRect, lift:Double) {
+        let value = String(min(99999,combo))
+        let classic = skin.layout["judge_\(side)_\(value.count)"].flatMap { $0.count == 4 ? $0 : nil }
+        guard age < (classic == nil ? 0.23 : 0.5) else { return }
+        let frame = Int(age*60)
+        let phase = classic == nil ? frame%3 : [0,2,1][(30-frame)%6/2]
         guard let judge = skin["judge_"+["white","blue","pink"][phase]] else {
             text("GREAT  "+value,CGRect(x:lane.midX-174,y:lane.maxY-lift-194,width:348,height:48),color:.cyan)
             return
         }
         let suffix = ["g","b","r"][phase]
         let hd = judge.height >= 90
-        let legacy = judge.height <= 40
-        let scale:CGFloat = legacy ? 3 : hd ? 1 : 1.5
-        let pitch:CGFloat = legacy ? 17 : hd ? 55 : 37
-        let overlap:CGFloat = legacy ? 0 : hd ? 16 : 11
+        let scale:CGFloat = classic != nil ? 3 : hd ? 1 : 1.5
+        let heightScale:CGFloat = classic != nil ? 2.25 : scale
+        let pitch:CGFloat = hd ? 55 : 37
+        let overlap:CGFloat = hd ? 16 : 11
         let center:CGFloat
         switch lane.midX {
         case ..<470: center = hd ? 293 : 292.5
@@ -617,18 +622,20 @@ final class IIDXPlayfield {
         case 960..<1440: center = 1245
         default: center = hd ? 1627 : 1627.5
         }
-        let width:CGFloat = legacy ? CGFloat(judge.width) : hd ? 250 : 170
-        let x = center - (floor((width+pitch*CGFloat(value.count)-overlap)/2)+overlap)*scale
-        let y = (hd ? 515.0 : 513.0)-lift
-        image(ctx,judge,CGRect(x:x,y:y,width:CGFloat(judge.width)*scale,height:CGFloat(judge.height)*scale))
+        let width:CGFloat = hd ? 250 : 170
+        let x = classic?[0] ?? (center - (floor((width+pitch*CGFloat(value.count)-overlap)/2)+overlap)*scale)
+        let y = (classic?[1] ?? (hd ? 515.0 : 513.0))-lift
+        let first = classic?[2] ?? x+(width-overlap)*scale
+        let step = classic?[3] ?? pitch*scale
+        image(ctx,judge,CGRect(x:x,y:y,width:CGFloat(judge.width)*scale,height:CGFloat(judge.height)*heightScale))
         for (i,d) in value.enumerated() {
             guard let glyph = skin["combo_\(d)"+suffix] else { continue }
-            let left = x+(width-overlap+CGFloat(i)*pitch)*scale
-            image(ctx,glyph,CGRect(x:left,y:y,width:CGFloat(glyph.width)*scale,height:CGFloat(glyph.height)*scale))
+            let left = first+CGFloat(i)*step
+            image(ctx,glyph,CGRect(x:left,y:y,width:CGFloat(glyph.width)*scale,height:CGFloat(glyph.height)*heightScale))
         }
     }
 
-    private func drawLane(_ ctx:CGContext, _ r:CGRect, origin:Int, time:Double, beat:Double, span:Double, end:Double,
+    private func drawLane(_ ctx:CGContext, _ r:CGRect, side:String, origin:Int, time:Double, beat:Double, span:Double, end:Double,
                           tuning:ChartTuning, slots:[Int], notes:ArraySlice<[Double]>, combo:Int) {
         let lane = CGRect(x:r.midX-216,y:r.minY,width:432,height:r.height)
         let line = lane.maxY-lane.height*CGFloat(tuning.lift)/1000
@@ -656,12 +663,12 @@ final class IIDXPlayfield {
             let held = note[0] <= time && note[1] > time
             let age = time-(note[1] <= time ? note[1] : note[0])
             let tint = type == "turn" ? NSColor.systemRed : type == "black" ? NSColor.systemBlue : .white
+            if age >= 0 { recent = min(recent,age) }
             if age >= 0 && (age < 0.23 || held) {
                 let light = held ? 0.76 : max(0,1-age/0.14)
                 if light > 0, let beam = skin["beam_"+type] {
                     image(ctx,beam,CGRect(x:k.minX,y:top,width:k.width,height:line-top),light)
                 }
-                recent = min(recent,age)
                 flashes.append((held ? age.truncatingRemainder(dividingBy:0.18) : age,k.midX))
             }
             guard note[1] > time else { continue }
@@ -705,8 +712,8 @@ final class IIDXPlayfield {
             }
         }
         ctx.restoreGState()
-        if combo > 0 && recent < 0.23 {
-            drawGreat(ctx,combo:combo,age:recent,lane:lane,lift:lane.maxY-line)
+        if combo > 0 && recent < 0.5 {
+            drawGreat(ctx,side:side,combo:combo,age:recent,lane:lane,lift:lane.maxY-line)
         }
     }
 }

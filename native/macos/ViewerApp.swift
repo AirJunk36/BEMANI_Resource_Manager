@@ -170,7 +170,7 @@ struct ViewerWindow: View {
                     SongDetailsView(model:model).id(model.packageRevision)
                 } else if model.isSongPreview {
                     SongStudioHost(model:model) { song in
-                        if !song.showChart || song.chartData?.sdvx != true { previewHeader(song) }
+                        if !song.showChart || song.chartData == nil { previewHeader(song) }
                         SongExportView(studio:song,previewOnly:true)
                     }.id(model.package?.path ?? "")
                 } else {

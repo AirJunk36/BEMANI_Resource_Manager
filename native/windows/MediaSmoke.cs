@@ -56,6 +56,50 @@ public sealed partial class MainWindow
         } finally { SongPreviewHost.Children.Remove(panel); }
     }
 
+    private async Task CheckIidxDock(SongStudioPane pane,string testRoot) {
+        var chart=pane.ChartView!;
+        var scroll=pane.SettingsScroll;
+        var media=pane.Player.Source;
+        var timeline=chart.Timeline;
+        await AwaitState(()=>chart.Options is { ActualHeight:>0 } && scroll.ScrollableHeight>0,
+            "IIDX settings below preview");
+        var options=chart.Options!;
+        Windows.Foundation.Rect Bounds(FrameworkElement view) => view.TransformToVisual(pane)
+            .TransformBounds(new(0,0,view.ActualWidth,view.ActualHeight));
+        void CheckBounds() {
+            if (chart.SidebarVisible || !ReferenceEquals(options,chart.Options) ||
+                Bounds(chart).Bottom>Bounds(scroll).Top || Bounds(scroll).Bottom>Bounds(pane.CommandsPanel).Top ||
+                Bounds(options).Top<Bounds(chart).Bottom || scroll.ActualHeight<=0)
+                throw new Exception("IIDX settings overlap preview or controls");
+        }
+        CheckBounds();
+        async Task CaptureDock(string name) {
+            string path=Path.Combine(testRoot,name);
+            File.WriteAllBytes(path,[]);
+            await CapturePreview(path,pane);
+        }
+        await CaptureDock("iidx-dock.png");
+        double oldWidth=pane.MaxWidth,oldHeight=pane.MaxHeight;
+        try {
+            pane.MaxWidth=350; pane.MaxHeight=350;
+            Root.UpdateLayout();
+            SmokeTrace($"IIDX small pane {pane.ActualWidth}, settings {scroll.ActualWidth}, extent {scroll.ExtentWidth}, scroll {scroll.ScrollableWidth}");
+            await CaptureDock("iidx-compact.png");
+            await AwaitState(()=>scroll.ActualWidth<=351 &&
+                Bounds(options).Right<=Bounds(scroll).Right+scroll.ScrollableWidth+.5,"compact IIDX settings",5);
+            CheckBounds();
+            double before=chart.ActualHeight;
+            chart.CloseSettings();
+            await AwaitState(()=>scroll.Visibility==Visibility.Collapsed && chart.ActualHeight>before,
+                "IIDX settings fold");
+            chart.ShowSettings();
+            await AwaitState(()=>chart.Options is { ActualHeight:>0 } && scroll.Visibility==Visibility.Visible,
+                "IIDX settings reopen");
+        } finally { pane.MaxWidth=oldWidth; pane.MaxHeight=oldHeight; Root.UpdateLayout(); }
+        if (!ReferenceEquals(media,pane.Player.Source) || !ReferenceEquals(timeline,chart.Timeline))
+            throw new Exception("IIDX settings reloaded song or chart");
+    }
+
     private async Task CheckIidxFolder(string testRoot, string songIfs, SongStudioPane pane)
     {
         var data=Directory.GetParent(songIfs)?.Parent;
@@ -78,7 +122,7 @@ public sealed partial class MainWindow
             await chart.IidxLoad;
             if (!chart.IidxReady || chart.Timeline!.Iidx!.Themes[0].Version!=22)
                 throw new Exception("IIDX 22 frame unavailable");
-            chart.ShowSettings();
+            await CheckIidxDock(pane,testRoot);
             await AwaitState(()=>chart.Options?.IidxSwitch is not null,"IIDX game UI selector");
             var options=chart.Options!;
             options.IidxSwitch!.IsChecked=false;
@@ -165,6 +209,8 @@ public sealed partial class MainWindow
                 chart.CloseSettings();
             }
         } finally { pane.ChartPreview.IsChecked=false; }
+        if (pane.SettingsScroll.Visibility!=Visibility.Visible || pane.ChartView is not null)
+            throw new Exception("Song settings did not return on chart close");
     }
 
     private async Task CheckSongDetails(string testRoot, string game)
@@ -475,9 +521,16 @@ public sealed partial class MainWindow
     {
         CheckSpeedModel();
         CheckIidxMovies();
-        if (IidxPlayfield.ComboLayout(293,256,3,true,false)!=(78d,312d,55d) ||
-            IidxPlayfield.ComboLayout(292.5,176,3,false,false)!=(73.5,312d,55.5) ||
-            IidxPlayfield.ComboLayout(292.5,86,3,false,true)!=(88.5,346.5,51d))
+        double[][] duet=[[1,3,0],[2,2,8],[2,2,15],[4,5,7]];
+        if (!IidxPlayfield.HitTimes(duet).SequenceEqual([1d,2,2,3,4,5]) ||
+            !IidxPlayfield.HitTimes(duet,false).SequenceEqual([1d,3,4,5]) ||
+            !IidxPlayfield.HitTimes(duet,true).SequenceEqual([2d,2]) ||
+            IidxPlayfield.JudgmentPhase(.25,true)!=2 || IidxPlayfield.JudgmentPhase(.5,true)!=-1 ||
+            IidxPlayfield.JudgmentPhase(.25,false)!=-1 || IidxPlayfield.JudgmentPhase(-.01,true)!=-1)
+            throw new Exception("IIDX independent DP judgments and hold releases");
+        SmokeTrace("IIDX DP judgment times and classic animation");
+        if (IidxPlayfield.ComboLayout(293,3,true)!=(78d,312d,55d) ||
+            IidxPlayfield.ComboLayout(292.5,3,false)!=(73.5,312d,55.5))
             throw new Exception("IIDX judge padding affected combo placement");
         var defaults=new ChartTuning("sp");
         if (defaults.Goal1!=new IidxTarget("EX",0) || defaults.Goal2!=new IidxTarget("AAA") ||

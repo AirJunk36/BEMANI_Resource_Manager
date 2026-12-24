@@ -108,6 +108,36 @@ struct MacChartPreviewSmoke {
         return nil
     }
 
+    static func checkIIDXWorkspace(_ window:NSWindow,_ host:NSView,_ studio:SongStudio,
+                                   capture:(String) async throws -> Void) async throws {
+        let defaults = UserDefaults.standard, key = "iidxSettingsCollapsed"
+        let previous = defaults.object(forKey:key)
+        let size = host.bounds.size
+        defer {
+            defaults.set(previous,forKey:key)
+            window.setContentSize(size)
+        }
+        let item = studio.player.currentItem
+        defaults.set(false,forKey:key)
+        try await wait("IIDX inline settings") { find(host,ChartNumberInput.self,id:"chart.green") != nil }
+        guard let canvas = surface(host), let player = mediaView(host) else { fatalError("Missing IIDX preview") }
+        let expanded = canvas.bounds.height
+        defaults.set(true,forKey:key)
+        try await wait("IIDX fold") { canvas.bounds.height > expanded + 100 }
+        defaults.set(false,forKey:key)
+        try await wait("IIDX unfold") { abs(canvas.bounds.height - expanded) < 2 }
+        for width in [CGFloat(390),1070] {
+            window.setContentSize(NSSize(width:width,height:width == 390 ? 540 : 860))
+            try await capture("iidx-workspace-\(Int(width))")
+            let transport = player.convert(player.bounds,to:nil)
+            let area = canvas.convert(canvas.bounds,to:nil)
+            precondition(area.minY >= transport.maxY-1 && transport.height >= 46)
+            precondition(canvas.bounds.height > 150 && transport.minY >= 120)
+            precondition(surface(host) === canvas && mediaView(host) === player && studio.player.currentItem === item)
+        }
+        print("PASS IIDX upper preview, pinned playback and collapsible lower settings")
+    }
+
     static func checkVF(_ host:NSView, _ live:ChartLive) async throws {
         let box = NSHostingView(rootView:ProfileNumberInput(value:live.binding.display.profile.vf))
         box.frame = NSRect(x:10,y:10,width:94,height:25)
@@ -452,6 +482,7 @@ struct MacChartPreviewSmoke {
                     precondition(left.count == 2 && left.allSatisfy { $0[0] < 960 })
                     precondition(right.count == 2 && right.allSatisfy { $0[0] > 960 })
                 }
+                try await checkIIDXWorkspace(window,host,studio,capture:capture)
                 guard let live = surface(host)?.live else { fatalError("missing IIDX controls") }
                 live.tuning.iidxStyle.slot = "off"
                 try await capture("iidx-plain")
@@ -616,6 +647,7 @@ struct MacChartPreviewSmoke {
             studio.showChart = false
             try await wait("hidden chart") { studio.chartData == nil && surface(host) == nil }
             precondition(studio.player.currentItem === item || studio.useBGA)
+            if !isVox && !studio.bgaPath.isEmpty { precondition(studio.player.defaultRate == 1.25) }
             var settings = ChartTuning(layout:chart.layout)
             if isVox {
                 precondition(settings.readout(chart,bpm:chart.reference).rounded() == 6)

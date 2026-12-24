@@ -246,13 +246,19 @@ struct ChartPreview: View {
     }
 }
 
-private struct ChartHighway: View {
+struct ChartHighway: View {
     let player: AVPlayer
     let data: ChartTimeline
     let preferences: ChartPreferences
     private var tuning: ChartTuning { live.tuning }
     @StateObject private var live: ChartLive
     @State private var configuring = false
+    @State private var exporting = false
+    @AppStorage("iidxSettingsCollapsed") private var folded = false
+    private var studio: SongStudio? {
+        guard case let .song(song) = movieSource else { return nil }
+        return song
+    }
     let movieSource: ChartMovieSource?
     let picture: SongPreviewImage?
     @State private var skin: SDVXSkin?
@@ -268,9 +274,13 @@ private struct ChartHighway: View {
         self.player = player; self.data = data; self.preferences = preferences
         _live = StateObject(wrappedValue:ChartLive(data.clock[0][2],tuning:preferences[data]))
     }
-    var body: some View {
+    private var display: some View {
         VStack(spacing:0) {
             HStack(spacing:6) {
+                if let studio {
+                    Button { studio.showChart = false } label: { Image(systemName:"chevron.backward") }
+                        .help(tr("关闭谱面预览")).accessibilityIdentifier("iidx.close")
+                }
                 if !data.sdvx {
                     Menu {
                         Picker(tr("侧别"),selection:live.binding.side) {
@@ -291,13 +301,29 @@ private struct ChartHighway: View {
                     }
                     .menuStyle(.borderlessButton).fixedSize().help(tr("游戏界面"))
                 }
-                if let movieSource {
+                if let studio {
+                    Menu {
+                        Button(tr("导出谱面预览…")) { exporting = true }
+                        Button(tr("音频/视频导出…")) {
+                            player.pause()
+                            studio.model.showSongExport = true
+                        }
+                    } label: { Image(systemName:"square.and.arrow.up") }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(studio.busy)
+                    .accessibilityIdentifier("chart.export").help(tr("导出"))
+                    .sheet(isPresented:$exporting) {
+                        ChartMovieSheet(source:.song(studio),player:player,data:data,tuning:tuning)
+                    }
+                } else if let movieSource {
                     ChartMovieButton(source:movieSource,player:player,data:data,tuning:tuning)
                 }
-                Button { configuring.toggle() } label: {
+                Button {
+                    if studio != nil { folded.toggle() } else { configuring.toggle() }
+                } label: {
                     ChartReadout(data:data,live:live)
                 }
-                .accessibilityIdentifier("chart.settings").help(tr("谱面设置"))
+                .accessibilityIdentifier("chart.settings")
+                .help(tr(studio == nil ? "谱面设置" : folded ? "展开设置" : "收起设置"))
                 .popover(isPresented:$configuring) { ChartOptions(data:data,live:live) }
             }
             .padding(.horizontal,9).frame(height:34).font(.system(size:11,weight:.semibold))
@@ -306,6 +332,32 @@ private struct ChartHighway: View {
                 if activeSkin == nil, let picture { SongPicture(image:picture) }
                 ChartSurface(player:player,timeline:data,tuning:tuning,live:live,iidxSkin:activeSkin,picture:picture)
             }
+        }
+    }
+
+    // Leave the transport and canvas mounted when folding or resizing the lower pane.
+    static func settingsHeight(_ size: CGSize) -> CGFloat {
+        let spare = size.height - size.width * 9/16 - 82
+        let minimum = min(212, size.height * 0.30)
+        return max(0, min(size.height - 208, size.height * 0.52, max(minimum, spare)))
+    }
+
+    var body: some View {
+        Group {
+            if let studio {
+                GeometryReader { area in
+                    VStack(spacing:0) {
+                        display.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .background(Color(nsColor:ChartCanvas.background))
+                        NativeMediaPlayer(player:player).frame(height:48)
+                        if !folded {
+                            Divider()
+                            ChartOptions(data:data,live:live,workspace:studio)
+                                .frame(height:Self.settingsHeight(area.size))
+                        }
+                    }
+                }
+            } else { display }
         }
         .task(id:tuning.iidxStyle) {
             unavailable = false

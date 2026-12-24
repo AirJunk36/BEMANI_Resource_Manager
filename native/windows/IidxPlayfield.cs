@@ -315,7 +315,10 @@ internal sealed class IidxPlayfield : IDisposable
     private CompositionVisualSurface? movieSurface;
     private CompositionSurfaceBrush? movieBrush;
     private readonly string suffix;
-    private readonly List<(ChartSurface Surface,int Offset,bool Right)> lanes=[];
+    private sealed record Deck(ChartSurface Surface,int Offset,bool Right,string Name,double Center,Image[] Cells,double[] Hits) {
+        public int LastJudgment=-1,LastColor=-1,LastLift=-1;
+    }
+    private readonly List<Deck> lanes=[];
     private readonly List<RotateTransform> turntables=[];
     private readonly Dictionary<string,WriteableBitmap> cache=[];
     private readonly Dictionary<string,Image[]> digits=[];
@@ -324,7 +327,7 @@ internal sealed class IidxPlayfield : IDisposable
     private readonly string percentGlyphs;
     private readonly Dictionary<string,TextBlock> labels=[];
     private readonly List<(Image Image,double Y,double Travel)> markers=[];
-    private readonly List<(double Center,Image[] Cells)> judgments=[];
+    private readonly bool classicJudge;
     private sealed record GraphColumn(Rect Bounds,RectangleGeometry? Fill,RectangleGeometry? Target,bool ShowValue);
     private readonly List<GraphColumn> bars=[];
     private readonly Canvas targetLayer=new();
@@ -334,7 +337,6 @@ internal sealed class IidxPlayfield : IDisposable
     private bool fixedDelta;
     private IidxTarget? goal1,goal2;
     private readonly bool hd;
-    private int lastJudgment=-1,lastColor=-1,lastLift=-1;
     private static readonly string[] judges=["judge_white","judge_blue","judge_pink"];
     private int previousCount=-1,previousBpm=-1,previousSpeed=-1;
 
@@ -470,8 +472,12 @@ internal sealed class IidxPlayfield : IDisposable
         Text(song.Title,Box("title"));
         Text(song.Artist,Box("artist"));
         string difficulty=song.Difficulty.ToLowerInvariant();
-        if (Sprite(difficulty+(data.Layout=="dp" ? "_dp" : ""),Box("difficulty")) is null)
-            Text(difficulty.ToUpperInvariant(),Box("difficulty"));
+        string badge=side=="DP" && skin[difficulty+"_dp"]!=null ? difficulty+"_dp" : difficulty;
+        var badgeArea=Box("difficulty_"+difficulty);
+        if (badgeArea.Width<=0) badgeArea=Box("difficulty");
+        if (Sprite(badge,badgeArea) is null)
+            Text(difficulty.ToUpperInvariant(),badgeArea);
+        Sprite("level_prefix",Box("level_prefix"));
         if (song.Level>0 && Sprite("level_"+song.Level,Box("level")) is null)
             Text(song.Level.ToString(),Box("level"));
         if (Sprite(side=="2P" ? "gauge_2p" : "gauge_1p",Box("gauge")) is {} strip)
@@ -481,7 +487,9 @@ internal sealed class IidxPlayfield : IDisposable
         Rect[] percentSlots=[Box("percent_0"),Box("percent_1"),Box("percent_2")];
         if (Skin[percentGlyphs+"_0"] is not null && percentSlots.All(r=>r.Width>0))
             digits["percent"]=percentSlots.Select(r=>Add(new Image { Stretch=Stretch.Fill },r,Region("percent",r))).ToArray();
-        hd=Skin["judge_white"]?.Height>=90 || Skin["note_white"]?.Width>=50;
+        classicJudge=Skin.Layout.ContainsKey("judge_1p_1");
+        hd=Skin["judge_white"]?.Height>=90;
+        hits=HitTimes(data.Notes);
         if (Box("graph") is { Width:>0 } graph) BuildGraph(graph);
 
         void Lane(string name,bool right,int offset) {
@@ -493,11 +501,13 @@ internal sealed class IidxPlayfield : IDisposable
                     markers.Add((marker,py,Math.Max(0,ph-height)));
             }
             var surface=new ChartSurface();
-            lanes.Add((surface,offset,right));
             surface.Resize(440,728,1);
             Add(new Image { Source=surface.Bitmap,Stretch=Stretch.Fill },new(x,y,w,h));
             double center=side=="DP" ? (right ? 1245 : 675) : right ? (hd ? 1627 : 1627.5) : (hd ? 293 : 292.5);
-            judgments.Add((center,Enumerable.Range(0,5).Select(_=>Add(new Image { Stretch=Stretch.Fill },default)).ToArray()));
+            var cells=Enumerable.Range(0,classicJudge ? 6 : 5).Select(_=>Add(new Image { Stretch=Stretch.Fill },default)).ToArray();
+            // A DP chart shares its combo but triggers GREAT independently on each deck.
+            var localHits=data.Layout=="dp" ? HitTimes(data.Notes,right) : hits;
+            lanes.Add(new(surface,offset,right,name,center,cells,localHits));
             if (skin.Layout.GetValueOrDefault("turn_"+name) is [var tx,var ty,var tw,var th] &&
                 Sprite("turn",new(tx,ty,tw,th),Screen) is {} dial) {
                 var rotation=new RotateTransform { CenterX=tw/2,CenterY=th/2 };
@@ -507,13 +517,17 @@ internal sealed class IidxPlayfield : IDisposable
         }
         if (side=="DP") { Lane("dp_l",false,0); Lane("dp_r",true,8); }
         else Lane(suffix,side=="2P",0);
-        var times=new List<double>(data.Notes.Length);
-        foreach (var note in data.Notes) {
+    }
+
+    internal static double[] HitTimes(double[][] notes,bool? right=null) {
+        var times=new List<double>(right is null ? notes.Length : notes.Length/2);
+        foreach (var note in notes) {
+            if (right.HasValue && (note[2]>=8)!=right.Value) continue;
             times.Add(note[0]);
             if (note[1]>note[0]) times.Add(note[1]);
         }
         times.Sort();
-        hits=times.ToArray();
+        return times.ToArray();
     }
 
     private void Number(string name,string text,string? field=null,bool useSprites=true) {
@@ -648,39 +662,50 @@ internal sealed class IidxPlayfield : IDisposable
 
     // The judge sprite includes transparent padding. Use the native advance
     // and overlap instead of laying out the full cell width as a font.
-    internal static (double X,double First,double Step) ComboLayout(double center,int spriteWidth,int length,bool hd,bool legacy) {
-        int width=legacy ? spriteWidth : hd ? 250 : 170;
-        double scale=legacy ? 3 : hd ? 1 : 1.5;
-        int pitch=legacy ? 17 : hd ? 55 : 37;
-        int overlap=legacy ? 0 : hd ? 16 : 11;
+    internal static (double X,double First,double Step) ComboLayout(double center,int length,bool hd) {
+        int width=hd ? 250 : 170;
+        double scale=hd ? 1 : 1.5;
+        int pitch=hd ? 55 : 37;
+        int overlap=hd ? 16 : 11;
         double x=center-((width+pitch*length-overlap)/2+overlap)*scale;
         return (x,x+(width-overlap)*scale,pitch*scale);
     }
 
-    private void DrawJudgment(int count,double age,int lift) {
-        int color=count>0 && age<.23 ? (int)(age*60)%3 : -1;
-        if (color==lastColor && (color<0 || (count==lastJudgment && lift==lastLift))) return;
-        lastColor=color; lastJudgment=count; lastLift=lift;
-        if (color<0 || Skin[judges[color]] is not {} judge) {
-            foreach (var (_,cells) in judgments) foreach (var cell in cells) cell.Source=null;
+    internal static int JudgmentPhase(double age,bool classic) {
+        if (age<0 || age>=(classic ? .5 : .23)) return -1;
+        int frame=(int)(age*60);
+        return classic ? (((30-frame)%6/2) switch { 1=>2, 2=>1, _=>0 }) : frame%3;
+    }
+
+    private void DrawJudgment(Deck lane,int count,double time,int lift) {
+        var local=lane.Hits;
+        int index=local==hits ? count : ChartTrack.LowerBound(local,Math.BitIncrement(time));
+        int color=index==0 ? -1 : JudgmentPhase(time-local[index-1],classicJudge);
+        if (color==lane.LastColor && (color<0 || (count==lane.LastJudgment && lift==lane.LastLift))) return;
+        lane.LastColor=color; lane.LastJudgment=count; lane.LastLift=lift;
+        if (color<0 || Skin[judges[color]] is null) {
+            foreach (var cell in lane.Cells) cell.Source=null;
             return;
         }
-        bool legacy=judge.Height<50;
-        double scale=legacy ? 3 : hd ? 1 : 1.5;
-        double y=Math.Max(0,(hd ? 515 : 513)-728*lift/1000d);
-        string value=Math.Min(9999,count).ToString();
-        foreach (var (center,cells) in judgments) {
-            var layout=ComboLayout(center,judge.Width,value.Length,hd,legacy);
-            for (int i=0;i<cells.Length;i++) {
-                var image=cells[i];
-                if (i>value.Length) { image.Source=null; continue; }
-                var texture=Texture(i==0 ? judges[color] : "combo_"+value[i-1]+"gbr"[color]);
-                image.Source=texture;
-                if (texture is null) continue;
-                image.Width=texture.PixelWidth*scale; image.Height=texture.PixelHeight*scale;
-                Canvas.SetLeft(image,i==0 ? layout.X : layout.First+(i-1)*layout.Step);
-                Canvas.SetTop(image,y);
-            }
+        double scale=classicJudge ? 3 : hd ? 1 : 1.5;
+        double heightScale=classicJudge ? 2.25 : scale;
+        string value=Math.Min(classicJudge ? 99999 : 9999,count).ToString(CultureInfo.InvariantCulture);
+        var layout=ComboLayout(lane.Center,value.Length,hd);
+        double y=hd ? 515 : 513;
+        if (classicJudge && Skin.Layout.GetValueOrDefault($"judge_{lane.Name}_{value.Length}") is [var x,var top,var first,var step]) {
+            layout=(x,first,step);
+            y=top;
+        }
+        y-=(classicJudge ? 729 : 728)*lift/1000d;
+        for (int i=0;i<lane.Cells.Length;i++) {
+            var image=lane.Cells[i];
+            if (i>value.Length) { image.Source=null; continue; }
+            var texture=Texture(i==0 ? judges[color] : "combo_"+value[i-1]+"gbr"[color]);
+            image.Source=texture;
+            if (texture is null) continue;
+            image.Width=texture.PixelWidth*scale; image.Height=texture.PixelHeight*heightScale;
+            Canvas.SetLeft(image,i==0 ? layout.X : layout.First+(i-1)*layout.Step);
+            Canvas.SetTop(image,y);
         }
     }
 
@@ -709,10 +734,10 @@ internal sealed class IidxPlayfield : IDisposable
         foreach (var (marker,y,travel) in markers)
             Canvas.SetTop(marker,y+travel*Math.Clamp(time/Math.Max(.01,duration),0,1));
         foreach (var rotation in turntables) rotation.Angle=(time*200)%360;
-        double last=count==0 ? double.NegativeInfinity : hits[count-1];
-        foreach (var lane in lanes)
+        foreach (var lane in lanes) {
             lane.Surface.RenderIidx(data,tuning,notes,slots,time,Skin,lane.Offset,lane.Right);
-        DrawJudgment(count,time-last,tuning.Covers[2]);
+            DrawJudgment(lane,count,time,tuning.Covers[2]);
+        }
     }
 
     public void Dispose() {

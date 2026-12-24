@@ -465,6 +465,7 @@ struct ChartOptions: View {
     var compact = false
     var audioFX: Binding<Bool>?
     var isBusy = false
+    var workspace: SongStudio?
     private var tuning: ChartTuning {
         get { live.tuning }
         nonmutating set { live.tuning = newValue }
@@ -513,14 +514,63 @@ struct ChartOptions: View {
             get:{ scale.percent(tuning[keyPath:path]) },
             set:{ tuning[keyPath:path] = scale.stored($0) }),snapTrack:true)
     }
-    var body: some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text(tr("谱面设置")).font(.headline)
-                Spacer()
-                if !compact { Text(verbatim:"\(ChartTimeline.number(live.bpm)) BPM").monospacedDigit() }
-                Button(tr("重置")) { tuning = ChartTuning(layout:data.layout) }
+    private var heading: some View {
+        HStack {
+            Text(tr("谱面设置")).font(.headline)
+            Spacer()
+            if !compact && workspace == nil { Text(verbatim:"\(ChartTimeline.number(live.bpm)) BPM").monospacedDigit() }
+            Button(tr("重置")) { tuning = ChartTuning(layout:data.layout) }
+        }
+    }
+
+    private var covers: some View {
+        ForEach(ChartTuning.Cover.allCases,id:\.self) { cover in
+            TuningNumber(live:live,name:cover.rawValue,range:0...Double(tuning.limit(cover)),step:1,value:Binding(
+                get:{ Double(tuning[cover]) },set:{ tuning[cover] = Int(max(0,min(999,$0.rounded()))) }),cover:cover)
+        }
+    }
+
+    private var lanes: some View {
+        LaneControls(data:data,selection:tuning,live:live,settings:live.binding,
+                     compact:compact,audioFX:audioFX,isBusy:isBusy).equatable()
+    }
+
+    private func lowerPane(_ studio: SongStudio) -> some View {
+        GeometryReader { area in
+            ScrollView([.horizontal,.vertical]) {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:324),spacing:16,alignment:.topLeading)],spacing:16) {
+                    SongPreviewControls(studio:studio,model:studio.model,embedded:true)
+                    VStack(alignment:.leading,spacing:8) {
+                        heading
+                        speedControls
+                        Divider()
+                        covers
+                    }
+                    if let catalog = data.iidx {
+                        VStack(alignment:.leading,spacing:10) {
+                            IIDXOptions(catalog:catalog,maximum:data.maximumEX,tuning:live.binding)
+                            if area.size.width >= 1028 {
+                                Divider()
+                                lanes
+                            }
+                        }
+                    }
+                    if data.iidx == nil || area.size.width < 1028 { lanes }
+                }
+                .padding(12).frame(width:max(area.size.width,348)).controlSize(.small)
             }
+        }
+        .background(Color(nsColor:.controlBackgroundColor)).accessibilityIdentifier("chart.iidx.settings")
+    }
+
+    @ViewBuilder var body: some View {
+        if let workspace { lowerPane(workspace) }
+        else { panel }
+    }
+
+    private var panel: some View {
+        VStack(alignment:.leading,spacing:10) {
+            heading
             if let catalog = data.iidx {
                 IIDXOptions(catalog:catalog,maximum:data.maximumEX,tuning:live.binding)
                 Divider()
@@ -532,13 +582,10 @@ struct ChartOptions: View {
             }
             Divider()
             if !data.sdvx {
-                ForEach(ChartTuning.Cover.allCases,id:\.self) { cover in
-                    TuningNumber(live:live,name:cover.rawValue,range:0...Double(tuning.limit(cover)),step:1,value:Binding(
-                        get:{ Double(tuning[cover]) },set:{ tuning[cover] = Int(max(0,min(999,$0.rounded()))) }),cover:cover)
-                }
+                covers
                 Divider()
             }
-            LaneControls(data:data,selection:tuning,live:live,settings:live.binding,compact:compact,audioFX:audioFX,isBusy:isBusy).equatable()
+            lanes
         }.controlSize(.small).padding(compact ? 12 : 16).frame(width:compact ? nil : 400)
     }
 }
